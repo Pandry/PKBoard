@@ -149,8 +149,8 @@ setup() {
     desktop="$HOME/.local/share/applications/nebulakeys.desktop"
 }
 # Run the installer (stdin closed, so no install-scope prompt), then give
-# KWin its turn. These checks are all user installs: --system is the new
-# default, so pass --user on plain installs. Uninstalls auto-detect the
+# KWin its turn. These checks are all user installs, the default;
+# pass --user anyway on plain installs. Uninstalls auto-detect the
 # scope, and --udev/--login-screen take none.
 install_sh() {
     case " $* " in

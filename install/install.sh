@@ -1,11 +1,12 @@
 #!/bin/bash
-# Install NebulaKeys, for the current user or system-wide.
+# Install NebulaKeys, for the current user (the default) or system-wide.
 # If KWin's virtual keyboard slot (System Settings > Virtual Keyboard) is empty,
 # a distro default, or already NebulaKeys, it takes the slot. If another keyboard or input method
 # (Fcitx5, Maliit, ...) is there, it leaves it alone and starts at login instead.
-#   ./install/install.sh                        install system-wide (asks sudo where needed)
-#   ./install/install.sh --user                 install for this user only
-#   ./install/install.sh --system               install system-wide (asks sudo where needed)
+#   ./install/install.sh                        install for this user only, without root
+#   ./install/install.sh --user                 the same
+#   ./install/install.sh --system               install system-wide (asks sudo where needed): also
+#                                               adds the uinput rule and takes the login screen
 #   ./install/install.sh --no-input-method      never take the slot; start at login instead
 #   ./install/install.sh --no-kcm               skip the System Settings page
 #   ./install/install.sh --uninstall            remove the install (add --system for system-wide)
@@ -113,15 +114,15 @@ if $udev_only; then
     exit 0
 fi
 
-# Decide the scope. No flag means system-wide — matching what the
-# distribution packages do — with --user as the opt-in. For
-# --uninstall, a flagless call removes whichever exists, or the
-# per-user copy when only that one does.
+# Decide the scope. No flag installs for this user only: --system also
+# opens /dev/uinput and changes the login screen, so it has to be asked
+# for. For --uninstall, a flagless call removes the system-wide copy if
+# there is one, else the per-user copy.
 if ! $system && ! $user; then
-    if $uninstall && [ ! -e "${NEBULAKEYS_SYSROOT-}/usr/local/bin/nebulakeys" ] && [ -e "$sess_home/.local/bin/nebulakeys" ]; then
-        user=true
-    else
+    if $uninstall && { [ -e "${NEBULAKEYS_SYSROOT-}/usr/local/bin/nebulakeys" ] || [ ! -e "$sess_home/.local/bin/nebulakeys" ]; }; then
         system=true
+    else
+        user=true
     fi
 fi
 $system && [ "$(id -u)" != 0 ] && as_root=(sudo)

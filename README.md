@@ -99,7 +99,7 @@ The first time NebulaKeys runs it opens with a short tour of the unusual bits. Y
 | Resize the keyboard | Drag the arrow grip in the bottom-right corner. The top-left corner stays in place, and keys may stretch from half to one-and-a-half times square. To resize freely, drag the grip with the right mouse button. |
 | Hide the keyboard | Click `×` (top-right corner), use the tray icon, or run `nebulakeys --toggle`. |
 | Use another monitor | The keyboard opens on the monitor with the pointer, and can't be dragged to another one. Hide it, move the pointer to the other monitor, and show it again. |
-| Open it when a text field is touched | Turn on **Show the keyboard when a text field is touched** in the settings (General tab, off by default). The keyboard opens when a text field gets focus and closes when you leave it — unless you opened it yourself, in which case it stays open. This needs NebulaKeys to be KWin's virtual keyboard, and works in apps that support Wayland text input (most KDE, Qt and GTK apps, and Firefox), not in X11 apps. |
+| Open it when a text field is touched | Turn on **Show the keyboard when a text field is touched** in the settings (General tab, on by default). The keyboard opens when a text field gets focus and closes when you leave it — unless you opened it yourself, in which case it stays open. This needs NebulaKeys to be KWin's virtual keyboard, and works in apps that support Wayland text input (most KDE, Qt and GTK apps, and Firefox), not in X11 apps. |
 | Unlock the screen | Click **Virtual Keyboard** at the bottom left of the lock screen, or touch the password field: NebulaKeys opens below it. This needs NebulaKeys to be KWin's virtual keyboard. On Plasma 6.6 the button opens no on-screen keyboard at all (Plasma's own neither), so touch the password field there; the button works on Plasma 6.8. It doesn't appear on the login screen, which runs as a different user. |
 
 ### Settings
@@ -129,7 +129,7 @@ This works on any x86_64 distribution with Plasma 6 on Wayland, including Arch, 
 cd ~/Downloads
 tar xzf nebulakeys-0.7.10-x86_64-linux.tar.gz
 cd nebulakeys-0.7.10-x86_64-linux
-./install/install.sh   # asks: this user (~/.local) or system-wide (/usr/local)
+./install/install.sh   # this user only (~/.local); add --system for /usr/local
                        # --user or --system skips the question
 ```
 

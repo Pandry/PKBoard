@@ -88,6 +88,9 @@ const COMMIT_ASK_INTERVAL: Duration = Duration::from_millis(300);
 const OWN_ECHO_WINDOW: Duration = Duration::from_millis(1000);
 /// The paste chip's stay in the strip after a copy — GBoard's pace.
 const CLIPBOARD_TTL: Duration = Duration::from_secs(60);
+/// The paste chip's label. Never the copied text: it may be a password,
+/// and the chip shows without being asked for.
+const CLIP_CHIP_LABEL: &str = "Paste";
 /// The picker's text size as a fraction of the key font — list text
 /// reads smaller than key labels, like Klipper's popup.
 const CLIP_FONT: f32 = 0.72;
@@ -1272,6 +1275,9 @@ impl App {
                 self.arm_clipboard_timer();
                 self.dirty = true;
             }
+            // The answer can arrive after the keyboard was hidden or the
+            // screen locked: an unseen picker would swallow every press.
+            Msg::ClipboardMenu(_) if self.locked() || !self.shown() => {}
             Msg::ClipboardMenu(items) => {
                 // Empty history still opens the box — a "Clipboard is
                 // empty" note row in place of the items (see the
@@ -1779,6 +1785,11 @@ impl App {
         self.emoji_scroll = 0.0;
         self.rail_scroll = 0.0;
         self.popup = None;
+        // These take every press while open. Locking hides the keyboard
+        // through here too, and the lock screen can't draw the picker.
+        self.mode_menu = None;
+        self.clip_menu = None;
+        self.clip_down = None;
         // A hidden keyboard drops the tour; hiding counts as having
         // seen it rather than restarting it on the next show.
         if self.tutorial.is_some() {
@@ -2072,7 +2083,14 @@ impl App {
 
     /// A media row `cmd:`/`url:`/`app:` entry fires here — the key's
     /// output is `Output::Action`, and nothing goes to the field.
+    ///
+    /// On the lock screen and the login screen, whoever is at the machine
+    /// hasn't proved who they are: nothing is started there. Plain `key:`
+    /// entries still work, like the rest of the keyboard.
     fn run_action(&mut self, action: Action) {
+        if (self.locked() || crate::config::greeter()) && !matches!(action, Action::Key { .. }) {
+            return;
+        }
         match action {
             // A `key:name|icon` entry: the code still taps through uinput.
             Action::Key { code, .. } => {
@@ -3033,13 +3051,9 @@ impl App {
                     crate::typing::AltKind::Hex => format!("U+{code:04X} → {c}"),
                     _ => format!("{code} → {c}"),
                 }
-            } else if i == chip
-                && let Some(text) = self.clipboard_chip()
-            {
-                // Icon + the copy's first line; the icon runs ~1.75× the
-                // strip text size.
-                let preview: String = text.lines().next().unwrap_or_default().trim().chars().take(48).collect();
-                sugg_px.push(px * 1.75 + self.renderer.text_width(&preview, px) + 8.0);
+            } else if i == chip && self.clipboard_chip().is_some() {
+                // Icon + label; the icon runs ~1.75× the strip text size.
+                sugg_px.push(px * 1.75 + self.renderer.text_width(CLIP_CHIP_LABEL, px) + 8.0);
                 continue;
             } else {
                 self.visible_suggestion(i).cloned().unwrap_or_default()
@@ -3664,26 +3678,10 @@ impl App {
                             crate::typing::AltKind::Hex => format!("U+{code:04X} → {c}"),
                             _ => format!("{code} → {c}"),
                         }
-                    } else if i == self.chip_slot()
-                        && let Some(text) = self.clipboard_chip()
-                    {
-                        // The paste chip: icon + the copy's first line,
-                        // ellipsized to the tile at the suggestions'
-                        // size — text_centered would shrink it instead.
+                    } else if i == self.chip_slot() && self.clipboard_chip().is_some() {
+                        // The paste chip: icon + a fixed label.
                         chip = true;
-                        let line = text.lines().next().unwrap_or_default().trim().to_string();
-                        let px = font_px * 0.72;
-                        let avail = (w - h * 0.66 - 8.0 * f).max(0.0);
-                        let ellip = self.renderer.text_width("…", px);
-                        let mut preview: String = line.chars().take(48).collect();
-                        let cut = preview.len() < line.len() || self.renderer.text_width(&preview, px) + ellip > avail;
-                        while preview.len() > 1 && self.renderer.text_width(&preview, px) + ellip > avail {
-                            preview.pop();
-                        }
-                        if cut {
-                            preview.push('…');
-                        }
-                        if preview.is_empty() { "…".to_string() } else { preview }
+                        CLIP_CHIP_LABEL.to_string()
                     } else {
                         self.visible_suggestion(i).cloned().unwrap_or_default()
                     };
@@ -3789,7 +3787,7 @@ impl App {
             }
             if chip {
                 // The paste chip: the clipboard icon at the left edge,
-                // the copied text's first line beside it.
+                // its label beside it.
                 let iw = h * 0.66;
                 self.draw_icon(pixmap, "@clipboard", x + 2.0 * f, y, iw, h, f, fill, text_color);
                 let px = font_px * 0.72;
