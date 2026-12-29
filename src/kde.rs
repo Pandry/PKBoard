@@ -451,6 +451,10 @@ fn run_color_scheme(tx: &Sender<Msg>) -> zbus::Result<()> {
 /// this: KWin then brings the window forward, even one that is already open
 /// (KDBusService forwards the token to the running instance).
 pub fn open_settings(token: Option<String>) {
+    // Nobody has logged in yet on the login screen: open nothing there.
+    if crate::config::greeter() {
+        return;
+    }
     // A per-user KCM lives outside Qt's own plugin dirs: systemsettings only
     // sees it with QT_PLUGIN_PATH set, which the session env script needs a
     // re-login for. Hand it to the spawned process so the gear works now.
@@ -479,7 +483,8 @@ pub fn open_settings(token: Option<String>) {
         cmd.spawn()
     };
     for program in ["systemsettings", "kcmshell6"] {
-        if command(program).is_ok() {
+        if let Ok(mut child) = command(program) {
+            std::thread::spawn(move || child.wait());
             return;
         }
     }

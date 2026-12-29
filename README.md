@@ -172,7 +172,7 @@ You can change this later in System Settings → Keyboard → Virtual Keyboard: 
 
 #### Only if key presses don't work
 
-If KWin doesn't give NebulaKeys its fake-input protocol (on another compositor, for example), NebulaKeys uses `/dev/uinput`, which needs a udev rule. NebulaKeys shows a notification when this is the case: letters still type, but Enter, Backspace, Tab, Esc, the arrow keys and shortcuts don't. A `--system` install adds the rule already; to add just the rule:
+If KWin doesn't give NebulaKeys its fake-input protocol (on another compositor, for example), NebulaKeys uses `/dev/uinput`, which needs a udev rule. NebulaKeys shows a notification when this is the case: letters still type, but Enter, Backspace, Tab, Esc, the arrow keys and shortcuts don't. The packages include the rule; for a tarball or source install, add it only if you see that notification, because it lets every program you run fake key presses:
 
 ```sh
 ./install/install.sh --udev   # lets your user use /dev/uinput; asks sudo where needed

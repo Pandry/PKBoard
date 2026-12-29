@@ -458,7 +458,7 @@ install_sh; status=$?
 check "exits non-zero" '[ $status != 0 ]'
 check "home and kwinrc unchanged" '[ "$(snapshot)" = "$before" ]'
 
-echo "--system: system paths, udev rule, slot points at the system file"
+echo "--system: system paths, no udev rule, slot points at the system file"
 setup good
 export NEBULAKEYS_SYSROOT="$work/sysroot"
 install_sh --system; status=$?
@@ -467,12 +467,13 @@ check "system binary installed" '[ -x "$work/sysroot/usr/local/bin/nebulakeys" ]
 check "system word lists installed" '[ -f "$work/sysroot/usr/local/share/nebulakeys/words.txt" ]'
 sys_desktop="$work/sysroot/usr/local/share/applications/nebulakeys.desktop"
 check "system desktop file installed" '[ -f "$sys_desktop" ]'
-check "udev rule installed" '[ -f "$work/sysroot/etc/udev/rules.d/70-nebulakeys-uinput.rules" ] && grep -qx uinput "$work/sysroot/etc/modules-load.d/nebulakeys-uinput.conf"'
+check "udev rule not installed unasked" '[ ! -e "$work/sysroot/etc/udev/rules.d/70-nebulakeys-uinput.rules" ] && [ ! -e "$work/sysroot/etc/modules-load.d/nebulakeys-uinput.conf" ]'
 check "nothing in ~/.local/bin" '[ ! -e "$HOME/.local/bin/nebulakeys" ]'
 check "KWin slot is the system file" '[ "$(im)" = "$sys_desktop" ]'
 check "KWin runs it" '[ -f "$FAKE_KWIN/running" ]'
 
 echo "--system --uninstall: files, rule and slot all go"
+install_sh --udev
 install_sh --system --uninstall; status=$?
 check "exits 0" '[ $status = 0 ]'
 check "system binary removed" '[ ! -e "$work/sysroot/usr/local/bin/nebulakeys" ]'

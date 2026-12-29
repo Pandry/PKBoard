@@ -6,7 +6,7 @@
 #   ./install/install.sh                        install for this user only, without root
 #   ./install/install.sh --user                 the same
 #   ./install/install.sh --system               install system-wide (asks sudo where needed): also
-#                                               adds the uinput rule and takes the login screen
+#                                               takes the login screen
 #   ./install/install.sh --no-input-method      never take the slot; start at login instead
 #   ./install/install.sh --no-kcm               skip the System Settings page
 #   ./install/install.sh --uninstall            remove the install (add --system for system-wide)
@@ -85,6 +85,8 @@ $udev_only && [ "$(id -u)" != 0 ] && as_root=(sudo)
 as_target() { if $system; then "${as_root[@]}" "$@"; else run_as_user "$@"; fi; }
 
 # The uinput permission rule, needed only when KWin doesn't offer fake input.
+# Only installed when asked for: it lets every program the user runs fake
+# key presses.
 install_udev() {
     "${as_root[@]}" install -Dm 0644 "$here/install/70-nebulakeys-uinput.rules" "$rules"
     local src
@@ -115,9 +117,9 @@ if $udev_only; then
 fi
 
 # Decide the scope. No flag installs for this user only: --system also
-# opens /dev/uinput and changes the login screen, so it has to be asked
-# for. For --uninstall, a flagless call removes the system-wide copy if
-# there is one, else the per-user copy.
+# changes the login screen, so it has to be asked for. For --uninstall, a
+# flagless call removes the system-wide copy if there is one, else the
+# per-user copy.
 if ! $system && ! $user; then
     if $uninstall && { [ -e "${NEBULAKEYS_SYSROOT-}/usr/local/bin/nebulakeys" ] || [ ! -e "$sess_home/.local/bin/nebulakeys" ]; }; then
         system=true
@@ -471,13 +473,6 @@ for other in "$earlier_desktop" "$current_im"; do
         run_as_user rm -f "$other"
     fi
 done
-
-# System-wide installs also get the uinput permission rule. It is only needed
-# when KWin doesn't offer fake input (it does for its own virtual keyboard),
-# but it costs nothing and covers the autostart fallback.
-if $system; then
-    install_udev
-fi
 
 # The System Settings page is C++/QML. Build and install it when cmake and
 # the KDE development packages are here; skip it quietly when they aren't.

@@ -59,7 +59,9 @@ impl Player {
                 c
             }
         };
-        let _ = command.arg(file).spawn();
+        // Waited for (this is its own thread): each click would otherwise
+        // leave a zombie process.
+        let _ = command.arg(file).status();
     }
 }
 

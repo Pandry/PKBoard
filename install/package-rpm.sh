@@ -7,7 +7,8 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-image="docker.io/library/fedora:43"
+# fedora:43, pinned: what is built here gets signed.
+image="docker.io/library/fedora@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5"
 command -v podman >/dev/null || { echo "package-rpm: needs podman" >&2; exit 1; }
 
 work="$(mktemp -d)"

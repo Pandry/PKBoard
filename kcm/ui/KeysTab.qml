@@ -158,9 +158,20 @@ Item {
                 }
                 return {kind: kind, value: value, iconName: icon}
             }
+            // Commas separate entries; one inside a command or address is
+            // written as "\,". Mirrors split_entries in layout.rs.
+            function splitEntries(text) {
+                const parts = [""]
+                for (let i = 0; i < text.length; i++) {
+                    if (text[i] === "\\" && text[i + 1] === ",") { parts[parts.length - 1] += ","; i++ }
+                    else if (text[i] === ",") parts.push("")
+                    else parts[parts.length - 1] += text[i]
+                }
+                return parts
+            }
             function parse(text) {
                 let entries = []
-                for (const part of text.split(",")) {
+                for (const part of splitEntries(text)) {
                     const trimmed = part.trim()
                     if (!trimmed) continue
                     const first = trimmed.split(/\s+/)[0]
@@ -172,7 +183,9 @@ Item {
             }
             function serialize(kind, value, icon) {
                 let body = kind === "key" ? (icon ? "key:" + value : value) : kind + ":" + value
-                return icon ? body + "|" + icon : body
+                body = (icon ? body + "|" + icon : body).replace(/,/g, "\\,")
+                // A final backslash would escape the separator after it.
+                return body.endsWith("\\") ? body + " " : body
             }
             function commit() {
                 let parts = []
@@ -189,7 +202,7 @@ Item {
                     const e = mediaModel.get(i)
                     parts.push(serialize(e.kind, e.value, e.iconName))
                 }
-                if (parts.join(", ") === text.trim()) return
+                if (parts.join(", ").trim() === text.trim()) return
                 mediaModel.clear()
                 for (const e of parse(text).slice(0, maxKeys)) mediaModel.append(e)
             }

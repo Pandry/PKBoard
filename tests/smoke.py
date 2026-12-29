@@ -69,7 +69,7 @@ def keymap(layout):
 class Display:
     """One private Wayland display per test. Supports only NebulaKeys' required requests."""
 
-    def __init__(self, exe, data, layout="us", config="", screen=None):
+    def __init__(self, exe, data, layout="us", config="", screen=None, env=None):
         self.tmp = tempfile.TemporaryDirectory(prefix="pk-test-")
         self.home = Path(self.tmp.name)
         self.out = self.home / ".local/share/nebulakeys"
@@ -85,15 +85,22 @@ class Display:
         # own config line still wins: later assignments override.
         cfg.write_text("auto_caps = false\n" + config)
         self.socket, child = socket.socketpair()
-        env = {
-            "PATH": "/usr/bin:/bin",
+        self.env = {
+            "PATH": f"{self.home}/bin:/usr/bin:/bin",
             "LANG": "C.UTF-8",
             "HOME": str(self.home),
             "XDG_RUNTIME_DIR": str(self.home),
             "WAYLAND_SOCKET": str(child.fileno()),
             "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + str(self.home / "no-bus"),
             "NK_HIT_DUMP": str(self.home / "hits"),
+            **(env or {}),
         }
+        # Stand-ins for programs the keyboard starts: they only note it.
+        (self.home / "bin").mkdir()
+        for name in ["systemsettings", "kcmshell6", "notify-send", "pw-play"]:
+            shim = self.home / "bin" / name
+            shim.write_text(f'#!/bin/sh\necho "{name} $*" >> "$HOME/ran"\n')
+            shim.chmod(0o755)
         self.hits_file = self.home / "hits"
         self._hits = {}
         self._hits_mtime = None
@@ -101,7 +108,7 @@ class Display:
         with child:
             self.process = subprocess.Popen(
                 [str(Path(exe).resolve(strict=True))],
-                env=env,
+                env=self.env,
                 cwd=self.home,
                 pass_fds=(child.fileno(),),
                 stderr=self.log,
@@ -421,6 +428,36 @@ class Display:
             self.run(0.05)
         self.run(0.1)
         return {p.name: p.read_text().strip().splitlines() for p in self.out.glob("learned*.txt")}
+
+
+    def ran(self):
+        """What the stand-in programs were started with."""
+        path = self.home / "ran"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def command(self, option):
+        """Run `nebulakeys option` next to this one."""
+        env = {k: v for k, v in self.env.items() if k != "WAYLAND_SOCKET"}
+        exe = self.process.args[0]
+        return subprocess.run([exe, option], env=env, capture_output=True, timeout=5, check=False).returncode
+
+    def exited(self):
+        """The exit code, or None if it is still running after a second."""
+        try:
+            return self.process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def zombies(self):
+        """How many exited child processes nobody has waited for."""
+        count = 0
+        for stat in Path("/proc").glob("[0-9]*/stat"):
+            try:
+                state, parent = stat.read_text().rsplit(")", 1)[1].split()[:2]
+            except OSError:
+                continue
+            count += state == "Z" and int(parent) == self.process.pid
+        return count
 
 
 def hold(t, key, touch=False):
@@ -1190,6 +1227,114 @@ def run_checks(binary, data):
                     (t.margin, t.events),
                     ((top, 0, 0, 400), [("text", letter)]),
                 )
+
+    with app() as t:
+        t.click("gear")
+        t.run(0.5)
+        check("The gear opens the settings", len(t.ran()), 1)
+    with app(env={"NK_GREETER": "1"}) as t:
+        shown = "gear" in t.hits()
+        t.focus()
+        t.click("a")
+        t.run(0.3)
+        check("The login screen has no gear", (shown, t.ran(), t.events), (False, [], [("text", "A")]))
+
+    for wide in [False, True]:
+        with app(config="width = 1600\n" if wide else "") as t:
+            t.focus()
+            t.click("numpad")
+            t.run(0.1)
+            try:
+                hold(t, ".")
+                t.run(0.7)
+                release(t)
+            except (OSError, RuntimeError):
+                pass  # It crashed: `exited` says so.
+            check(f"Holding . on the number pad, wide {wide}", t.exited(), None)
+
+    with app(config="key_sound = true\n") as t:
+        t.focus()
+        for _ in range(4):
+            t.click("a")
+            t.run(0.1)
+        t.run(0.3)
+        check("Click sounds leave no zombies", (len(t.ran()) > 1, t.zombies()), (True, 0))
+
+    with app(config="function_row = true\nfunction_row_keys = cmd:notify-send one\\,two three\n") as t:
+        t.click("key")
+        t.run(0.3)
+        check("A comma in a command", t.ran(), ["notify-send one,two three"])
+
+    with app(config="backspace_swipe_distance = 0\n") as t:
+        t.focus("hello")
+        x, y = t.pos("bk")
+        hold(t, "bk")
+        t.point(x - 60 * 256, y)
+        time.sleep(0.2)
+        pages = int(Path(f"/proc/{t.process.pid}/statm").read_text().split()[1])
+        if pages > 100_000:
+            t.process.kill()  # Before it eats all the memory.
+        check("A swipe distance of 0", pages < 100_000, True)
+
+    # Settings that change while a pane is open reach that pane too, and
+    # leave it open.
+    for pane in ["emoji", "?123"]:
+        with app(config="function_row = true\n") as t:
+            t.click(pane)
+            t.run(0.2)
+            want = t.hits_file.read_text()
+        with app() as t:
+            t.click(pane)
+            t.run(0.2)
+            before = t.hits_file.read_text()
+            config = t.home / ".config/nebulakeys/config"
+            config.write_text(config.read_text().replace("function_row = false", "") + "\nfunction_row = true\n")
+            t.command("--reload")
+            t.run(0.4)
+            check(
+                f"The function row reaches an open {pane} pane",
+                (before != want, t.hits_file.read_text() == want),
+                (True, True),
+            )
+
+    # Purpose 8 is a password.
+    for purpose, kept in [(8, False), (0, True)]:
+        with app() as t:
+            t.focus(purpose=purpose)
+            t.click("emoji")
+            # The grid is one hit; its middle can fall between two cells.
+            x, y = t.pos("key")
+            t.point(x - 20 * 256, y - 20 * 256)
+            t.press_again()
+            t.save()
+            recent = t.out / "emoji-recent.txt"
+            check(
+                f"Emoji in the recents, purpose {purpose}",
+                ([kind for kind, *_ in t.events], recent.exists() and recent.read_text() != ""),
+                (["text"], kept),
+            )
+
+    with app() as t:
+        t.focus()
+        t.type("hello ")
+        t.save()
+        learned = t.out / "learned.txt"
+        check("Learned words are private", learned.stat().st_mode & 0o777, 0o600)
+        with socket.socket(socket.AF_UNIX) as idle:
+            idle.connect(str(t.home / "nebulakeys.sock"))
+            quit_status = t.command("--quit")
+            check("An idle client doesn't block --quit", (quit_status, t.exited()), (0, 0))
+        check("Quitting removes the socket", (t.home / "nebulakeys.sock").exists(), False)
+        check("--forget when not running", (t.command("--forget"), learned.exists()), (0, False))
+
+    with app() as t:
+        t.focus()
+        t.type("hello ")
+        t.save()
+        t.command("--forget")
+        t.run(0.3)
+        learned = t.out / "learned.txt"
+        check("--forget while running", learned.exists() and learned.read_text().strip() != "", False)
 
     version = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=10, check=False)
     check("--version", (version.returncode, version.stdout[:11]), (0, "nebulakeys "))

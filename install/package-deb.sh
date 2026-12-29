@@ -6,7 +6,8 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-image="docker.io/library/rust:1.89-trixie" # Debian 13, rustup toolchain
+# rust:1.89-trixie, pinned: what is built here gets signed.
+image="docker.io/library/rust@sha256:57407b378b2b6e07b48a6135a20c87cc22ea6e249c0acf6cb1833ead3cf116e9" # Debian 13, rustup toolchain
 command -v podman >/dev/null || { echo "package-deb: needs podman" >&2; exit 1; }
 
 podman run --rm --pull=missing \

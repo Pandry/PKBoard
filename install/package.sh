@@ -12,7 +12,8 @@ name="nebulakeys-$version-$(uname -m)-linux"
 # Build in an old distribution, so the binary runs on systems with an older
 # glibc than this one: a binary built on the host needs the host's glibc.
 # The image also pins the Rust version to the declared minimum (rust-version).
-image="docker.io/library/rust:1.89-slim-bookworm" # Debian 12, glibc 2.36
+# rust:1.89-slim-bookworm, pinned: what is built here gets signed.
+image="docker.io/library/rust@sha256:d7fc7de78bb8c1469933aeecbf801314d30d7d6e9f0578bba4cfa285bfa37fe6" # Debian 12, glibc 2.36
 # What the README and the site promise.
 max_glibc=2.34
 command -v podman >/dev/null || { echo "package: needs podman" >&2; exit 1; }

@@ -9,7 +9,6 @@ needs. Only fully-qualified sequences go in, and no skin-tone variants
 dropped: the shipped SVG is its icon, the font fallback renders blank.
 """
 import re
-import shutil
 import sys
 from pathlib import Path
 
@@ -74,20 +73,35 @@ def main() -> int:
     svg_dir = twemoji_dir / "assets" / "svg"
     layouts = repo / "layouts"
     out_dir = repo / "assets" / "emoji"
-    for old in out_dir.glob("*.svg"):
-        old.unlink()
-
+    # Decide everything before touching the shipped set, so a download that
+    # is cut short or laid out differently leaves it as it was.
+    art: dict[str, bytes] = {}
+    kept_in: dict[str, list[str]] = {}
     total = missing = 0
     for _, cat in GROUPS:
-        kept = []
+        kept = kept_in[cat] = []
         for char in groups[cat]:
             src = svg_dir / (twemoji_name(char) + ".svg")
             if src.is_file():
-                shutil.copyfile(src, out_dir / ship_name(char))
+                art[ship_name(char)] = src.read_bytes()
                 kept.append(char)
             else:
                 missing += 1
             total += 1
+        if not kept:
+            sys.exit(f"emoji: no artwork for any {cat} emoji; nothing changed")
+    before = len(list(out_dir.glob("*.svg")))
+    if len(art) < before * 0.9:
+        sys.exit(f"emoji: only {len(art)} emoji, {before} now; nothing changed")
+
+    for name, svg in art.items():
+        (out_dir / name).write_bytes(svg)
+    for old in out_dir.glob("*.svg"):
+        if old.name not in art:
+            old.unlink()
+
+    for _, cat in GROUPS:
+        kept = kept_in[cat]
         with open(layouts / f"emoji-{cat}.txt", "w", encoding="utf-8") as f:
             f.write(HEADER.format(cat=cat, cols=COLS, unicode_version=unicode_version))
             f.write("\n")

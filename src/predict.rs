@@ -266,6 +266,18 @@ impl Predictor {
     }
 }
 
+/// Delete the learned words and pairs in `dir`, for when no keyboard is
+/// running to forget them itself.
+pub fn forget_files(dir: &std::path::Path) -> std::io::Result<()> {
+    for name in ["learned.txt", "learned_next.txt"] {
+        match fs::remove_file(dir.join(name)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Put `ranked` (best first) into `previous.len()` slots, leaving each
 /// previously shown word where it was if it is still in `ranked`. Matching
 /// ignores case, so "hello" can become "HELLO" in place as the typed case changes.

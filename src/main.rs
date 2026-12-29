@@ -142,6 +142,14 @@ fn main() {
     if let Some(command) = command {
         match ipc::send(command) {
             Ok(true) => return,
+            // Nobody to ask: clear what is on disk.
+            _ if command == "forget" => {
+                if let Err(err) = predict::forget_files(&config::data_dir()) {
+                    eprintln!("nebulakeys: could not forget learned words: {err}");
+                    std::process::exit(1);
+                }
+                return;
+            }
             _ if command == "toggle" || command == "show" => {} // not running: start it
             _ => {
                 eprintln!("NebulaKeys is not running");

@@ -13,33 +13,41 @@ jobs:
     name: Tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: >
           sudo apt-get update && sudo apt-get install -y --no-install-recommends
           libxkbcommon-dev pkg-config xkb-data libx11-data breeze-icon-theme
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: cargo test --locked
 
   prepare:
-    name: Version bump + emoji sync
+    name: Version bump
     needs: test
     runs-on: ubuntu-24.04
     steps:
-      # Commit the tag's version bump and the current emoji assets onto
-      # main, then move the tag onto that commit — the tag holds exactly
-      # what ships. The token's pushes don't re-trigger this workflow
-      # (no loop), and later jobs resolve the moved ref by name.
-      - uses: actions/checkout@v7
+      # Commit the tag's version bump onto main, then move the tag onto
+      # that commit — the tag holds exactly what ships. Emoji come from
+      # the weekly Emoji workflow, so the tests above cover them too.
+      # The token's pushes don't re-trigger this workflow (no loop), and
+      # later jobs resolve the moved ref by name.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+      # The tests ran on the tagged commit: ship that, plus the bump only.
+      - run: |
+          tag="${{ github.ref_name }}"
+          git fetch --depth 1 origin "refs/tags/$tag"
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse 'FETCH_HEAD^{commit}')" ]; then
+            echo "::error::$tag is not the newest commit on main. Tag that commit and push the tag again."
+            exit 1
+          fi
       - run: install/bump-version.sh "${{ github.ref_name }}"
-      - run: install/update-emoji.sh || echo "emoji sync failed — shipping the committed set" >&2
       - run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock README.md docs/index.html packaging layouts assets
+          git add Cargo.toml Cargo.lock README.md docs/index.html packaging
           git diff --cached --quiet ||
-            git commit -m "Bump to ${{ github.ref_name }} and sync emoji assets"
+            git commit -m "Bump to ${{ github.ref_name }}"
           git push
           tag="${{ github.ref_name }}"
           git tag -f "$tag"
@@ -58,8 +66,8 @@ jobs:
           - { runner: ubuntu-24.04-arm, arch: aarch64 }
     steps:
       # refs/tags/<tag> resolves the tag as moved by the prepare job —
-      # bump and emoji are committed in it, no in-tree edits needed.
-      - uses: actions/checkout@v7
+      # the bump is committed in it, no in-tree edits needed.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: "refs/tags/${{ github.ref_name }}"
       # The packaging scripts build inside distro containers — podman is
@@ -72,7 +80,7 @@ jobs:
       # aarch64 Arch users build from the PKGBUILD (it declares both).
       - if: matrix.arch == 'x86_64'
         run: install/package-pacman.sh
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: packages-${{ matrix.arch }}
           path: dist/*
@@ -85,26 +93,27 @@ jobs:
       NK_REPO_GPG_KEY: ${{ secrets.NK_REPO_GPG_KEY }}
       NK_REPO_GPG_PASSPHRASE: ${{ secrets.NK_REPO_GPG_PASSPHRASE }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: "refs/tags/${{ github.ref_name }}"
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           pattern: packages-*
           path: dist
           merge-multiple: true
       # Sign every signable artifact before upload: rpmsign embeds in
-      # the rpm, detached .sig for deb / pkg.tar.zst / tarball.
+      # the rpm, detached .sig for deb / pkg.tar.zst / tarball. The images
+      # get the signing key, so they are pinned: fedora:43, debian:trixie.
       - run: sudo apt-get update && sudo apt-get install -y podman
       - run: >
           podman run --rm -v "$PWD/dist:/dist:Z" -v "$PWD/install:/sign:ro,Z"
           -e NK_REPO_GPG_KEY -e NK_REPO_GPG_PASSPHRASE
-          docker.io/library/fedora:43 bash -ec
+          docker.io/library/fedora@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5 bash -ec
           'dnf install -q -y rpm-sign gnupg2 >/dev/null && bash /sign/sign-rpms.sh /dist'
       - run: >
           podman run --rm -v "$PWD/dist:/dist:Z" -v "$PWD/install:/sign:ro,Z"
           -e NK_REPO_GPG_KEY -e NK_REPO_GPG_PASSPHRASE
-          docker.io/library/debian:trixie bash -ec
+          docker.io/library/debian@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c bash -ec
           'apt-get update -qq && apt-get install -qq -y --no-install-recommends gnupg >/dev/null
           && bash /sign/sign-files.sh /dist'
       # gh gets its repo from -R, not a .git dir.
@@ -121,12 +130,12 @@ jobs:
     needs: packages
     runs-on: ubuntu-24.04
     steps:
-      # Pages serves docs/ from main — already bumped and emoji-synced
-      # by the prepare job. This job only regenerates the repos.
-      - uses: actions/checkout@v7
+      # Pages serves docs/ from main — already bumped by the
+      # prepare job. This job only regenerates the repos.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           pattern: packages-*
           path: dist

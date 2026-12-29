@@ -1,6 +1,8 @@
 //! ~/.config/nebulakeys/config: simple `key = value` lines.
 
 use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,11 +251,23 @@ pub fn system_data_dirs() -> [PathBuf; 2] {
 }
 
 /// Write via a temporary file and rename, so a crash or kill mid-write never
-/// leaves a truncated file behind.
+/// leaves a truncated file behind. Only the user can read it: learned words
+/// say something about what was typed.
 pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text)?;
+    // A leftover one could have wider permissions.
+    let _ = fs::remove_file(&tmp);
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    drop(file);
     fs::rename(&tmp, path)
+}
+
+/// Take away other users' access to a file, if it exists.
+pub fn make_private(path: &std::path::Path) {
+    if path.is_file() {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
 }
 
 impl Config {

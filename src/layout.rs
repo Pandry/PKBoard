@@ -774,11 +774,12 @@ pub const MEDIA_ROW_DEFAULT: &str = "brightnessdown brightnessup kbdillumtoggle 
 /// each optionally followed by `|icon-name` for the drawn icon (a URL's
 /// `|` or `||` inside is kept — only a trailing `|name` splits off).
 /// Comma or space separated; a typed entry's value can hold spaces, so
-/// after `kind:` the whole rest of the comma-part is the value. An
+/// after `kind:` the whole rest of the comma-part is the value, where
+/// `\,` is a comma (the settings page writes it that way). An
 /// unparseable or empty list gets the default; past UNITS keys drop off.
 pub fn media_row(list: &str) -> Vec<Key> {
-    let mut entries: Vec<(u16, Kind)> = list
-        .split(',')
+    let mut entries: Vec<(u16, Kind)> = split_entries(list)
+        .into_iter()
         .flat_map(|part| {
             let part = part.trim();
             let typed = part.split_whitespace().next().and_then(|t| t.split_once(':')).is_some_and(|(kind, _)| {
@@ -797,6 +798,20 @@ pub fn media_row(list: &str) -> Vec<Key> {
     entries.truncate(UNITS as usize);
     let width = UNITS / entries.len() as f32;
     entries.into_iter().map(|(code, kind)| Key { code, width, kind }).collect()
+}
+
+/// Split at commas, except `\,`, which stands for one inside an entry.
+fn split_entries(list: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut chars = list.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.next_if_eq(&',').is_some() => parts.last_mut().unwrap().push(','),
+            ',' => parts.push(String::new()),
+            c => parts.last_mut().unwrap().push(c),
+        }
+    }
+    parts
 }
 
 /// One `function_row_keys` entry — a key name (`key:` or bare) or a typed
@@ -1361,6 +1376,14 @@ mod tests {
         assert!(!super::media_row(super::MEDIA_ROW_DEFAULT).is_empty());
         // Over-long lists trim to the row.
         assert_eq!(super::media_row("f1 ".repeat(20).as_str()).len(), super::UNITS as usize);
+    }
+
+    #[test]
+    fn an_escaped_comma_stays_in_its_entry() {
+        use super::split_entries;
+        assert_eq!(split_entries(r"mute, cmd:notify-send one\,two three, f1"), ["mute", " cmd:notify-send one,two three", " f1"]);
+        // Other backslashes are the shell's; one before a comma is `\\,`.
+        assert_eq!(split_entries(r"cmd:printf a\n, cmd:b\\,c"), [r"cmd:printf a\n", r" cmd:b\,c"]);
     }
 
     #[test]

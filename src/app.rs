@@ -940,9 +940,10 @@ pub fn run(mode: Mode) -> bool {
             }
         })
         .expect("channel");
+    let mut listening = false;
     let config = match &mode {
         Mode::Keyboard { .. } => {
-            ipc::listen(tx.clone());
+            listening = ipc::listen(tx.clone());
             kde::watch_layout(tx.clone());
             kde::watch_color_scheme(tx.clone());
             kde::watch_clipboard(tx.clone());
@@ -974,6 +975,12 @@ pub fn run(mode: Mode) -> bool {
     };
     // Rendering uses the plain dictionary, never words learned from your typing.
     let learned = |name: &str| if keyboard { data_dir().join(name) } else { std::path::PathBuf::from("/dev/null") };
+    if keyboard {
+        // Earlier versions left these readable by other users.
+        for name in ["learned.txt", "learned_next.txt", "emoji-recent.txt"] {
+            crate::config::make_private(&data_dir().join(name));
+        }
+    }
     let mut predictor = Predictor::load(predict::Paths {
         words: data_file("words.txt"),
         next: data_file("next.txt"),
@@ -984,7 +991,8 @@ pub fn run(mode: Mode) -> bool {
         eprintln!("nebulakeys: no words.txt found; suggestions disabled");
     }
     predictor.set_use_learned(config.learning);
-    let tray = if keyboard { tray::spawn(tx.clone(), &config) } else { None };
+    // No tray on the login screen: its menu opens other programs.
+    let tray = if keyboard && !crate::config::greeter() { tray::spawn(tx.clone(), &config) } else { None };
     let feedback = if keyboard {
         Feedback::new(config.key_sound, config.key_sound_volume, config.key_vibrate, config.key_vibrate_ms)
     } else {
@@ -1178,6 +1186,10 @@ pub fn run(mode: Mode) -> bool {
     }
     app.predictor.save();
     app.config.save();
+    if listening {
+        // Last: a waiting new instance takes over once it is gone.
+        ipc::close();
+    }
     true
 }
 
@@ -1422,9 +1434,19 @@ impl App {
                     self.typing.set_symbols(false);
                 }
                 self.panes.clear();
-                self.pane_name = self.preset_pane();
+                // The emoji pane isn't a preset: leave it up.
+                if self.pane_name != "emoji" {
+                    self.pane_name = self.preset_pane();
+                }
                 self.refresh_rows();
+                let pane = self.pane_active.clone();
                 self.sync_layout();
+                if pane.is_some() && pane == self.pane_active {
+                    // Still up, but built from the old settings.
+                    self.touch_cancel();
+                    self.pointer_cancel();
+                    self.mount_layout();
+                }
                 // A mode/split switch remakes the surface in the new shape.
                 if mode_changed && self.shown() && !self.locked() {
                     self.hide();
@@ -1490,6 +1512,9 @@ impl App {
             self.hover = None;
             self.pressed = None;
             self.stop_repeat();
+            // The old hits can name keys these rows don't have, and a press
+            // can come before the next draw.
+            self.layout_hits();
             self.dirty = true;
         }
         // A modifier whose key just disappeared would stay held with no way
@@ -2047,7 +2072,8 @@ impl App {
             self.feedback.tick();
         }
         // An emoji typed on the emoji pane tops the 🕘 recents.
-        if self.pane_active.as_deref() == Some("emoji") {
+        // Not one that is part of a password.
+        if self.pane_active.as_deref() == Some("emoji") && !self.typing.sensitive && !self.locked() {
             for output in &outputs {
                 if let Output::Text(text) = output {
                     self.record_emoji(text);
@@ -2519,6 +2545,11 @@ impl App {
             return;
         }
         self.pane_active = want;
+        self.mount_layout();
+    }
+
+    /// Build the rows of the active pane, or of the letters.
+    fn mount_layout(&mut self) {
         if self.pane_active.as_deref() == Some("emoji") {
             // The scrollable pane: recents + categories into one grid —
             // rebuilt each visit, the window mounted over the tail.
@@ -2756,10 +2787,11 @@ impl App {
         let popup = self.popup.as_ref()?;
         let key = self.hits.iter().find(|(_, t)| *t == Target::Key(popup.row, popup.index))?.0;
         let (w, _) = self.size();
-        let cell = (key.w * 0.85).max(30.0);
+        // A narrow pane (the number pad) can't fit a long list at full size.
+        let cell = (key.w * 0.85).max(30.0).min((w as f32 - 2.0 * layout::PAD) / popup.items.len().max(1) as f32);
         let h = key.h * 0.9;
         let strip_w = cell * popup.items.len() as f32;
-        let x = (key.x + key.w / 2.0 - strip_w / 2.0).clamp(layout::PAD, w as f32 - strip_w - layout::PAD);
+        let x = (key.x + key.w / 2.0 - strip_w / 2.0).clamp(layout::PAD, (w as f32 - strip_w - layout::PAD).max(layout::PAD));
         let y = (key.y - h - layout::PAD * 0.5).max(layout::PAD);
         Some((Rect { x, y, w: strip_w, h }, cell))
     }
@@ -2914,6 +2946,17 @@ impl App {
         }
         if let Some(hold) = self.hold.take() {
             self.loop_handle.remove(hold.token);
+        }
+    }
+
+    /// Strip keys that do nothing here. KWin places the lock screen's
+    /// keyboard, and nobody has logged in yet on the login screen, so
+    /// nothing may open there: no settings window, no clipboard.
+    fn strip_target_off(&self, target: Target) -> bool {
+        match target {
+            Target::Move | Target::Hide | Target::Resize | Target::Numpad => self.locked(),
+            Target::Settings | Target::Clipboard => self.locked() || crate::config::greeter(),
+            _ => false,
         }
     }
 
@@ -3079,11 +3122,9 @@ impl App {
         self.apply_input_region();
         // On the lock screen KWin places the keyboard and shows or hides it,
         // so the grip, × and the resize corner aren't drawn.
-        if self.locked() {
-            self.hits.retain(|&(_, target)| {
-                !matches!(target, Target::Move | Target::Hide | Target::Resize | Target::Settings | Target::Numpad | Target::Clipboard)
-            });
-        }
+        let mut hits = std::mem::take(&mut self.hits);
+        hits.retain(|&(_, target)| !self.strip_target_off(target));
+        self.hits = hits;
         // A queued tour starts once live hit rects exist — never on the
         // lock screen, whose hits are stripped anyway.
         if self.tutorial_want && self.shown() && !self.locked() {
@@ -4316,9 +4357,7 @@ impl App {
         self.press_typed = None;
         // On the lock screen KWin places the keyboard and shows or hides it:
         // the grip, the resize corner and × do nothing there.
-        if self.locked()
-            && matches!(target, Target::Move | Target::Resize | Target::Hide | Target::Settings | Target::Numpad | Target::Clipboard)
-        {
+        if self.strip_target_off(target) {
             return;
         }
         self.pressed = Some(target);
@@ -4418,7 +4457,7 @@ impl App {
                 let nav = !right && self.config.arrow_nav && layout::nav_key(self.rows[r][i].code).is_some();
                 // backspace_swipe: the first word goes at deadzone + distance.
                 if self.config.backspace_swipe && self.rows[r][i].code == layout::KEY_BACKSPACE {
-                    let step = self.config.backspace_swipe_distance as f64;
+                    let step = self.config.backspace_swipe_distance.max(1) as f64;
                     let next_x = self.pointer_pos.0 - self.config.swipe_deadzone as f64 - step;
                     self.backspace_slide = Some((next_x, step));
                 }
@@ -4637,10 +4676,10 @@ impl App {
         self.mode_menu.as_ref()?;
         let grip = self.hits.iter().find(|(_, t)| *t == Target::Move)?.0;
         let (w, _) = self.size();
-        let cell = (grip.w * 1.4).max(38.0);
+        let cell = (grip.w * 1.4).max(38.0).min((w as f32 - 2.0 * layout::PAD) / MODE_MENU.len() as f32);
         let h = cell;
         let strip_w = cell * MODE_MENU.len() as f32;
-        let x = (grip.x + grip.w / 2.0 - strip_w / 2.0).clamp(layout::PAD, w as f32 - strip_w - layout::PAD);
+        let x = (grip.x + grip.w / 2.0 - strip_w / 2.0).clamp(layout::PAD, (w as f32 - strip_w - layout::PAD).max(layout::PAD));
         // Above the grip unless that's off the surface — then below.
         let y = if grip.y - h - layout::PAD * 0.5 >= layout::PAD {
             grip.y - h - layout::PAD * 0.5
@@ -5043,7 +5082,7 @@ impl App {
         if let Some(drag) = self.drag.take() {
             // Only position/size drags write the config back; an emoji
             // scroll changes nothing about where the surface sits.
-            self.config_dirty = matches!(
+            self.config_dirty |= matches!(
                 drag,
                 Drag::Move { .. } | Drag::MoveAbsolute { .. } | Drag::Resize { .. } | Drag::Dock { .. } | Drag::DockMove { .. }
             );
@@ -5051,9 +5090,7 @@ impl App {
         // The clipboard key's tap: the hold already opened Klipper — a
         // release still on the key fetches the recent-items picker.
         if self.pressed == Some(Target::Clipboard) {
-            if let Some(token) = self.clipboard_hold.take() {
-                self.loop_handle.remove(token);
-            }
+            self.cancel_clipboard_hold();
             if !self.clipboard_held && self.hit(self.pointer_pos) == Some(Target::Clipboard) {
                 kde::fetch_clipboard_items(self.tx.clone());
             }
@@ -5061,6 +5098,14 @@ impl App {
         }
         self.pressed = None;
         self.dirty = true;
+    }
+
+    /// Stop the clipboard key's long-press timer: left running, it would fire
+    /// early into the next press of that key.
+    fn cancel_clipboard_hold(&mut self) {
+        if let Some(token) = self.clipboard_hold.take() {
+            self.loop_handle.remove(token);
+        }
     }
 
     /// The mouse went away mid-press (unplugged, or a suspend): no release
@@ -5077,13 +5122,14 @@ impl App {
         self.mode_menu = None;
         self.clip_menu = None;
         self.clip_down = None;
+        self.cancel_clipboard_hold();
         self.cursor_slide = None;
         self.backspace_slide = None;
         self.stop_repeat();
         if let Some(drag) = self.drag.take() {
             // Only position/size drags write the config back; an emoji
             // scroll changes nothing about where the surface sits.
-            self.config_dirty = matches!(
+            self.config_dirty |= matches!(
                 drag,
                 Drag::Move { .. } | Drag::MoveAbsolute { .. } | Drag::Resize { .. } | Drag::Dock { .. } | Drag::DockMove { .. }
             );
@@ -5153,13 +5199,14 @@ impl App {
         self.mode_menu = None;
         self.clip_menu = None;
         self.clip_down = None;
+        self.cancel_clipboard_hold();
         self.cursor_slide = None;
         self.backspace_slide = None;
         self.stop_repeat();
         if let Some(drag) = self.drag.take() {
             // Only position/size drags write the config back; an emoji
             // scroll changes nothing about where the surface sits.
-            self.config_dirty = matches!(
+            self.config_dirty |= matches!(
                 drag,
                 Drag::Move { .. } | Drag::MoveAbsolute { .. } | Drag::Resize { .. } | Drag::Dock { .. } | Drag::DockMove { .. }
             );

@@ -9,7 +9,8 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-image="docker.io/library/archlinux:base-devel"
+# archlinux:base-devel, pinned: what is built here gets signed.
+image="docker.io/library/archlinux@sha256:b24d40a3edadc14246e3a45f250e92e4f3b64a2ba56d0ba9af91e22e3f5f9dd8"
 command -v podman >/dev/null || { echo "package-pacman: needs podman" >&2; exit 1; }
 
 work="$(mktemp -d)"
@@ -28,7 +29,10 @@ sed -i "s/^sha256sums=.*/sha256sums=('$sha')/" "$work/PKGBUILD"
 podman run --rm --pull=missing -v "$work:/pkg:Z" -v "$here/dist:/dist:Z" \
     -v nebulakeys-cargo-registry:/home/builder/.cargo/registry \
     "$image" bash -ec '
-        pacman -Sy --noconfirm --needed \
+        # The whole system, not just these: the image is older than the
+        # packages. The keyring first, to trust their signatures.
+        pacman -Sy --noconfirm --needed archlinux-keyring >/dev/null
+        pacman -Su --noconfirm --needed \
             cargo cmake extra-cmake-modules qt6-base qt6-declarative \
             kcmutils kconfig kcoreaddons ki18n breeze-icons libxkbcommon \
             fontconfig >/dev/null

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <KQuickConfigModule>
+#include <QMap>
 #include <QVariantMap>
 
 // The System Settings page for NebulaKeys. It edits the same plain
@@ -68,8 +69,9 @@ Q_SIGNALS:
     void loginScreenChanged();
 
 private:
-    // Keys the file may hold that this page doesn't set: kept on save.
-    QVariantMap m_extra;
+    // Every key in the config file, including ones this page doesn't set.
+    QMap<QString, QString> readConfig() const;
+
     QVariantMap m_settings;
     QString m_version;
 };

@@ -15,6 +15,7 @@
 #include <QFile>
 #include <QProcess>
 #include <QFileInfo>
+#include <QMap>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
@@ -257,11 +258,9 @@ bool NebulaKeysModule::inputMethod() const
     return wayland.readEntry(QStringLiteral("InputMethod"), QString()).endsWith(QStringLiteral("/nebulakeys.desktop"));
 }
 
-void NebulaKeysModule::load()
+QMap<QString, QString> NebulaKeysModule::readConfig() const
 {
-    m_settings = defaultSettings();
-    m_extra.clear();
-
+    QMap<QString, QString> values;
     QFile file(configPath());
     if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         while (!file.atEnd()) {
@@ -271,24 +270,35 @@ void NebulaKeysModule::load()
                 continue;
             }
             QString key = line.left(eq).trimmed();
-            const QString value = line.mid(eq + 1).trimmed();
             // Renamed keys still read their old name.
             if (key == QLatin1String("hold_for_symbols")) {
                 key = QStringLiteral("hold_alternates");
             }
-            if (m_settings.contains(key)) {
-                if (m_settings[key].typeId() == QMetaType::Bool) {
-                    m_settings[key] = (value == QStringLiteral("true"));
-                } else if (m_settings[key].typeId() == QMetaType::Double) {
-                    m_settings[key] = value.toDouble();
-                } else if (m_settings[key].typeId() == QMetaType::Int) {
-                    m_settings[key] = value.toInt();
-                } else {
-                    m_settings[key] = value;
-                }
-            } else {
-                m_extra[key] = value;
-            }
+            values[key] = line.mid(eq + 1).trimmed();
+        }
+    }
+    return values;
+}
+
+void NebulaKeysModule::load()
+{
+    m_settings = defaultSettings();
+
+    const QMap<QString, QString> saved = readConfig();
+    for (auto it = saved.cbegin(); it != saved.cend(); ++it) {
+        const QString &key = it.key();
+        const QString &value = it.value();
+        if (!m_settings.contains(key)) {
+            continue;
+        }
+        if (m_settings[key].typeId() == QMetaType::Bool) {
+            m_settings[key] = (value == QStringLiteral("true"));
+        } else if (m_settings[key].typeId() == QMetaType::Double) {
+            m_settings[key] = value.toDouble();
+        } else if (m_settings[key].typeId() == QMetaType::Int) {
+            m_settings[key] = value.toInt();
+        } else {
+            m_settings[key] = value;
         }
     }
     Q_EMIT settingsChanged();
@@ -297,12 +307,18 @@ void NebulaKeysModule::load()
 void NebulaKeysModule::save()
 {
     QDir().mkpath(QFileInfo(configPath()).absolutePath());
+    // What this page doesn't show (position, size, whether it was open) is
+    // the keyboard's: keep what it saved last, not what was there when the
+    // page opened.
+    const QMap<QString, QString> saved = readConfig();
     QSaveFile file(configPath());
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         return;
     }
-    for (auto it = m_extra.cbegin(); it != m_extra.cend(); ++it) {
-        file.write(it.key().toUtf8() + " = " + it.value().toString().toUtf8() + "\n");
+    for (auto it = saved.cbegin(); it != saved.cend(); ++it) {
+        if (!m_settings.contains(it.key())) {
+            file.write(it.key().toUtf8() + " = " + it.value().toUtf8() + "\n");
+        }
     }
     for (auto it = m_settings.cbegin(); it != m_settings.cend(); ++it) {
         const QVariant value = it.value();
@@ -427,7 +443,9 @@ void NebulaKeysModule::sendCommand(const QString &command)
 
 void NebulaKeysModule::forgetLearned()
 {
-    if (running()) {
+    // It asks a running keyboard, or clears the files itself. The socket
+    // can outlive the keyboard, so running() can't decide this.
+    if (QFile::exists(binPath())) {
         sendCommand(QStringLiteral("--forget"));
         return;
     }

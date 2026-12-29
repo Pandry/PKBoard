@@ -51,6 +51,8 @@ else
 fi
 PRELUDE
 
+# The images get the signing key, so they are pinned: fedora:43,
+# debian:trixie and archlinux:base-devel.
 run() { # run <image> <packages> <script-file>
     podman run --rm --pull=missing \
         -v "$here/dist:/dist:ro,Z" -v "$here/docs/repo:/repo:Z" \
@@ -81,7 +83,7 @@ for arch in x86_64 aarch64; do
     [ -z "$key_id" ] || gpg_detach "$dir/repodata/repomd.xml"
 done
 INNER
-run docker.io/library/fedora:43 "dnf install -q -y createrepo_c gnupg2 rpm-sign" rpm.sh
+run docker.io/library/fedora@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5 "dnf install -q -y createrepo_c gnupg2 rpm-sign" rpm.sh
 
 # --- apt: flat repo, used as `deb <url> ./` ----------------------------
 cat > "$gen/deb.sh" <<'INNER'
@@ -109,7 +111,7 @@ if [ -n "$key_id" ]; then
     gpg_detach Release
 fi
 INNER
-run docker.io/library/debian:trixie "apt-get update -qq && apt-get install -qq -y --no-install-recommends dpkg-dev apt-utils gnupg" deb.sh
+run docker.io/library/debian@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c "apt-get update -qq && apt-get install -qq -y --no-install-recommends dpkg-dev apt-utils gnupg" deb.sh
 
 # --- pacman: one db; package file names carry the arch ----------------
 cat > "$gen/arch.sh" <<'INNER'
@@ -129,7 +131,7 @@ else
     repo-add nebulakeys.db.tar.gz *.pkg.tar.zst
 fi
 INNER
-run docker.io/library/archlinux:base-devel "pacman -Sy --noconfirm --needed gnupg" arch.sh
+run docker.io/library/archlinux@sha256:b24d40a3edadc14246e3a45f250e92e4f3b64a2ba56d0ba9af91e22e3f5f9dd8 "pacman -Sy --noconfirm --needed archlinux-keyring && pacman -Su --noconfirm --needed gnupg" arch.sh
 
 # Refresh the fingerprint hardcoded on the install page — the page also
 # fills it from key-fingerprint.txt at load, but this keeps the no-JS
