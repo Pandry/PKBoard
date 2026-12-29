@@ -669,6 +669,54 @@ def run_checks(binary, data):
         release(t)
         check("Backspace repeats in the original field", t.events.count(("key", 14, 1)) > 1, True)
 
+    # A held arrow keeps moving, also while the field reports each move, and
+    # stops on release. `arrow_nav = true` is what older versions saved.
+    for touch in [False, True]:
+        for name, code in [("left", 105), ("right", 106), ("up", 103), ("down", 108)]:
+            with app(config="arrow_nav = true\n") as t:
+                t.focus("some text", 5)
+                hold(t, name, touch)
+                first = t.events[:]
+                for pos in (4, 3, 2):
+                    t.run(0.25)
+                    t.report("some text", pos)
+                release(t, touch)
+                moves = t.events.count(("key", code, 1))
+                t.run(0.3)
+                check(
+                    f"Holding {name} keeps moving, " + ("touch" if touch else "mouse"),
+                    (first, moves > 3, set(t.events), t.events.count(("key", code, 1)) - moves),
+                    ([("key", code, 1), ("key", code, 0)], True, {("key", code, 1), ("key", code, 0)}, 0),
+                )
+    with app() as t:
+        t.focus("test")
+        t.click("fn")
+        t.click("left")
+        check("Fn and left is Home", t.events, [("key", 102, 1), ("key", 102, 0)])
+    # Shift 42, Ctrl 29, Alt 56, each tapped once.
+    for name, code, repeats in [("shift", 42, True), ("ctrl", 29, True), ("alt", 56, False)]:
+        with app() as t:
+            t.focus("some text", 9)
+            t.click(name)
+            hold(t, "left")
+            t.run(0.9)
+            release(t)
+            chord = [("key", code, 1), ("key", 105, 1), ("key", 105, 0), ("key", code, 0)]
+            times = len(t.events) // 4
+            check(f"Holding left after {name}", (t.events, times > 3), (chord * times, repeats))
+            t.events.clear()
+            t.click("left")
+            check(f"{name} is off after holding left", t.events, [("key", 105, 1), ("key", 105, 0)])
+    with app(config="arrow_hold_nav = true\n") as t:
+        t.focus("test")
+        x, y = t.pos("left")
+        hold(t, "left")
+        t.run(0.9)
+        t.point(x, y - 45 * 256)
+        t.run(0.1)
+        release(t)
+        check("arrow_hold_nav: holding left offers Home", t.events, [("key", 102, 1), ("key", 102, 0)])
+
     # A letter's press is deferred for its alternates popup now, and a
     # field change drops the pending press — nothing lands anywhere.
     for key, expected in [

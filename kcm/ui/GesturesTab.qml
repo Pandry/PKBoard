@@ -35,9 +35,9 @@ ColumnLayout {
             onToggled: kcm.set("backspace_swipe", checked)
         }
         FormCard.FormCheckDelegate {
-            text: i18n("Hold an arrow for Home/End/PgUp/PgDn")
-            checked: kcm.settings.arrow_nav === true
-            onToggled: kcm.set("arrow_nav", checked)
+            text: i18n("Hold an arrow for Home/End/PgUp/PgDn instead of repeating it")
+            checked: kcm.settings.arrow_hold_nav === true
+            onToggled: kcm.set("arrow_hold_nav", checked)
         }
     }
 

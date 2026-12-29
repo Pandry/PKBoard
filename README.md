@@ -29,7 +29,7 @@ It is a fork of [PointKeys](https://github.com/dlnkd/pointkeys) by dlnkd, with d
 - **Emoji picker** — tap ☺ in the strip. The categories are on the left, and your recently used come first.
 - **Clipboard:** tap 📋 in the strip for a picker of your recent copies — tap one to paste it. Hold 📋 to open the System Clipboard. After you copy, the strip also shows a chip with the text for a minute; tap it to paste.
 - **More panes:** `123` latches a number pad for any field, `?123` opens a symbols pane (default, programming and shell-command presets), and the top row can be F1–F12 or a media-keys row you edit yourself.
-- **Gestures:** slide on Space to move the text cursor, swipe left on ⌫ to delete a word, and hold an arrow for Home, End, PgUp or PgDn. Hold a letter for its alternates — accents, or a symbol — with a corner hint at the one you get when you just let go.
+- **Gestures:** slide on Space to move the text cursor, swipe left on ⌫ to delete a word, and hold an arrow to keep the cursor moving. Hold a letter for its alternates — accents, or a symbol — with a corner hint at the one you get when you just let go.
 - **Alt codes,** the Windows way: with Alt armed, tap digits — a leading `0` reads the ANSI page, a bare code the OEM page, and `+` starts a Unicode hex code. The character appears in the strip as you type the digits.
 - **Click and vibration feedback** for key presses (off by default).
 - **Themes:** dark, light, and **Match system theme**, which uses your KDE color scheme and changes with it.
@@ -88,7 +88,8 @@ The first time NebulaKeys runs it opens with a short tour of the unusual bits. Y
 |---|---|
 | Move the text cursor | Hold Space and slide left or right. The slide speeds up as it gets longer. |
 | Delete a word | Hold ⌫ and slide left — each full slide deletes a word. |
-| Send Home, End, PgUp or PgDn | Hold an arrow key. The corner label on the arrows names them. |
+| Move the cursor | Tap an arrow key, or hold it to keep moving. With Shift it selects, with Ctrl it goes by words. The speed is the key repeat setting (Advanced tab). |
+| Send Home, End, PgUp or PgDn | Tap `fn`, then an arrow key. A setting (Gestures tab) makes holding an arrow do this instead of repeating. |
 | Type punctuation fast | Hold `.` and slide to `,` `;` `:` `!` `?` `'` `…`; letting go on the key types the period. |
 
 ### The board

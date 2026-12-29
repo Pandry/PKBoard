@@ -1383,7 +1383,7 @@ impl App {
                 self.config.symbol_hints = saved.symbol_hints;
                 self.config.symbols_enabled = saved.symbols_enabled;
                 self.config.symbols_preset = saved.symbols_preset;
-                self.config.arrow_nav = saved.arrow_nav;
+                self.config.arrow_hold_nav = saved.arrow_hold_nav;
                 self.config.key_preview = saved.key_preview;
                 self.config.auto_caps = saved.auto_caps;
                 self.config.double_space_period = saved.double_space_period;
@@ -2684,7 +2684,7 @@ impl App {
     /// literal glyph — its base, and it has no shifted form.
     fn alternates(&mut self, code: u16, text: Option<String>) -> (Vec<AltItem>, Option<usize>) {
         // An arrow's hold alternate is its nav key: a pick emits the code.
-        if self.config.arrow_nav
+        if self.config.arrow_hold_nav
             && let Some(nav) = layout::nav_key(code)
         {
             return (vec![AltItem { label: layout::nav_label(code).to_string(), code: Some(nav) }], Some(0));
@@ -2889,9 +2889,10 @@ impl App {
         }
     }
 
-    /// Repeats a raw key code — the nav key an Alt-held arrow became —
-    /// rather than re-pressing the key under the finger.
-    fn start_repeat_code(&mut self, code: u16) {
+    /// Repeats a raw key with `held` down — the nav key an Fn-held arrow
+    /// became, or an arrow whose one-shot Shift is spent — rather than
+    /// re-pressing the key under the finger.
+    fn start_repeat_code(&mut self, code: u16, held: Vec<u16>) {
         self.stop_repeat();
         let delay = Duration::from_millis(self.config.key_repeat_delay.max(50));
         let interval = Duration::from_millis(self.config.key_repeat_interval.max(10));
@@ -2899,7 +2900,7 @@ impl App {
         self.repeat = self
             .loop_handle
             .insert_source(timer, move |_, _, app: &mut App| {
-                app.send(vec![Output::Key { code, held: vec![] }]);
+                app.send(vec![Output::Key { code, held: held.clone() }]);
                 TimeoutAction::ToDuration(interval)
             })
             .ok()
@@ -3609,8 +3610,8 @@ impl App {
                             (p.key, layout_name.clone())
                         }
                         Kind::Special(label) => {
-                            // An arrow's nav key is a hold away — the hint
-                            // is always on, and uncoloured: it isn't a
+                            // With arrow_hold_nav an arrow's nav key is a hold
+                            // away: the hint is uncoloured, as it isn't a
                             // modifier pairing. While Fn is armed the key
                             // wears the nav name itself.
                             let func = self.typing.mods().is_active(layout::KEY_FN);
@@ -3618,10 +3619,10 @@ impl App {
                             if nav.is_some() {
                                 if func {
                                     // Fn+arrow fires nav whether or not
-                                    // arrow_nav holds it: the label tells.
+                                    // arrow_hold_nav holds it: the label tells.
                                     small = true;
                                     (p.key_special, layout::nav_label(key.code).to_string())
-                                } else if self.config.arrow_nav {
+                                } else if self.config.arrow_hold_nav {
                                     corner = Some((layout::nav_label(key.code).to_string(), p.text_dim));
                                     (p.key_special, label.to_string())
                                 } else {
@@ -4446,15 +4447,15 @@ impl App {
                 {
                     self.typing.mods_mut().consume(layout::KEY_FN);
                     self.send(vec![Output::Key { code: nav, held: vec![] }]);
-                    self.start_repeat_code(nav);
+                    self.start_repeat_code(nav, vec![]);
                     return;
                 }
                 // Check before perform_key consumes one-shot modifiers.
                 // A held Ctrl+C must not turn into a stream of plain c's.
                 let repeat = !right && !self.typing.mods().has_one_shot() && layout::REPEAT_KEYS.contains(&self.rows[r][i].code);
-                // Arrows defer like characters: their hold opens the nav
-                // popup (Home slides off ←) instead of repeating.
-                let nav = !right && self.config.arrow_nav && layout::nav_key(self.rows[r][i].code).is_some();
+                // With arrow_hold_nav, arrows defer like characters: their hold
+                // opens the nav popup (Home on ←) instead of repeating.
+                let nav = !right && self.config.arrow_hold_nav && layout::nav_key(self.rows[r][i].code).is_some();
                 // backspace_swipe: the first word goes at deadzone + distance.
                 if self.config.backspace_swipe && self.rows[r][i].code == layout::KEY_BACKSPACE {
                     let step = self.config.backspace_swipe_distance.max(1) as f64;
@@ -4478,9 +4479,24 @@ impl App {
                     self.feedback.tick();
                     self.start_hold(r, i, HoldKind::Popup(PendingPress { typed: typed.unwrap_or_default(), outputs: out }));
                 } else {
+                    // A one-shot Shift or Ctrl is spent on an arrow's first
+                    // move, but holding goes on selecting, or by words. Not
+                    // Alt or Super: Alt+← is Back, Super+← tiles a window.
+                    let chord = out.iter().find_map(|output| match output {
+                        Output::Key { code, held }
+                            if !right
+                                && layout::nav_key(*code).is_some()
+                                && held.iter().all(|m| [layout::MOD_SHIFT_L, layout::MOD_SHIFT_R, layout::MOD_CTRL_L].contains(m)) =>
+                        {
+                            Some((*code, held.clone()))
+                        }
+                        _ => None,
+                    });
                     self.send(out);
                     if repeat {
                         self.start_repeat(r, i);
+                    } else if let Some((code, held)) = chord {
+                        self.start_repeat_code(code, held);
                     }
                 }
             }

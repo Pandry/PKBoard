@@ -98,8 +98,10 @@ pub struct Config {
     /// A bubble that shows the pressed key's glyph floating above it.
     pub key_preview: bool,
     /// An arrow's hold opens its nav-key popup (Home/End/PgUp/PgDn).
-    /// Off: arrows repeat instead — Alt+arrow reaches nav either way.
-    pub arrow_nav: bool,
+    /// Off: a held arrow keeps moving the cursor — Fn+arrow reaches nav
+    /// either way. Was `arrow_nav`, on by default and written to every
+    /// config, so the old name no longer counts as a choice.
+    pub arrow_hold_nav: bool,
     /// Which symbols preset the ?123 pane shows (default/programming/cmd),
     /// or a `layouts/<name>.txt` of the user's own.
     pub symbols_preset: String,
@@ -181,7 +183,7 @@ impl Default for Config {
             symbol_hints: false,
             symbols_enabled: true,
             key_preview: true,
-            arrow_nav: true,
+            arrow_hold_nav: false,
             symbols_preset: "default".to_string(),
             function_row_mode: "media".to_string(),
             function_row_keys: crate::layout::MEDIA_ROW_DEFAULT.to_string(),
@@ -308,7 +310,7 @@ impl Config {
                 "symbol_hints" => config.symbol_hints = value == "true",
                 "symbols_enabled" => config.symbols_enabled = value == "true",
                 "key_preview" => config.key_preview = value == "true",
-                "arrow_nav" => config.arrow_nav = value == "true",
+                "arrow_hold_nav" => config.arrow_hold_nav = value == "true",
                 "symbols_preset" => config.symbols_preset = value.to_string(),
                 "function_row_mode" => config.function_row_mode = value.to_string(),
                 "function_row_keys" => config.function_row_keys = value.to_string(),
@@ -350,7 +352,7 @@ impl Config {
         }
         let _ = fs::create_dir_all(config_dir());
         let text = format!(
-            "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\ntheme = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
+            "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\ntheme = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
 altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nmode = {}\ndock_layout = {}\n",
             self.x,
             self.y,
@@ -371,7 +373,7 @@ altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval 
             self.symbol_hints,
             self.symbols_enabled,
             self.key_preview,
-            self.arrow_nav,
+            self.arrow_hold_nav,
             self.symbols_preset,
             self.auto_caps,
             self.double_space_period,

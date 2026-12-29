@@ -63,7 +63,7 @@ QVariantMap defaultSettings()
         {QStringLiteral("symbol_hints"), false},
         {QStringLiteral("symbols_enabled"), true},
         {QStringLiteral("key_preview"), true},
-        {QStringLiteral("arrow_nav"), true},
+        {QStringLiteral("arrow_hold_nav"), false},
         {QStringLiteral("symbols_preset"), QStringLiteral("default")},
         {QStringLiteral("auto_caps"), true},
         {QStringLiteral("double_space_period"), true},
