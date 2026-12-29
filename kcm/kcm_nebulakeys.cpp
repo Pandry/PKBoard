@@ -72,6 +72,7 @@ QVariantMap defaultSettings()
         {QStringLiteral("spacebar_cursor"), true},
         {QStringLiteral("key_repeat_delay"), 400},
         {QStringLiteral("key_repeat_interval"), 100},
+        {QStringLiteral("swipe_typing"), false},
         {QStringLiteral("backspace_swipe"), true},
         {QStringLiteral("key_sound"), false},
         {QStringLiteral("key_sound_volume"), 50},

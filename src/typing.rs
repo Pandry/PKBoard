@@ -59,6 +59,10 @@ pub struct Typing {
     auto_space: bool,
     /// What a digit or symbol ended (see `Undo`), until the next key.
     restorable: Option<Undo>,
+    /// The last thing typed was a swiped word, until the next key.
+    swiped: Option<Swiped>,
+    /// `last_char` before the last key, for a press that became a swipe.
+    char_before: Option<char>,
     /// The last key undid a digit or symbol (see `Undo`).
     undid: bool,
     /// `auto_caps`: a sentence start arms a one-shot Shift.
@@ -101,6 +105,17 @@ struct Undo {
     previous: Option<String>,
     /// Learn/LearnPair outputs held back; sent on any key but Backspace.
     learn: Vec<Output>,
+}
+
+/// A swiped word, typed with a space after it. The next key decides if it was
+/// right: Backspace deletes it whole, a pick from the strip replaces it, and
+/// anything else learns it.
+struct Swiped {
+    word: String,
+    /// The finished word before it.
+    before: Option<String>,
+    /// What else the swipe could mean, best first.
+    others: Vec<String>,
 }
 
 /// What an Alt + digits run builds: the OEM page (CP437) by default,
@@ -286,6 +301,7 @@ impl Typing {
         // A reset can also mean that learning has just been enabled.
         // Do not flush undo's previous word into the new state.
         self.restorable = None;
+        self.swiped = None;
         self.last_char = None;
         self.last_space = None;
         self.period_undo = false;
@@ -372,7 +388,71 @@ impl Typing {
 
     /// Give up the chance to undo: the held-back learning goes out.
     fn flush_undo(&mut self) -> Vec<Output> {
-        self.restorable.take().map(|undo| undo.learn).unwrap_or_default()
+        let mut out = self.restorable.take().map(|undo| undo.learn).unwrap_or_default();
+        if let Some(Swiped { word, before, .. }) = self.swiped.take()
+            && !self.sensitive
+        {
+            out.extend(before.map(|before| Output::LearnPair(before, word.clone())));
+            out.push(Output::Learn(word));
+        }
+        out
+    }
+
+    /// The other words the last swipe could mean, until the next key.
+    pub fn swiped_others(&self) -> Option<&[String]> {
+        self.swiped.as_ref().map(|swiped| swiped.others.as_slice())
+    }
+
+    /// The press that typed `typed`, never sent, turned out not to be a tap.
+    pub fn unpress(&mut self, typed: &str) {
+        if self.word.ends_with(typed) {
+            self.word.truncate(self.word.len() - typed.len());
+        }
+        self.last_char = self.char_before;
+    }
+
+    /// A swipe that started as a press typing `typed` (see `unpress`) and
+    /// could mean `words`, best first. Types the first, with a space after it
+    /// and, if text is right before the cursor, one before it.
+    pub fn swipe(&mut self, typed: &str, words: Vec<String>) -> Vec<Output> {
+        let capital = typed.chars().any(char::is_uppercase);
+        let caps = self.caps();
+        let mut others: Vec<String> = Vec::new();
+        for word in words {
+            let mut chars = word.chars();
+            let word = match chars.next() {
+                _ if caps => word.to_uppercase(),
+                Some(first) if capital => first.to_uppercase().chain(chars).collect(),
+                _ => word,
+            };
+            if !others.contains(&word) {
+                others.push(word);
+            }
+        }
+        if others.is_empty() {
+            return Vec::new();
+        }
+        let word = others.remove(0);
+        let before = self.field_before.as_deref().map_or(self.last_char, |text| text.chars().last());
+        let joined = !self.word.is_empty() || before.is_some_and(|c| c.is_alphanumeric() || ".,!?;:)\"”".contains(c));
+        // A word typed by tapping ends here, as if by a space.
+        let mut out = if self.word.is_empty() { self.flush_undo() } else { self.finish_word(true, true) };
+        out.push(Output::Text(format!("{}{word} ", if joined { " " } else { "" })));
+        self.swiped_word(word, others);
+        out
+    }
+
+    /// `word` and a space went out for a swipe that could also mean `others`.
+    fn swiped_word(&mut self, word: String, others: Vec<String>) {
+        self.last_char = Some(' ');
+        self.last_space = word.chars().last().map(|c| (c, Instant::now()));
+        self.auto_space = true;
+        let before = self.previous.take();
+        if !self.sensitive {
+            self.previous = Some(word.clone());
+        }
+        self.swiped = Some(Swiped { word, before, others });
+        self.clear_mods();
     }
 
     /// A decided piece of text commits: a double space becomes ". ", a
@@ -449,6 +529,27 @@ impl Typing {
         // Likewise, only the very next key can undo a digit or symbol.
         self.undid = false;
         let undo = self.restorable.take();
+        self.char_before = self.last_char;
+        if let Some(swiped) = &self.swiped
+            && !self.command_active()
+        {
+            // Delete a wrong word whole, but only where the field shows it is
+            // still what comes before the cursor.
+            let text = format!("{} ", swiped.word);
+            if key.code == layout::KEY_BACKSPACE && self.field_before.as_ref().is_some_and(|before| before.ends_with(&text)) {
+                self.previous = self.swiped.take().and_then(|swiped| swiped.before);
+                self.last_char = None;
+                self.last_space = None;
+                self.clear_mods();
+                return text.chars().map(|_| Output::Key { code: key.code, held: Vec::new() }).collect();
+            }
+            // The space is already there. Another one makes a period.
+            if key.kind == Kind::Space && auto_space {
+                self.auto_space = true;
+                self.clear_mods();
+                return self.flush_undo();
+            }
+        }
         let undoing = undo.is_some()
             && key.code == layout::KEY_BACKSPACE
             && !self.command_active()
@@ -468,6 +569,7 @@ impl Typing {
             }
             out.extend(undo.learn);
         }
+        out.extend(self.flush_undo());
         // Alt + digits stacks an altcode instead of a shortcut: the
         // run's digits build the value while Alt stays armed (the early
         // return keeps a one-shot from releasing on the first digit),
@@ -653,6 +755,7 @@ impl Typing {
     /// the field is gone, so the word and the space before it are forgotten.
     pub fn word_delete(&mut self) -> Vec<Output> {
         self.restorable = None;
+        self.swiped = None;
         self.word.clear();
         self.previous = None;
         self.last_char = None;
@@ -678,8 +781,17 @@ impl Typing {
         vec![Output::Text(pick.into())]
     }
 
-    /// A click on a suggestion: complete the word and add a space.
+    /// A click on a suggestion: complete the word and add a space, or put it
+    /// in place of the word just swiped.
     pub fn accept(&mut self, suggestion: &str) -> Vec<Output> {
+        if let Some(swiped) = self.swiped.take_if(|swiped| swiped.others.iter().any(|other| other == suggestion)) {
+            let mut others = swiped.others;
+            others.retain(|other| other != suggestion);
+            others.insert(0, swiped.word.clone());
+            self.previous = swiped.before;
+            self.swiped_word(suggestion.to_string(), others);
+            return vec![Output::Replace { delete: format!("{} ", swiped.word), text: format!("{suggestion} ") }];
+        }
         let mut out = self.flush_undo();
         let typed = std::mem::take(&mut self.word);
         out.push(match suggestion.strip_prefix(typed.as_str()) {
@@ -1689,6 +1801,102 @@ mod tests {
         t.click(MOD_CTRL_L);
         assert_eq!(t.click(KEY_C), [Output::Key { code: KEY_C, held: vec![MOD_CTRL_L] }]);
         assert!(!t.typing.command_active());
+    }
+
+    /// Press a key and swipe on from it: the press is taken back.
+    fn swipe(t: &mut Test, code: u16, words: &[&str]) -> Vec<Output> {
+        let out = t.click(code);
+        let Some(Output::Text(typed)) = out.last().cloned() else { panic!("{out:?}") };
+        t.typing.unpress(&typed);
+        let mut sent = out[..out.len() - 1].to_vec();
+        sent.extend(t.typing.swipe(&typed, words.iter().map(|w| w.to_string()).collect()));
+        sent
+    }
+
+    const H: u16 = 35;
+
+    #[test]
+    fn swiped_words_are_spaced_and_learned_when_kept() {
+        let mut t = Test::new("us");
+        assert_eq!(swipe(&mut t, H, &["hello", "hero"]), [text("hello ")]);
+        assert_eq!(t.typing.swiped_others().unwrap(), ["hero"]);
+        assert_eq!(swipe(&mut t, H, &["home"]), [Output::Learn("hello".into()), text("home ")]);
+        // Punctuation takes the space, and ends the pair.
+        let out = t.click(52);
+        assert_eq!(
+            out,
+            [
+                Output::LearnPair("hello".into(), "home".into()),
+                Output::Learn("home".into()),
+                Output::Replace { delete: " ".into(), text: ".".into() }
+            ]
+        );
+        assert_eq!(swipe(&mut t, H, &["hey"]), [text(" hey ")]);
+    }
+
+    #[test]
+    fn a_swipe_after_tapped_letters_starts_a_new_word() {
+        let mut t = Test::new("us");
+        t.click(23); // i
+        t.click(20); // t
+        assert_eq!(swipe(&mut t, H, &["has"]), [Output::Learn("it".into()), text(" has ")]);
+        // Nothing found: as if the press never was.
+        t.click(23);
+        assert_eq!(swipe(&mut t, H, &[]), []);
+        assert_eq!(t.typing.word(), "i");
+    }
+
+    #[test]
+    fn a_pick_replaces_the_swiped_word() {
+        let mut t = Test::new("us");
+        swipe(&mut t, H, &["hello", "hero", "halo"]);
+        assert_eq!(t.typing.accept("halo"), [Output::Replace { delete: "hello ".into(), text: "halo ".into() }]);
+        assert_eq!(t.typing.swiped_others().unwrap(), ["hello", "hero"]);
+        assert_eq!(swipe(&mut t, H, &["home"]), [Output::Learn("halo".into()), text("home ")]);
+    }
+
+    #[test]
+    fn backspace_deletes_a_swiped_word_only_where_it_shows() {
+        let back = Output::Key { code: layout::KEY_BACKSPACE, held: vec![] };
+        for (field, times) in [(Some("oh hey "), 4), (Some("oh he"), 1), (None, 1)] {
+            let mut t = Test::new("us");
+            swipe(&mut t, H, &["hey"]);
+            t.typing.set_field_before(field.map(String::from));
+            let mut out = t.click(layout::KEY_BACKSPACE);
+            out.retain(|o| !matches!(o, Output::Learn(_)));
+            assert_eq!(out, vec![back.clone(); times]);
+            t.typing.set_field_before(None);
+            assert_eq!(t.click(layout::KEY_BACKSPACE), std::slice::from_ref(&back));
+        }
+    }
+
+    #[test]
+    fn a_space_after_a_swipe_is_already_there() {
+        let mut t = Test::new("us");
+        t.typing.set_double_space(true);
+        swipe(&mut t, H, &["hey"]);
+        assert_eq!(t.click(57), [Output::Learn("hey".into())]);
+        assert_eq!(t.click(57), [Output::Replace { delete: " ".into(), text: ". ".into() }]);
+    }
+
+    #[test]
+    fn swiped_words_follow_shift_and_caps() {
+        let mut t = Test::new("us");
+        t.tap_mode();
+        t.click(layout::MOD_SHIFT_L);
+        assert_eq!(swipe(&mut t, H, &["hey", "John"]), [text("Hey ")]);
+        assert_eq!(swipe(&mut t, H, &["John"]).last(), Some(&text("John ")));
+        t.typing.long_press(layout::MOD_SHIFT_L);
+        assert_eq!(swipe(&mut t, H, &["don't"]).last(), Some(&text("DON'T ")));
+    }
+
+    #[test]
+    fn password_fields_learn_no_swipes() {
+        let mut t = Test::new("us");
+        t.typing.sensitive = true;
+        swipe(&mut t, H, &["hey"]);
+        assert_eq!(t.typing.previous(), None);
+        assert_eq!(swipe(&mut t, H, &["home"]), [text("home ")]);
     }
 
     #[test]

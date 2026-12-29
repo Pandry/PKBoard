@@ -19,6 +19,11 @@ ColumnLayout {
         Layout.fillWidth: true
 
         FormCard.FormCheckDelegate {
+            text: i18n("Swipe from letter to letter to type a word (English, not on the split layout)")
+            checked: kcm.settings.swipe_typing === true
+            onToggled: kcm.set("swipe_typing", checked)
+        }
+        FormCard.FormCheckDelegate {
             text: i18n("Slide on the spacebar to move the cursor")
             checked: kcm.settings.spacebar_cursor === true
             onToggled: kcm.set("spacebar_cursor", checked)

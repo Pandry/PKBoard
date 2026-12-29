@@ -445,6 +445,16 @@ fn run_color_scheme(tx: &Sender<Msg>) -> zbus::Result<()> {
     Ok(())
 }
 
+/// The Qt plugin folder that holds our settings page. Distributions differ on
+/// `lib` (Arch, Debian) or `lib64` (Fedora, openSUSE).
+fn settings_plugin_root(home: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    let user = home.map(|home| home.join(".local"));
+    let own = user.into_iter().chain([std::path::PathBuf::from("/usr/local")]);
+    own.flat_map(|prefix| [prefix.join("lib64/plugins"), prefix.join("lib/plugins")])
+        .chain(["/usr/lib64/qt6/plugins".into(), "/usr/lib/qt6/plugins".into()])
+        .find(|dir| dir.join("plasma/kcms/systemsettings/kcm_nebulakeys.so").exists())
+}
+
 /// Open System Settings on our page (the gear on the panel, the tray item).
 /// `systemsettings kcm_nebulakeys` is the usual path; kcmshell6 is the fallback.
 /// `token` is an xdg_activation token minted from the press that asked for
@@ -458,14 +468,7 @@ pub fn open_settings(token: Option<String>) {
     // A per-user KCM lives outside Qt's own plugin dirs: systemsettings only
     // sees it with QT_PLUGIN_PATH set, which the session env script needs a
     // re-login for. Hand it to the spawned process so the gear works now.
-    let plugin_root = [
-        std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/lib64/plugins")),
-        Some("/usr/local/lib64/plugins".into()),
-        Some("/usr/lib64/qt6/plugins".into()),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|dir| dir.join("plasma/kcms/systemsettings/kcm_nebulakeys.so").exists());
+    let plugin_root = settings_plugin_root(std::env::var_os("HOME").map(Into::into));
     let command = |program: &str| {
         let mut cmd = std::process::Command::new(program);
         cmd.arg("kcm_nebulakeys");
@@ -614,4 +617,23 @@ pub fn spawn_app(id: &str) {
         }
     }
     eprintln!("nebulakeys: no launcher found for app {id}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings_plugin_root;
+
+    #[test]
+    fn the_settings_page_is_found_in_lib_and_lib64() {
+        for lib in ["lib", "lib64"] {
+            let home = std::env::temp_dir().join(format!("nebulakeys-kcm-{}-{lib}", std::process::id()));
+            let root = home.join(".local").join(lib).join("plugins");
+            let page = root.join("plasma/kcms/systemsettings");
+            std::fs::create_dir_all(&page).unwrap();
+            std::fs::write(page.join("kcm_nebulakeys.so"), "").unwrap();
+            let found = settings_plugin_root(Some(home.clone()));
+            std::fs::remove_dir_all(&home).unwrap();
+            assert_eq!(found, Some(root));
+        }
+    }
 }

@@ -136,6 +136,8 @@ pub struct Config {
     pub key_repeat_interval: u64,
     /// Sliding left on Backspace deletes a word (Ctrl+Backspace).
     pub backspace_swipe: bool,
+    /// Sliding from letter to letter types a word.
+    pub swipe_typing: bool,
     /// A click plays on each key press.
     pub key_sound: bool,
     /// The click's volume, 0-100.
@@ -199,6 +201,7 @@ impl Default for Config {
             key_repeat_delay: 400,
             key_repeat_interval: 100,
             backspace_swipe: true,
+            swipe_typing: false,
             key_sound: false,
             key_sound_volume: 50,
             key_vibrate: false,
@@ -325,6 +328,7 @@ impl Config {
                 "spacebar_cursor" => config.spacebar_cursor = value == "true",
                 "key_repeat_delay" => config.key_repeat_delay = value.parse().unwrap_or(config.key_repeat_delay),
                 "key_repeat_interval" => config.key_repeat_interval = value.parse().unwrap_or(config.key_repeat_interval),
+                "swipe_typing" => config.swipe_typing = value == "true",
                 "backspace_swipe" => config.backspace_swipe = value == "true",
                 "key_sound" => config.key_sound = value == "true",
                 "key_sound_volume" => config.key_sound_volume = value.parse().unwrap_or(config.key_sound_volume),
@@ -353,7 +357,7 @@ impl Config {
         let _ = fs::create_dir_all(config_dir());
         let text = format!(
             "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\ntheme = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
-altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nmode = {}\ndock_layout = {}\n",
+altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nswipe_typing = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nmode = {}\ndock_layout = {}\n",
             self.x,
             self.y,
             self.width,
@@ -383,6 +387,7 @@ altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval 
             self.key_repeat_delay,
             self.key_repeat_interval,
             self.backspace_swipe,
+            self.swipe_typing,
             self.key_sound,
             self.key_sound_volume,
             self.key_vibrate,

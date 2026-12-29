@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
+use crate::swipe;
+
 /// A suggestion is shown only if clicking it saves at least this many clicks
 /// over typing the rest of the word and a space. One shows every completion
 /// ("help" after "hel" saves one: "p" and space); it hides only the word
@@ -174,6 +176,19 @@ impl Predictor {
         matches.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(b.2.total_cmp(&a.2)));
         matches.truncate(limit);
         matches.into_iter().map(|(shown, _, _)| shown).collect()
+    }
+
+    /// Up to `limit` words a swipe along `path` could mean, best first. What
+    /// you use counts for less than in `suggest`: the path says more.
+    pub fn swipe(&self, path: &[swipe::Point], letters: &swipe::Letters, previous: Option<&str>, limit: usize) -> Vec<String> {
+        let next = previous.map(|previous| self.next_scores(previous)).unwrap_or_default();
+        let weight = |i: usize| {
+            let word = &self.words[i];
+            let used = if self.use_learned { self.learned.get(&word.form).copied().unwrap_or(0) as f32 } else { 0.0 };
+            word.base + (1.0 + used).ln().min(3.0) + next.get(&i).map_or(0.0, |score| 1.0 + 0.3 * score.min(10.0))
+        };
+        let ranked = swipe::rank(path, letters, self.words.iter().map(|w| w.key.as_str()), weight, limit);
+        ranked.into_iter().map(|i| self.words[i].form.clone()).collect()
     }
 
     /// Suggestions for `typed` in `previous.len()` fixed slots. A word already

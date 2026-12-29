@@ -475,6 +475,27 @@ def hold(t, key, touch=False):
     t.run(0.13)
 
 
+def swipe(t, word, touch=False, end=None):
+    """Slide from letter to letter, cutting the corners a little."""
+    keys = [t.pos(c) for i, c in enumerate(word) if word[i - 1 : i] != c]
+    path = [
+        (int(a[0] + (b[0] - a[0]) * i / 8), int(a[1] + (b[1] - a[1]) * i / 8))
+        for a, b in zip(keys, keys[1:])
+        for i in range(1, 9)
+        if i not in (1, 7)
+    ]
+    hold(t, word[0], touch)
+    for x, y in path + ([end] if end else []):
+        if touch:
+            t.send("wl_touch", 2, 60, 2, x, y)
+            t.send("wl_touch", 3)
+        else:
+            t.point(x, y)
+        t.run(0.005)
+    release(t, touch)
+    t.run(0.1)
+
+
 def release(t, touch=False):
     if touch:
         t.send("wl_touch", 1, 52, 70, 2)
@@ -1344,6 +1365,70 @@ def run_checks(binary, data):
                 (before != want, t.hits_file.read_text() == want),
                 (True, True),
             )
+
+    # Swipe typing: off unless asked for.
+    with app() as t:
+        t.focus()
+        swipe(t, "hello")
+        check("No swipe typing by default", t.events, [])
+    for touch in [False, True]:
+        source = "touch" if touch else "mouse"
+        with app(config="swipe_typing = true\n") as t:
+            t.focus()
+            swipe(t, "hello", touch)
+            t.report("hello ")
+            swipe(t, "world", touch)
+            t.report("hello world ")
+            check(f"Swiping two words, {source}", t.events, [("text", "hello "), ("text", "world ")])
+            t.events.clear()
+            t.click("bk", touch=touch)
+            check(f"Backspace deletes a swiped word, {source}", t.events, [("key", 14, 1), ("key", 14, 0)] * 6)
+            t.report("hello ")
+            t.events.clear()
+            t.click("a", touch=touch)
+            check(f"Tapping still types letters, {source}", t.events, [("text", "a")])
+            t.report("hello a")
+            t.events.clear()
+            swipe(t, "world", touch)
+            check(f"A swipe after a tapped word, {source}", t.events, [("text", " world ")])
+
+    swiping = "swipe_typing = true\n"
+    with app(config=swiping) as t:
+        t.focus()
+        swipe(t, "hello")
+        t.report("hello ")
+        t.click(".")
+        t.report("hello.")
+        check("Punctuation after a swipe", t.events[-1], ("text", "."))
+        learned = history(t)
+        check("A kept swipe is learned", learned, ["hello 1"])
+    with app(config=swiping) as t:
+        t.focus()
+        swipe(t, "hello")
+        t.report("hello ")
+        t.events.clear()
+        t.click(0)
+        replaced = [e for e in t.events if e[0] == "text"]
+        check("A pick replaces the swiped word", (len(replaced), replaced != [("text", "hello ")], len(t.events) > 1), (1, True, True))
+    with app(config=swiping) as t:
+        t.focus(purpose=8)
+        swipe(t, "hello")
+        check("No swiping in a password field", t.events, [])
+    with app(config=swiping) as t:
+        t.focus()
+        x, y = t.pos("numpad")
+        swipe(t, "hu", end=(x, y))
+        t.click("a")
+        t.click(0)
+        check("A swipe that leaves the letters types nothing", (t.events[0], len(t.events)), (("text", "a"), 2))
+    with app(config=swiping) as t:
+        t.focus()
+        hold(t, "e")
+        t.run(0.6)
+        x, y = t.pos("e")
+        t.point(x, y - 45 * 256)
+        release(t)
+        check("Holding a letter still offers accents", [len(text) for _, text in t.events], [1])
 
     # Purpose 8 is a password.
     for purpose, kept in [(8, False), (0, True)]:

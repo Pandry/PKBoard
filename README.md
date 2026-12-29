@@ -29,7 +29,7 @@ It is a fork of [PointKeys](https://github.com/dlnkd/pointkeys) by dlnkd, with d
 - **Emoji picker** — tap ☺ in the strip. The categories are on the left, and your recently used come first.
 - **Clipboard:** tap 📋 in the strip for a picker of your recent copies — tap one to paste it. Hold 📋 to open the System Clipboard. After you copy, the strip also shows a chip with the text for a minute; tap it to paste.
 - **More panes:** `123` latches a number pad for any field, `?123` opens a symbols pane (default, programming and shell-command presets), and the top row can be F1–F12 or a media-keys row you edit yourself.
-- **Gestures:** slide on Space to move the text cursor, swipe left on ⌫ to delete a word, and hold an arrow to keep the cursor moving. Hold a letter for its alternates — accents, or a symbol — with a corner hint at the one you get when you just let go.
+- **Gestures:** swipe across the letters to type a word (off by default, English), slide on Space to move the text cursor, swipe left on ⌫ to delete a word, and hold an arrow to keep the cursor moving. Hold a letter for its alternates — accents, or a symbol — with a corner hint at the one you get when you just let go.
 - **Alt codes,** the Windows way: with Alt armed, tap digits — a leading `0` reads the ANSI page, a bare code the OEM page, and `+` starts a Unicode hex code. The character appears in the strip as you type the digits.
 - **Click and vibration feedback** for key presses (off by default).
 - **Themes:** dark, light, and **Match system theme**, which uses your KDE color scheme and changes with it.
@@ -88,6 +88,7 @@ The first time NebulaKeys runs it opens with a short tour of the unusual bits. Y
 |---|---|
 | Move the text cursor | Hold Space and slide left or right. The slide speeds up as it gets longer. |
 | Delete a word | Hold ⌫ and slide left — each full slide deletes a word. |
+| Swipe a word | Turn on swipe typing (Gestures tab), then slide from letter to letter and lift. The word goes in with a space after it. If it's the wrong one, tap another in the strip, or press ⌫ once to delete it whole in apps that show NebulaKeys their text. English words only. Not on the split layout or in password fields. |
 | Move the cursor | Tap an arrow key, or hold it to keep moving. With Shift it selects, with Ctrl it goes by words. The speed is the key repeat setting (Advanced tab). |
 | Send Home, End, PgUp or PgDn | Tap `fn`, then an arrow key. A setting (Gestures tab) makes holding an arrow do this instead of repeating. |
 | Type punctuation fast | Hold `.` and slide to `,` `;` `:` `!` `?` `'` `…`; letting go on the key types the period. |
@@ -211,6 +212,7 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `src/main.rs` | Command-line options; passes commands to a running instance; starts the app |
 | `src/app.rs` | Wayland setup, pointer input, moving and resizing, key repeat, drawing — including the panes, the clipboard picker, the mode switcher and the first-run tour. Passes the output of `typing.rs` to `sink.rs` |
 | `src/sink.rs` | Decides where output goes: the input method when a text field has focus, key presses otherwise. Includes the fallbacks for apps that silently drop or ignore input-method requests |
+| `src/swipe.rs` | Swipe typing: finds the words a finger's path over the letters fits best |
 | `src/typing.rs` | Decides what a click types: modifiers, Caps Lock, the current and previous word, accepted suggestions, alt codes, and what gets learned. It has no Wayland code, so it can be tested directly |
 | `src/altcodes.rs` | The Alt + digits character tables: the ANSI page (Windows-1252), the OEM page (CP437), and Unicode past 255 |
 | `src/keymap.rs` | The current XKB keymap: key labels, which keystrokes type a character, dead keys, and whether the layout needs the extra key left of Z |

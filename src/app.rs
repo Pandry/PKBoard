@@ -69,7 +69,7 @@ use crate::render::{Renderer, Rgba, rgba_to_argb};
 use crate::sink::{Notice, Sent, Sink};
 use crate::theme::{DARK, LIGHT, Palette};
 use crate::typing::{Output, Typing, Unconfirmed};
-use crate::{Msg, ipc, kde, tray};
+use crate::{Msg, ipc, kde, swipe, tray};
 use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
 
 const BTN_LEFT: u32 = 0x110;
@@ -308,6 +308,14 @@ struct PendingPress {
     outputs: Vec<Output>,
 }
 
+/// A press on a letter that slid on to others (`swipe_typing`).
+struct Swipe {
+    /// Where the finger went, in logical pixels.
+    points: Vec<swipe::Point>,
+    /// What the press would have typed: its case is the word's.
+    typed: String,
+}
+
 /// Holding the spacebar: horizontal drags emit arrows (`spacebar_cursor`).
 /// `swipe_deadzone` pixels do nothing; `spacebar_accel` scales the count by
 /// how far the drag has gone, so a long flick covers more text.
@@ -465,6 +473,8 @@ pub struct App {
     hold: Option<Hold>,
     /// The alternates popup a character's long press opened.
     popup: Option<Popup>,
+    /// The word being swiped.
+    swipe: Option<Swipe>,
     /// The layout switcher the move grip's hold opened.
     mode_menu: Option<ModeMenu>,
     /// Fn is armed and row 0 currently shows F1–F12 (see `layout_hits`).
@@ -1057,6 +1067,7 @@ pub fn run(mode: Mode) -> bool {
         repeat: None,
         hold: None,
         popup: None,
+        swipe: None,
         mode_menu: None,
         fn_armed: false,
         split_tail: false,
@@ -1393,6 +1404,7 @@ impl App {
                 self.config.key_repeat_delay = saved.key_repeat_delay;
                 self.config.key_repeat_interval = saved.key_repeat_interval;
                 self.config.backspace_swipe = saved.backspace_swipe;
+                self.config.swipe_typing = saved.swipe_typing;
                 self.config.key_sound = saved.key_sound;
                 self.config.key_sound_volume = saved.key_sound_volume;
                 self.config.key_vibrate = saved.key_vibrate;
@@ -2172,6 +2184,10 @@ impl App {
         let word = self.typing.word();
         self.suggestions = if !self.config.suggestions || self.typing.sensitive || self.locked() {
             vec![None; SUGGESTION_SLOTS]
+        } else if let Some(others) = self.typing.swiped_others().filter(|others| !others.is_empty()) {
+            let mut slots: Vec<Option<String>> = others.iter().take(SUGGESTION_SLOTS).cloned().map(Some).collect();
+            slots.resize(SUGGESTION_SLOTS, None);
+            slots
         } else if !word.is_empty() {
             self.predictor.arrange(word, self.typing.previous(), &self.suggestions)
         } else if let Some(previous) = self.typing.previous() {
@@ -2942,12 +2958,83 @@ impl App {
     }
 
     fn stop_repeat(&mut self) {
+        self.swipe = None;
         if let Some((token, _)) = self.repeat.take() {
             self.loop_handle.remove(token);
         }
         if let Some(hold) = self.hold.take() {
             self.loop_handle.remove(hold.token);
         }
+    }
+
+    /// Whether the press has become a swipe: a letter's, that left its key
+    /// for real. Not in a password field, where no word should be guessed.
+    fn swipe_starts(&self) -> bool {
+        let Some(Hold { row, index, kind: HoldKind::Popup(pending), .. }) = &self.hold else { return false };
+        self.config.swipe_typing
+            && self.pane_active.is_none()
+            && !self.split_active()
+            && !self.typing.sensitive
+            && !self.locked()
+            && !crate::config::greeter()
+            && !self.predictor.is_empty()
+            && pending.typed.len() == 1
+            && pending.typed.chars().all(|c| c.is_ascii_alphabetic())
+            && !self.on_held_key(*row, *index)
+            && self.hits.iter().find(|(_, t)| *t == Target::Key(*row, *index)).is_some_and(|(key, _)| {
+                let moved = (self.pointer_pos.0 - self.press_at.0).hypot(self.pointer_pos.1 - self.press_at.1);
+                moved > (key.w as f64 * 0.6).max(self.config.swipe_deadzone as f64)
+            })
+    }
+
+    /// The finger left its letter: what it typed was never sent.
+    fn start_swipe(&mut self) {
+        let Some(Hold { token, kind: HoldKind::Popup(pending), .. }) = self.hold.take() else { return };
+        self.loop_handle.remove(token);
+        self.typing.unpress(&pending.typed);
+        // Learning the press let go of still counts.
+        let learned = pending.outputs.into_iter().filter(|o| !matches!(o, Output::Text(_))).collect();
+        self.send_quiet(learned);
+        let start = (self.press_at.0 as f32, self.press_at.1 as f32);
+        self.swipe = Some(Swipe { points: vec![start], typed: pending.typed });
+        self.swipe_on();
+    }
+
+    /// The swiping finger moved.
+    fn swipe_on(&mut self) {
+        let at = (self.pointer_pos.0 as f32, self.pointer_pos.1 as f32);
+        if let Some(swipe) = &mut self.swipe
+            && swipe.points.len() < 5000
+            && swipe.points.last().is_none_or(|last| (at.0 - last.0).hypot(at.1 - last.1) >= 3.0)
+        {
+            swipe.points.push(at);
+            self.dirty = true;
+        }
+    }
+
+    /// The finger lifted: type the word its path fits best. A path that fits
+    /// none, such as one that slid off the letters, types nothing.
+    fn finish_swipe(&mut self, mut swipe: Swipe) {
+        swipe.points.push((self.pointer_pos.0 as f32, self.pointer_pos.1 as f32));
+        let mut letters = swipe::Letters::default();
+        // Positions in keys: the distance from one to the next.
+        let mut unit = (1.0, 1.0);
+        for &(rect, target) in &self.hits {
+            if let Target::Key(r, i) = target
+                && self.rows[r][i].kind == Kind::Char
+                && let Some(label) = self.keymap.as_mut().and_then(|km| km.label(self.rows[r][i].code, false, false))
+                && let (Some(letter @ 'a'..='z'), 1) = (label.chars().next(), label.len())
+            {
+                unit = (rect.w + layout::KEY_GAP, rect.h + layout::KEY_GAP);
+                letters.set(letter, ((rect.x + rect.w / 2.0) / unit.0, (rect.y + rect.h / 2.0) / unit.1));
+            }
+        }
+        let path: Vec<swipe::Point> = swipe.points.iter().map(|p| (p.0 / unit.0, p.1 / unit.1)).collect();
+        let previous = Some(self.typing.word()).filter(|word| !word.is_empty()).or(self.typing.previous());
+        let words = self.predictor.swipe(&path, &letters, previous, SUGGESTION_SLOTS + 1);
+        dlog(format!("swipe: {} points, {} words", path.len(), words.len()));
+        let out = self.typing.swipe(&swipe.typed, words);
+        self.send_quiet(out);
     }
 
     /// Strip keys that do nothing here. KWin places the lock screen's
@@ -3546,7 +3633,7 @@ impl App {
         for &(rect, target) in &self.hits.clone() {
             let (x, y, w, h) = (rect.x * f, rect.y * f, rect.w * f, rect.h * f);
             let hovered = self.hover == Some(target);
-            let pressed = self.pressed == Some(target);
+            let pressed = self.pressed == Some(target) && self.swipe.is_none();
             let mut text_color = p.text;
             let mut small = false;
             let mut locked_outline = false;
@@ -3885,6 +3972,14 @@ impl App {
             self.renderer.fill_round_rect(pixmap, bx, by, bw, bh, 8.0 * f, p.suggestion);
             self.renderer.stroke_round_rect(pixmap, bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 8.0 * f, 1.0 * f, p.text_dim);
             self.renderer.text_centered(pixmap, &label, bx + bw / 2.0, by + bh / 2.0, bw - 8.0 * f, bh * 0.55, p.text);
+        }
+
+        // The swipe's trail, over the letters it passes.
+        if let Some(swipe) = &self.swipe {
+            for line in swipe.points.windows(2) {
+                let (from, to) = (line[0], line[1]);
+                self.renderer.line(pixmap, (from.0 * f, from.1 * f), (to.0 * f, to.1 * f), 5.0 * f, p.accent);
+            }
         }
 
         // The alternates popup: a strip of cells floating above its key.
@@ -5055,6 +5150,9 @@ impl App {
                 _ => {}
             }
         }
+        if let Some(swipe) = self.swipe.take() {
+            self.finish_swipe(swipe);
+        }
         // The layout switcher stays up past the hold's own release — a
         // later tap arms a cell on press and applies it here on release.
         if let Some(i) = self.mode_menu.as_ref().and_then(|m| m.selected) {
@@ -5234,6 +5332,14 @@ impl App {
     fn on_motion(&mut self) {
         // The tour swallows drags — nothing slides under it.
         if self.tutorial.is_some() {
+            return;
+        }
+        if self.swipe.is_some() {
+            self.swipe_on();
+            return;
+        }
+        if self.swipe_starts() {
+            self.start_swipe();
             return;
         }
         // The move grip's deadzone: crossing it cancels the switcher hold
