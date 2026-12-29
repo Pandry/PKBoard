@@ -112,6 +112,8 @@ struct Undo {
 /// anything else learns it.
 struct Swiped {
     word: String,
+    /// What it was joined to: "l'" in "l'acqua".
+    joined: String,
     /// The finished word before it.
     before: Option<String>,
     /// What else the swipe could mean, best first.
@@ -389,9 +391,10 @@ impl Typing {
     /// Give up the chance to undo: the held-back learning goes out.
     fn flush_undo(&mut self) -> Vec<Output> {
         let mut out = self.restorable.take().map(|undo| undo.learn).unwrap_or_default();
-        if let Some(Swiped { word, before, .. }) = self.swiped.take()
+        if let Some(Swiped { word, joined, before, .. }) = self.swiped.take()
             && !self.sensitive
         {
+            let word = joined + &word;
             out.extend(before.map(|before| Output::LearnPair(before, word.clone())));
             out.push(Output::Learn(word));
         }
@@ -413,8 +416,9 @@ impl Typing {
 
     /// A swipe that started as a press typing `typed` (see `unpress`) and
     /// could mean `words`, best first. Types the first, with a space after it
-    /// and, if text is right before the cursor, one before it.
-    pub fn swipe(&mut self, typed: &str, words: Vec<String>) -> Vec<Output> {
+    /// and, if text is right before the cursor, one before it. `joins`: the
+    /// word typed so far takes the next one without a space ("l'").
+    pub fn swipe(&mut self, typed: &str, words: Vec<String>, joins: bool) -> Vec<Output> {
         let capital = typed.chars().any(char::is_uppercase);
         let caps = self.caps();
         let mut others: Vec<String> = Vec::new();
@@ -434,24 +438,31 @@ impl Typing {
         }
         let word = others.remove(0);
         let before = self.field_before.as_deref().map_or(self.last_char, |text| text.chars().last());
+        if joins {
+            let mut out = self.flush_undo();
+            out.push(Output::Text(format!("{word} ")));
+            let joined = std::mem::take(&mut self.word);
+            self.swiped_word(joined, word, others);
+            return out;
+        }
         let joined = !self.word.is_empty() || before.is_some_and(|c| c.is_alphanumeric() || ".,!?;:)\"”".contains(c));
         // A word typed by tapping ends here, as if by a space.
         let mut out = if self.word.is_empty() { self.flush_undo() } else { self.finish_word(true, true) };
         out.push(Output::Text(format!("{}{word} ", if joined { " " } else { "" })));
-        self.swiped_word(word, others);
+        self.swiped_word(String::new(), word, others);
         out
     }
 
     /// `word` and a space went out for a swipe that could also mean `others`.
-    fn swiped_word(&mut self, word: String, others: Vec<String>) {
+    fn swiped_word(&mut self, joined: String, word: String, others: Vec<String>) {
         self.last_char = Some(' ');
         self.last_space = word.chars().last().map(|c| (c, Instant::now()));
         self.auto_space = true;
         let before = self.previous.take();
         if !self.sensitive {
-            self.previous = Some(word.clone());
+            self.previous = Some(format!("{joined}{word}"));
         }
-        self.swiped = Some(Swiped { word, before, others });
+        self.swiped = Some(Swiped { word, joined, before, others });
         self.clear_mods();
     }
 
@@ -537,7 +548,10 @@ impl Typing {
             // still what comes before the cursor.
             let text = format!("{} ", swiped.word);
             if key.code == layout::KEY_BACKSPACE && self.field_before.as_ref().is_some_and(|before| before.ends_with(&text)) {
-                self.previous = self.swiped.take().and_then(|swiped| swiped.before);
+                if let Some(swiped) = self.swiped.take() {
+                    self.previous = swiped.before;
+                    self.word = swiped.joined;
+                }
                 self.last_char = None;
                 self.last_space = None;
                 self.clear_mods();
@@ -789,7 +803,7 @@ impl Typing {
             others.retain(|other| other != suggestion);
             others.insert(0, swiped.word.clone());
             self.previous = swiped.before;
-            self.swiped_word(suggestion.to_string(), others);
+            self.swiped_word(swiped.joined, suggestion.to_string(), others);
             return vec![Output::Replace { delete: format!("{} ", swiped.word), text: format!("{suggestion} ") }];
         }
         let mut out = self.flush_undo();
@@ -1809,11 +1823,29 @@ mod tests {
         let Some(Output::Text(typed)) = out.last().cloned() else { panic!("{out:?}") };
         t.typing.unpress(&typed);
         let mut sent = out[..out.len() - 1].to_vec();
-        sent.extend(t.typing.swipe(&typed, words.iter().map(|w| w.to_string()).collect()));
+        sent.extend(t.typing.swipe(&typed, words.iter().map(|w| w.to_string()).collect(), t.typing.word() == "l'"));
         sent
     }
 
     const H: u16 = 35;
+
+    #[test]
+    fn a_swipe_joins_an_elided_article() {
+        let mut t = Test::new("us");
+        t.click(38);
+        t.click(40);
+        assert_eq!(t.typing.word(), "l'");
+        assert_eq!(swipe(&mut t, H, &["hotel", "hot"]), [text("hotel ")]);
+        assert_eq!(t.typing.previous(), Some("l'hotel"));
+        // Deleting it leaves the article.
+        t.typing.set_field_before(Some("l'hotel ".into()));
+        assert_eq!(t.click(KEY_BACKSPACE).len(), 6);
+        assert_eq!(t.typing.word(), "l'");
+        // Learned as the field shows it.
+        t.typing.set_field_before(None);
+        assert_eq!(swipe(&mut t, H, &["hotel"]), [text("hotel ")]);
+        assert_eq!(swipe(&mut t, H, &["home"]), [Output::Learn("l'hotel".into()), text("home ")]);
+    }
 
     #[test]
     fn swiped_words_are_spaced_and_learned_when_kept() {

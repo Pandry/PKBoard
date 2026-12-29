@@ -453,8 +453,12 @@ void NebulaKeysModule::forgetLearned()
     const QString base = qEnvironmentVariable("XDG_DATA_HOME").startsWith(QLatin1Char('/'))
         ? qEnvironmentVariable("XDG_DATA_HOME")
         : QDir::homePath() + QStringLiteral("/.local/share");
-    QFile::remove(base + QStringLiteral("/nebulakeys/learned.txt"));
-    QFile::remove(base + QStringLiteral("/nebulakeys/learned_next.txt"));
+    // Every language's: learned.txt, learned.it.txt, learned_next.txt...
+    QDir dir(base + QStringLiteral("/nebulakeys"));
+    const QStringList files = dir.entryList({QStringLiteral("learned.*txt"), QStringLiteral("learned_next.*txt")}, QDir::Files | QDir::Hidden);
+    for (const QString &file : files) {
+        dir.remove(file);
+    }
 }
 
 #include "kcm_nebulakeys.moc"

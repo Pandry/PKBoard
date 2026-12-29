@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Build data/next.txt (next-word suggestions) from Tatoeba's English sentences.
+"""Build data/next.txt (next-word suggestions) from Tatoeba's sentences.
 
 Usage: tools/build_next.py eng_sentences.tsv.bz2 > data/next.txt
+       tools/build_next.py ita_sentences.tsv.bz2 it > data/next.it.txt
 
-Get the input from https://tatoeba.org/en/downloads (per-language export,
-English sentences). The sentences are licensed CC BY 2.0 FR.
+Get the input from https://tatoeba.org/en/downloads (per-language export). The sentences are licensed CC BY 2.0 FR.
 
 Each output line is a word followed by up to SLOTS words that come after it,
 most common first, with counts: "how to:8957 many:4371 ...". Only words in
-data/words.txt are used, in its spelling ("I'm", "don't").
+data/words.txt (or data/words.it.txt) are used, in its spelling ("I'm",
+"don't"). A word that joins the next one ("l'*" in the list) ends the pair:
+"bevo l'acqua" says nothing about what comes after "bevo".
 
 Proper nouns are left out: Tatoeba's sentences use "Tom" and "Mary"
 everywhere, and a name is rarely the one you mean. A word counts as a proper
@@ -37,13 +39,18 @@ LANGUAGES = (
 KEEP_CAPITALIZED = {"i", "i'm", "i'll", "i've", "i'd", *DAYS.split(), *MONTHS.split(), *LANGUAGES.split()}
 
 here = os.path.dirname(os.path.abspath(__file__))
+language = sys.argv[2] if len(sys.argv) > 2 else None
+words_file = f"words.{language}.txt" if language else "words.txt"
 forms = {}
-for line in open(os.path.join(here, "..", "data", "words.txt"), encoding="utf-8"):
+for line in open(os.path.join(here, "..", "data", words_file), encoding="utf-8"):
     form = line.split()[0]
     forms[form.lower()] = form
 
 # Not after a digit: "5th" is not the word "th".
-token = re.compile(r"(?<![0-9A-Za-z])[A-Za-z]+(?:'[A-Za-z]+)?")
+if language:
+    token = re.compile(r"(?<!\w)[^\W\d_]+'?")
+else:
+    token = re.compile(r"(?<![0-9A-Za-z])[A-Za-z]+(?:'[A-Za-z]+)?")
 clause_break = re.compile(r"[.,;:!?\"()\[\]{}…—–]| - ")
 
 pairs = collections.Counter()
@@ -67,6 +74,9 @@ with bz2.open(sys.argv[1], "rt", encoding="utf-8") as f:
             if words:
                 first = False
             lower = [w.lower() for w in words]
+            if language:
+                # A closing quote is not part of the word, unlike "po'".
+                lower = [w if w in forms or w + "*" in forms else w.rstrip("'") for w in lower]
             for a, b in zip(lower, lower[1:]):
                 if a in forms and b in forms:
                     pairs[(a, b)] += 1

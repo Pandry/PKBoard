@@ -69,15 +69,19 @@ def keymap(layout):
 class Display:
     """One private Wayland display per test. Supports only NebulaKeys' required requests."""
 
-    def __init__(self, exe, data, layout="us", config="", screen=None, env=None):
+    def __init__(self, exe, data, layout="us", config="", screen=None, env=None, dictionaries=None):
         self.tmp = tempfile.TemporaryDirectory(prefix="pk-test-")
         self.home = Path(self.tmp.name)
         self.out = self.home / ".local/share/nebulakeys"
         self.out.mkdir(parents=True)
         # The tests press keys, not the tour: mark it already seen.
         (self.out / "tutorial-seen").touch()
-        for name in ["words.txt", "next.txt"]:
+        for name in ["words.txt", "next.txt", "words.it.txt", "next.it.txt"]:
             shutil.copyfile(Path(data) / name, self.out / name)
+        # Dictionaries of the computer the tests run on stay out of them.
+        (self.home / "hunspell").mkdir()
+        for name, text in (dictionaries or {}).items():
+            (self.home / "hunspell" / name).write_text(text, encoding="utf-8")
         cfg = self.home / ".config/nebulakeys/config"
         cfg.parent.mkdir(parents=True)
         # auto_caps is a text feature on top of what these checks verify —
@@ -93,6 +97,7 @@ class Display:
             "WAYLAND_SOCKET": str(child.fileno()),
             "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + str(self.home / "no-bus"),
             "NK_HIT_DUMP": str(self.home / "hits"),
+            "NK_HUNSPELL": str(self.home / "hunspell"),
             **(env or {}),
         }
         # Stand-ins for programs the keyboard starts: they only note it.
@@ -1430,6 +1435,61 @@ def run_checks(binary, data):
         release(t)
         check("Holding a letter still offers accents", [len(text) for _, text in t.events], [1])
 
+    # The layout chooses the language. Its words load in the background.
+    def texts(t):
+        return [e[1] for e in t.events if e[0] == "text"]
+
+    with app(layout="it", config=swiping) as t:
+        t.focus()
+        t.run(0.5)
+        for word in ["perche", "acqua", "buongiorno"]:
+            swipe(t, word)
+            t.report("".join(texts(t)))
+        check("Swiping Italian on an Italian layout", texts(t), ["perché ", "acqua ", "buongiorno "])
+        t.click(".")
+        t.report("perché acqua buongiorno.")
+        t.save()
+        learned = {name: (t.out / name).exists() for name in ["learned.it.txt", "learned.txt"]}
+        check("Italian words are learned apart", learned, {"learned.it.txt": True, "learned.txt": False})
+        check("--forget clears Italian too", (t.command("--quit"), t.exited(), t.command("--forget")), (0, 0, 0))
+        check("Nothing learned is left", sorted(p.name for p in t.out.glob("learned*")), [])
+    with app(layout="it", config=swiping) as t:
+        t.focus()
+        t.run(0.5)
+        t.type("l'")
+        t.report("l'")
+        t.events.clear()
+        swipe(t, "acqua")
+        check("A swipe joins an elided article", texts(t), ["acqua "])
+    with app(layout="us", config=swiping) as t:
+        t.focus()
+        swipe(t, "world")
+        t.report("world ")
+        t.send_map("it")
+        t.run(0.6)
+        swipe(t, "grazie")
+        t.report("world grazie ")
+        t.send_map("us")
+        t.run(0.6)
+        swipe(t, "world")
+        check("Switching layouts switches the words", texts(t), ["world ", "grazie ", "world "])
+    german = {
+        "de_DE.aff": "SET UTF-8\nSFX A Y 1\nSFX A 0 en .\n",
+        "de_DE.dic": "2\nschön/A\nstraße\n",
+    }
+    with app(layout="de", config=swiping, dictionaries=german) as t:
+        t.focus()
+        t.run(0.5)
+        for word in ["schon", "schön", "strase"]:
+            swipe(t, word)
+            t.report("".join(texts(t)))
+        check("Other languages use the installed dictionary", texts(t), ["schön ", "schön ", "straße "])
+    with app(layout="de", config=swiping) as t:
+        t.focus()
+        t.run(0.6)
+        swipe(t, "world")
+        check("Without a dictionary there is still English", texts(t), ["world "])
+
     # Purpose 8 is a password.
     for purpose, kept in [(8, False), (0, True)]:
         with app() as t:
@@ -1482,7 +1542,7 @@ def main():
     )
     repo = Path(__file__).resolve().parent.parent
     parser.add_argument("binary", type=Path, nargs="?", default=repo / "target/release/nebulakeys")
-    parser.add_argument("--data", type=Path, default=repo / "data", help="folder with words.txt and next.txt")
+    parser.add_argument("--data", type=Path, default=repo / "data", help="folder with the word lists")
     args = parser.parse_args()
     if sys.platform != "linux" or sys.byteorder != "little":
         parser.error("This needs little-endian Linux.")

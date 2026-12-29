@@ -5,12 +5,17 @@
 //!
 //! Only words already in the dictionary are learned, so nothing you type
 //! outside it (names, passwords, ...) is ever written to disk.
+//!
+//! Each language has its own files. One without a word list of ours uses the
+//! installed Hunspell dictionary: that doesn't say how common a word is, so
+//! what you use decides the order there.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
-use crate::swipe;
+use crate::language::{lower, unaccented};
+use crate::{hunspell, swipe};
 
 /// A suggestion is shown only if clicking it saves at least this many clicks
 /// over typing the rest of the word and a space. One shows every completion
@@ -19,11 +24,23 @@ use crate::swipe;
 const MIN_CLICKS_SAVED: usize = 1;
 
 struct Word {
-    /// Lowercase, apostrophes removed: what typed prefixes are matched against.
-    key: String,
+    /// Lowercase, apostrophes and accents removed: what typed prefixes are
+    /// matched against. `None` if that is `form`, as it is for most words.
+    key: Option<Box<str>>,
     /// Display form, e.g. "don't", "I'm", "John".
-    form: String,
+    form: Box<str>,
     base: f32,
+}
+
+impl Word {
+    fn new(form: &str, base: f32) -> Self {
+        let key = unaccented(form);
+        Word { key: (key != form).then(|| key.into()), form: form.into(), base }
+    }
+
+    fn key(&self) -> &str {
+        self.key.as_deref().unwrap_or(&self.form)
+    }
 }
 
 /// A word that often comes next, from `next.txt`.
@@ -37,6 +54,8 @@ struct Next {
 pub struct Paths {
     /// Dictionary with frequencies (`words.txt`).
     pub words: Option<PathBuf>,
+    /// A Hunspell dictionary (`.dic`), for when there is no `words`.
+    pub hunspell: Option<PathBuf>,
     /// Common next words (`next.txt`).
     pub next: Option<PathBuf>,
     /// Words you used (`learned.txt`).
@@ -47,6 +66,11 @@ pub struct Paths {
 
 pub struct Predictor {
     words: Vec<Word>,
+    /// What joins the next word without a space, in lowercase: "l'" in
+    /// "l'acqua".
+    joining: HashSet<String>,
+    /// `words` says how common each word is: it is a list of ours.
+    ranked: bool,
     /// Keyed by index into `words`, so each word is stored once.
     next: HashMap<u32, Vec<Next>>,
     learned: HashMap<String, u32>,
@@ -58,27 +82,56 @@ pub struct Predictor {
     dirty: bool,
 }
 
-fn key_of(word: &str) -> String {
-    word.chars().filter(|c| *c != '\'').flat_map(char::to_lowercase).collect()
-}
-
 impl Predictor {
+    /// The dictionary and what was learned.
     pub fn load(paths: Paths) -> Self {
-        let mut words: Vec<Word> = paths
-            .words
-            .as_ref()
-            .and_then(|path| fs::read_to_string(path).ok())
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| {
-                let (form, count) = line.split_once(' ')?;
-                let count: f32 = count.trim().parse().ok()?;
-                Some(Word { key: key_of(form), form: form.to_string(), base: count.max(1.0).ln() })
-            })
-            .collect();
-        words.sort_by(|a, b| a.key.cmp(&b.key));
+        let mut predictor = Self::dictionary(paths);
+        predictor.load_learned();
+        predictor
+    }
 
-        let learned = fs::read_to_string(&paths.learned)
+    /// No words, until the dictionary is loaded. Forgetting works.
+    pub fn empty(paths: Paths) -> Self {
+        Predictor {
+            words: Vec::new(),
+            joining: HashSet::new(),
+            ranked: true,
+            next: HashMap::new(),
+            learned: HashMap::new(),
+            learned_next: HashMap::new(),
+            use_learned: true,
+            paths,
+            dirty: false,
+        }
+    }
+
+    /// The dictionary alone: `load_learned` adds what was learned.
+    pub fn dictionary(paths: Paths) -> Self {
+        let mut predictor = Self::empty(paths);
+        if let Some(text) = predictor.paths.words.as_ref().and_then(|path| fs::read_to_string(path).ok()) {
+            for line in text.lines() {
+                let Some((form, count)) = line.split_once(' ') else { continue };
+                let Ok(count) = count.trim().parse::<f32>() else { continue };
+                match form.strip_suffix('*') {
+                    Some(joining) => _ = predictor.joining.insert(joining.to_lowercase()),
+                    None => predictor.words.push(Word::new(form, count.max(1.0).ln())),
+                }
+            }
+        } else if let Some(found) = predictor.paths.hunspell.as_ref().and_then(|path| hunspell::read(path)) {
+            predictor.ranked = false;
+            predictor.joining.extend(found.joining);
+            // Short words and base words are likelier than long, derived ones.
+            let base = |word: &str, base| if base { 1.0 } else { 0.0 } - 0.15 * word.chars().count() as f32;
+            predictor.words = found.words.iter().map(|(word, is_base)| Word::new(word, base(word, *is_base))).collect();
+        }
+        predictor.words.sort_by(|a, b| a.key().cmp(b.key()));
+        predictor.load_next();
+        predictor
+    }
+
+    /// Read `learned.txt` and `learned_next.txt`.
+    pub fn load_learned(&mut self) {
+        self.learned = fs::read_to_string(&self.paths.learned)
             .unwrap_or_default()
             .lines()
             .filter_map(|line| {
@@ -86,20 +139,28 @@ impl Predictor {
                 Some((word.to_string(), count.trim().parse().ok()?))
             })
             .collect();
-
-        let mut learned_next: HashMap<String, HashMap<String, u32>> = HashMap::new();
-        for line in fs::read_to_string(&paths.learned_next).unwrap_or_default().lines() {
+        self.learned_next.clear();
+        for line in fs::read_to_string(&self.paths.learned_next).unwrap_or_default().lines() {
             let mut fields = line.split(' ');
             if let (Some(a), Some(b), Some(count)) = (fields.next(), fields.next(), fields.next())
                 && let Ok(count) = count.trim().parse()
             {
-                learned_next.entry(a.to_string()).or_default().insert(b.to_string(), count);
+                self.learned_next.entry(a.to_string()).or_default().insert(b.to_string(), count);
             }
         }
+    }
 
-        let mut predictor = Predictor { words, next: HashMap::new(), learned, learned_next, use_learned: true, paths, dirty: false };
-        predictor.load_next();
-        predictor
+    /// Whether `typed` joins the next word without a space: "l'".
+    pub fn joins(&self, typed: &str) -> bool {
+        typed.ends_with('\'') && self.joining.contains(&typed.to_lowercase())
+    }
+
+    /// "l'acqua" -> "l'" and "acqua". Most words have nothing before them.
+    fn split_joining<'a>(&self, word: &'a str) -> (&'a str, &'a str) {
+        match word.rfind('\'') {
+            Some(at) if self.joins(&word[..=at]) => word.split_at(at + 1),
+            _ => ("", word),
+        }
     }
 
     /// Read `next.txt`: "how to:8957 many:4371 ...".
@@ -124,19 +185,19 @@ impl Predictor {
     /// The first dictionary entry spelled like `word` without apostrophes:
     /// "im" -> "I'm".
     fn find_key(&self, word: &str) -> Option<usize> {
-        let key = key_of(word);
-        let i = self.words.partition_point(|w| w.key.as_str() < key.as_str());
-        (self.words.get(i)?.key == key).then_some(i)
+        let key = unaccented(word);
+        let i = self.words.partition_point(|w| w.key() < key.as_str());
+        (self.words.get(i)?.key() == key).then_some(i)
     }
 
     /// The dictionary entry for `word`, ignoring case.
     fn find(&self, word: &str) -> Option<usize> {
-        let key = key_of(word);
-        let start = self.words.partition_point(|w| w.key.as_str() < key.as_str());
+        let key = unaccented(word);
+        let start = self.words.partition_point(|w| w.key() < key.as_str());
         self.words[start..]
             .iter()
-            .take_while(|w| w.key == key)
-            .position(|w| w.form == word || w.form.to_lowercase() == word.to_lowercase())
+            .take_while(|w| w.key() == key)
+            .position(|w| *w.form == *word || w.form.to_lowercase() == word.to_lowercase())
             .map(|i| start + i)
     }
 
@@ -151,7 +212,7 @@ impl Predictor {
     }
 
     fn score(&self, word: &Word) -> f32 {
-        let used = if self.use_learned { self.learned.get(&word.form).copied().unwrap_or(0) as f32 } else { 0.0 };
+        let used = if self.use_learned { self.learned.get(&*word.form).copied().unwrap_or(0) as f32 } else { 0.0 };
         word.base + 4.0 * (1.0 + used).ln()
     }
 
@@ -159,23 +220,28 @@ impl Predictor {
     /// After the finished word `previous`, words likely to follow it come
     /// first (best next word first), then the rest by frequency.
     pub fn suggest(&self, typed: &str, previous: Option<&str>, limit: usize) -> Vec<String> {
-        let key = key_of(typed);
+        let (joining, typed) = self.split_joining(typed);
+        let key = unaccented(typed);
         if key.is_empty() {
             return Vec::new();
         }
+        let spelled = lower(typed);
+        let accented = spelled != key;
         let next = previous.map(|previous| self.next_scores(previous)).unwrap_or_default();
-        let start = self.words.partition_point(|w| w.key.as_str() < key.as_str());
+        let start = self.words.partition_point(|w| w.key() < key.as_str());
         let mut matches: Vec<(String, Option<f32>, f32)> = self.words[start..]
             .iter()
             .enumerate()
-            .take_while(|(_, w)| w.key.starts_with(&key))
+            .take_while(|(_, w)| w.key().starts_with(&key))
+            // An accent typed is meant; one left out may not be.
+            .filter(|(_, w)| !accented || lower(&w.form).starts_with(&spelled))
             .map(|(i, w)| (match_case(typed, &w.form), next.get(&(start + i)).copied(), self.score(w)))
             .filter(|(shown, _, _)| clicks_saved(typed, shown) >= MIN_CLICKS_SAVED)
             .collect();
         // None sorts below Some, so likely next words come first.
         matches.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(b.2.total_cmp(&a.2)));
         matches.truncate(limit);
-        matches.into_iter().map(|(shown, _, _)| shown).collect()
+        matches.into_iter().map(|(shown, _, _)| format!("{joining}{shown}")).collect()
     }
 
     /// Up to `limit` words a swipe along `path` could mean, best first. What
@@ -184,11 +250,13 @@ impl Predictor {
         let next = previous.map(|previous| self.next_scores(previous)).unwrap_or_default();
         let weight = |i: usize| {
             let word = &self.words[i];
-            let used = if self.use_learned { self.learned.get(&word.form).copied().unwrap_or(0) as f32 } else { 0.0 };
-            word.base + (1.0 + used).ln().min(3.0) + next.get(&i).map_or(0.0, |score| 1.0 + 0.3 * score.min(10.0))
+            let used = if self.use_learned { self.learned.get(&*word.form).copied().unwrap_or(0) as f32 } else { 0.0 };
+            let used = (1.0 + used).ln().min(3.0);
+            // With nothing else to go by, use says more.
+            word.base + if self.ranked { used } else { 2.0 * used } + next.get(&i).map_or(0.0, |score| 1.0 + 0.3 * score.min(10.0))
         };
-        let ranked = swipe::rank(path, letters, self.words.iter().map(|w| w.key.as_str()), weight, limit);
-        ranked.into_iter().map(|i| self.words[i].form.clone()).collect()
+        let ranked = swipe::rank(path, letters, self.words.iter().map(|w| (w.key(), &*w.form)), weight, limit);
+        ranked.into_iter().map(|i| self.words[i].form.to_string()).collect()
     }
 
     /// Suggestions for `typed` in `previous.len()` fixed slots. A word already
@@ -205,18 +273,19 @@ impl Predictor {
     pub fn next_words(&self, previous: &str, limit: usize) -> Vec<String> {
         let mut ranked: Vec<(usize, f32)> = self.next_scores(previous).into_iter().collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        ranked.into_iter().take(limit).map(|(i, _)| self.words[i].form.clone()).collect()
+        ranked.into_iter().take(limit).map(|(i, _)| self.words[i].form.to_string()).collect()
     }
 
     /// Words likely to follow `previous` (index into `words` -> score):
     /// common next words, boosted by the ones you type after it.
     fn next_scores(&self, previous: &str) -> HashMap<usize, f32> {
         let mut scores: HashMap<usize, f32> = HashMap::new();
+        let (_, previous) = self.split_joining(previous);
         let Some(prev) = self.find(previous).or_else(|| self.find_key(previous)) else { return scores };
         for next in self.next.get(&(prev as u32)).into_iter().flatten() {
             scores.insert(next.word as usize, next.base);
         }
-        let learned = if self.use_learned { self.learned_next.get(&self.words[prev].form) } else { None };
+        let learned = if self.use_learned { self.learned_next.get(&*self.words[prev].form) } else { None };
         for (word, &count) in learned.into_iter().flatten() {
             if let Some(i) = self.find(word) {
                 *scores.entry(i).or_insert(0.0) += 4.0 * (1.0 + count as f32).ln();
@@ -227,8 +296,9 @@ impl Predictor {
 
     /// Note that `word` was used, if it is a dictionary word.
     pub fn learn(&mut self, word: &str) {
+        let (_, word) = self.split_joining(word);
         if let Some(i) = self.find(word) {
-            *self.learned.entry(self.words[i].form.clone()).or_insert(0) += 1;
+            *self.learned.entry(self.words[i].form.to_string()).or_insert(0) += 1;
             self.dirty = true;
         }
     }
@@ -236,8 +306,9 @@ impl Predictor {
     /// Note that `word` was typed right after `previous`, if both are
     /// dictionary words.
     pub fn learn_pair(&mut self, previous: &str, word: &str) {
+        let ((_, previous), (_, word)) = (self.split_joining(previous), self.split_joining(word));
         if let (Some(a), Some(b)) = (self.find(previous), self.find(word)) {
-            let (a, b) = (self.words[a].form.clone(), self.words[b].form.clone());
+            let (a, b) = (self.words[a].form.to_string(), self.words[b].form.to_string());
             *self.learned_next.entry(a).or_default().entry(b).or_insert(0) += 1;
             self.dirty = true;
         }
@@ -281,16 +352,27 @@ impl Predictor {
     }
 }
 
-/// Delete the learned words and pairs in `dir`, for when no keyboard is
-/// running to forget them itself.
-pub fn forget_files(dir: &std::path::Path) -> std::io::Result<()> {
-    for name in ["learned.txt", "learned_next.txt"] {
-        match fs::remove_file(dir.join(name)) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
-            _ => {}
+/// The learned words and pairs in `dir`, of every language: `learned.txt`,
+/// `learned.it.txt`, `learned_next.txt`...
+pub fn learned_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let learned = |path: &PathBuf| {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        name.ends_with(".txt") && (name.starts_with("learned.") || name.starts_with("learned_next."))
+    };
+    fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).filter(learned).collect()
+}
+
+/// Delete the learned words and pairs in `dir`. The error names the file.
+pub fn forget_files(dir: &std::path::Path) -> Result<(), String> {
+    let mut result = Ok(());
+    for path in learned_files(dir) {
+        if let Err(err) = fs::remove_file(&path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            result = Err(format!("{}: {err}", path.display()));
         }
     }
-    Ok(())
+    result
 }
 
 /// Put `ranked` (best first) into `previous.len()` slots, leaving each
@@ -346,6 +428,7 @@ mod tests {
         let data = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data"));
         Predictor::load(Paths {
             words: Some(data.join("words.txt")),
+            hunspell: None,
             next: Some(data.join("next.txt")),
             learned: PathBuf::from("/nonexistent/learned.txt"),
             learned_next: PathBuf::from("/nonexistent/learned_next.txt"),
@@ -358,6 +441,7 @@ mod tests {
         // Under a file, so not even root can create the folder.
         let mut p = Predictor::load(Paths {
             words: Some(data.join("words.txt")),
+            hunspell: None,
             next: Some(data.join("next.txt")),
             learned: PathBuf::from("/dev/null/learned.txt"),
             learned_next: PathBuf::from("/dev/null/learned_next.txt"),
@@ -373,6 +457,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nebulakeys-forget-{}", std::process::id()));
         let mut p = Predictor::load(Paths {
             words: Some(data.join("words.txt")),
+            hunspell: None,
             next: Some(data.join("next.txt")),
             learned: dir.join("learned.txt"),
             learned_next: dir.join("learned_next.txt"),
@@ -433,6 +518,86 @@ mod tests {
         {
             assert!(p.suggest(typed, None, 5).contains(&word.to_string()), "{typed}: {:?}", p.suggest(typed, None, 5));
         }
+    }
+
+    fn italian(dir: &std::path::Path) -> Predictor {
+        let data = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data"));
+        Predictor::load(Paths {
+            words: Some(data.join("words.it.txt")),
+            hunspell: None,
+            next: Some(data.join("next.it.txt")),
+            learned: dir.join("learned.it.txt"),
+            learned_next: dir.join("learned_next.it.txt"),
+        })
+    }
+
+    #[test]
+    fn italian_words_get_their_accents_and_articles() {
+        let mut p = italian(std::path::Path::new("/nonexistent"));
+        let first = |p: &Predictor, typed: &str| p.suggest(typed, None, 1).pop().unwrap_or_default();
+        for (typed, word) in
+            [("perch", "perché"), ("perche", "perché"), ("Citt", "Città"), ("l'acq", "l'acqua"), ("Dell'acq", "Dell'acqua")]
+        {
+            assert_eq!(first(&p, typed), word, "{typed}");
+        }
+        // An accent that was typed is meant.
+        assert!(p.suggest("è", None, 9).iter().all(|word| word.starts_with('è')));
+        // Joined to the next word, so never offered with a space after it.
+        assert!(!p.suggest("del", None, usize::MAX).iter().any(|word| word.ends_with('\'')));
+        assert!(p.suggest("p", None, usize::MAX).contains(&"po'".to_string()));
+        assert!(p.joins("L'") && !p.joins("po'") && !p.joins("l"));
+        assert_eq!(p.next_words("grazie", 2), ["per", "a"]);
+        assert_eq!(p.next_words("po'", 1), ["di"]);
+        p.learn("l'acqua");
+        p.learn_pair("l'acqua", "calda");
+        assert_eq!(p.learned.keys().collect::<Vec<_>>(), ["acqua"]);
+        assert_eq!(p.next_words("acqua", 1), ["calda"]);
+        assert_eq!(p.next_words("dell'acqua", 1), ["calda"]);
+    }
+
+    #[test]
+    fn shipped_italian_lists_have_no_slurs() {
+        const SLURS: &str = "negro negri negra negre frocio froci ricchione ricchioni culattone culattoni checca checche terrone terroni \
+            crucco crucchi mongoloide mongoloidi spastico spastici ritardato ritardata ritardati ritardate giudeo giudei puttana puttane \
+            troia troie zoccola zoccole mignotta mignotte baldracca sgualdrina";
+        let data = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data"));
+        for name in ["words.it.txt", "next.it.txt"] {
+            let text = fs::read_to_string(data.join(name)).unwrap();
+            for slur in SLURS.split_whitespace() {
+                assert!(!text.split([' ', '\n', ':']).any(|word| word.eq_ignore_ascii_case(slur)), "{slur} in {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hunspell_dictionary_stands_in_and_use_ranks_it() {
+        let dir = std::env::temp_dir().join(format!("nebulakeys-dictionary-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("xx.aff"), "SET UTF-8\nSFX A Y 1\nSFX A 0 en .\nPFX L Y 1\nPFX L 0 d' .\n").unwrap();
+        fs::write(dir.join("xx.dic"), "3\nschön/A\nschule/AL\nschal\n").unwrap();
+        let mut p = Predictor::load(Paths {
+            words: None,
+            hunspell: Some(dir.join("xx.dic")),
+            next: None,
+            learned: dir.join("learned.xx.txt"),
+            learned_next: dir.join("learned_next.xx.txt"),
+        });
+        assert_eq!(p.suggest("sch", None, 9), ["schal", "schön", "schule", "schönen", "schuleen"]);
+        assert_eq!(p.suggest("d'schu", None, 1), ["d'schule"]);
+        p.learn("schule");
+        p.learn("geheim"); // not a dictionary word: never stored
+        assert_eq!(p.suggest("sch", None, 1), ["schule"]);
+        p.save();
+        let saved = fs::read_to_string(dir.join("learned.xx.txt")).unwrap();
+        fs::write(dir.join("learned.txt"), "hello 1\n").unwrap();
+        fs::write(dir.join("words.xx.txt"), "").unwrap();
+        // Forgetting covers every language, and nothing else.
+        forget_files(&dir).unwrap();
+        let mut left: Vec<_> = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        left.sort();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(saved, "schule 1\n");
+        assert_eq!(left, ["words.xx.txt", "xx.aff", "xx.dic"]);
     }
 
     #[test]

@@ -24,12 +24,13 @@ It is a fork of [PointKeys](https://github.com/dlnkd/pointkeys) by dlnkd, with d
 - **Wide space bar.** Leaving out the right Ctrl and right Super keys makes more room for Space. ↑ is directly above ↓, with right Shift next to it. The resize grip is in the bottom-right corner and × is in the top-right corner.
 - **Word suggestions,** ranked by how common the word is and by what you type. They fill the strip from the middle out, and a suggestion keeps its place while you keep typing, so it doesn't move away from the pointer.
 - **Next-word suggestions.** After a word and a space, it shows words that often come next, such as "to", "many" and "much" after "how". It also learns which words you type after which. If none of them is the word you want, start typing it: completions that often follow the previous word come first.
+- **Your languages.** Suggestions and swipe typing use the language of the current layout: add layouts in System Settings → Keyboard, and switch as usual. English and Italian have a word list of their own. Other languages use the Hunspell dictionary your distribution installs (such as `hunspell-de` or `hunspell-fr`), which doesn't say how common a word is, so suggestions start out rougher and get better as you type. Without either, the words are English.
 - Only dictionary words are learned, and only in text fields that tell NebulaKeys what kind of field they are and what text is in them, once that text shows the word. So nothing is learned in a password field, or in a terminal, where a password at a `sudo` or `ssh` prompt looks like any other text. That needs NebulaKeys to be KWin's virtual keyboard: without it, nothing is learned. Nothing is learned on the lock screen either, or with **Suggest words as I type** off. Turn off **Learn from my typing** in the settings (Typing tab) for suggestions from the built-in dictionary only: nothing new is learned, and what was learned is kept but not used. **Forget learned words** clears it.
 - **Smart typing:** the first letter of a sentence is capitalized for you, and a double space types `.` and starts the next word with a capital.
 - **Emoji picker** — tap ☺ in the strip. The categories are on the left, and your recently used come first.
 - **Clipboard:** tap 📋 in the strip for a picker of your recent copies — tap one to paste it. Hold 📋 to open the System Clipboard. After you copy, the strip also shows a chip with the text for a minute; tap it to paste.
 - **More panes:** `123` latches a number pad for any field, `?123` opens a symbols pane (default, programming and shell-command presets), and the top row can be F1–F12 or a media-keys row you edit yourself.
-- **Gestures:** swipe across the letters to type a word (off by default, English), slide on Space to move the text cursor, swipe left on ⌫ to delete a word, and hold an arrow to keep the cursor moving. Hold a letter for its alternates — accents, or a symbol — with a corner hint at the one you get when you just let go.
+- **Gestures:** swipe across the letters to type a word (off by default), slide on Space to move the text cursor, swipe left on ⌫ to delete a word, and hold an arrow to keep the cursor moving. Hold a letter for its alternates — accents, or a symbol — with a corner hint at the one you get when you just let go.
 - **Alt codes,** the Windows way: with Alt armed, tap digits — a leading `0` reads the ANSI page, a bare code the OEM page, and `+` starts a Unicode hex code. The character appears in the strip as you type the digits.
 - **Click and vibration feedback** for key presses (off by default).
 - **Themes:** dark, light, and **Match system theme**, which uses your KDE color scheme and changes with it.
@@ -88,7 +89,7 @@ The first time NebulaKeys runs it opens with a short tour of the unusual bits. Y
 |---|---|
 | Move the text cursor | Hold Space and slide left or right. The slide speeds up as it gets longer. |
 | Delete a word | Hold ⌫ and slide left — each full slide deletes a word. |
-| Swipe a word | Turn on swipe typing (Gestures tab), then slide from letter to letter and lift. The word goes in with a space after it. If it's the wrong one, tap another in the strip, or press ⌫ once to delete it whole in apps that show NebulaKeys their text. English words only. Not on the split layout or in password fields. |
+| Swipe a word | Turn on swipe typing (Gestures tab), then slide from letter to letter and lift. The word goes in with a space after it. If it's the wrong one, tap another in the strip, or press ⌫ once to delete it whole in apps that show NebulaKeys their text. The words are in the layout's language. Not on the split layout or in password fields. |
 | Move the cursor | Tap an arrow key, or hold it to keep moving. With Shift it selects, with Ctrl it goes by words. The speed is the key repeat setting (Advanced tab). |
 | Send Home, End, PgUp or PgDn | Tap `fn`, then an arrow key. A setting (Gestures tab) makes holding an arrow do this instead of repeating. |
 | Type punctuation fast | Hold `.` and slide to `,` `;` `:` `!` `?` `'` `…`; letting go on the key types the period. |
@@ -212,6 +213,8 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `src/main.rs` | Command-line options; passes commands to a running instance; starts the app |
 | `src/app.rs` | Wayland setup, pointer input, moving and resizing, key repeat, drawing — including the panes, the clipboard picker, the mode switcher and the first-run tour. Passes the output of `typing.rs` to `sink.rs` |
 | `src/sink.rs` | Decides where output goes: the input method when a text field has focus, key presses otherwise. Includes the fallbacks for apps that silently drop or ignore input-method requests |
+| `src/language.rs` | Which language a layout types, its files, and accents |
+| `src/hunspell.rs` | Reads the words of an installed Hunspell dictionary |
 | `src/swipe.rs` | Swipe typing: finds the words a finger's path over the letters fits best |
 | `src/typing.rs` | Decides what a click types: modifiers, Caps Lock, the current and previous word, accepted suggestions, alt codes, and what gets learned. It has no Wayland code, so it can be tested directly |
 | `src/altcodes.rs` | The Alt + digits character tables: the ANSI page (Windows-1252), the OEM page (CP437), and Unicode past 255 |
@@ -231,9 +234,10 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `src/config.rs` | Settings file |
 | `layouts/` | The extra panes as key lists: numpad, symbols presets, email, URL, emoji categories |
 | `assets/emoji/` | Twemoji SVG artwork for the emoji picker |
-| `data/words.txt` | Word list with frequencies, for suggestions |
-| `data/next.txt` | Up to five common next words for each word |
-| `tools/build_next.py` | Builds `data/next.txt` from Tatoeba's English sentences |
+| `data/words.txt`, `data/words.it.txt` | English and Italian word lists with frequencies, for suggestions |
+| `data/next.txt`, `data/next.it.txt` | Up to five common next words for each word |
+| `tools/build_words.py` | Builds `data/words.it.txt` from FrequencyWords' Italian list |
+| `tools/build_next.py` | Builds the `next` files from Tatoeba's sentences |
 | `packaging/arch/` | PKGBUILD for Arch Linux (system-wide install with pacman) |
 | `install/` | `install.sh` (installs and registers with KWin), the optional uinput udev rule, and `package.sh` (builds the release tarball) |
 | `kcm/` | The System Settings page (C++/QML, built by `install.sh` when the KDE development packages are there) |
@@ -253,10 +257,11 @@ GitHub Actions runs the tests on Rust 1.89 (the minimum) and on stable, with Cli
 ## Credits
 
 - `data/words.txt` comes from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave (the English 50k list, made from OpenSubtitles). It is licensed **[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)**. It was filtered against the Hunspell en_US dictionary, and common contractions were added. Slurs were taken out, so they're never suggested or learned. You can still type them.
-- `data/next.txt` was made from the English sentences of [Tatoeba](https://tatoeba.org), licensed **[CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/deed.en)**. It lists the words that most often come after each word. Proper nouns were left out (Tatoeba uses "Tom" and "Mary" in many sentences), except days, months and languages. `tools/build_next.py` rebuilds it from the [download](https://tatoeba.org/en/downloads).
+- `data/words.it.txt` comes from the Italian 50k list of the same project, under the same license. `tools/build_words.py` made it: it kept the words that the Hunspell it_IT dictionary knows, put missing accents back, and took out slurs.
+- `data/next.txt` and `data/next.it.txt` were made from the English and Italian sentences of [Tatoeba](https://tatoeba.org), licensed **[CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/deed.en)**. They list the words that most often come after each word. Proper nouns were left out (Tatoeba uses "Tom" and "Mary" in many sentences), except days, months and languages. `tools/build_next.py` rebuilds them from the [download](https://tatoeba.org/en/downloads).
 - `assets/emoji/` is [Twemoji](https://github.com/jdecked/twemoji), licensed **[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)**. Copyright Twitter, Inc. and other contributors.
 - Inspired by [vboard](https://github.com/archisman-panigrahi/vboard) by mdev588 and Archisman Panigrahi. No code from it is used.
 
 ## License
 
-The code is © 2026 GraphicHealer and dlnkd, licensed under the [MIT License](LICENSE). The data files keep their own licenses: `data/words.txt` is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), `data/next.txt` is [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/deed.en), and `assets/emoji/` is [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (see Credits).
+The code is © 2026 GraphicHealer and dlnkd, licensed under the [MIT License](LICENSE). The data files keep their own licenses: `data/words.txt` and `data/words.it.txt` are [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), `data/next.txt` and `data/next.it.txt` are [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/deed.en), and `assets/emoji/` is [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (see Credits).

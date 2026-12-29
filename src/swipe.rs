@@ -21,27 +21,36 @@ const FIT: f32 = 26.0;
 /// The same for where it starts and ends: people aim there.
 const ENDS: f32 = 3.0;
 
-/// Where the letters a-z are. A layout may lack some.
+/// Where the letters are. A layout may lack some.
 #[derive(Default)]
-pub struct Letters([Option<Point>; 26]);
+pub struct Letters {
+    latin: [Option<Point>; 26],
+    /// "ü", "é", or another alphabet.
+    others: Vec<(char, Point)>,
+}
 
 impl Letters {
     pub fn set(&mut self, letter: char, at: Point) {
         if letter.is_ascii_lowercase() {
-            self.0[letter as usize - 'a' as usize] = Some(at);
+            self.latin[letter as usize - 'a' as usize] = Some(at);
+        } else {
+            self.others.push((letter, at));
         }
     }
 
-    fn at(&self, byte: u8) -> Option<Point> {
-        self.0.get(usize::from(byte.checked_sub(b'a')?)).copied().flatten()
+    fn at(&self, letter: char) -> Option<Point> {
+        if letter.is_ascii_lowercase() {
+            return self.latin[letter as usize - 'a' as usize];
+        }
+        self.others.iter().find(|(other, _)| *other == letter).map(|(_, at)| *at)
     }
 
     /// Straight lines through a word's letters, a double letter once.
     /// `None` if one isn't on the keyboard.
     fn path(&self, word: &str, path: &mut Vec<Point>) -> Option<()> {
         path.clear();
-        for byte in word.bytes() {
-            let at = self.at(byte)?;
+        for letter in word.chars() {
+            let at = self.at(letter)?;
             if path.last() != Some(&at) {
                 path.push(at);
             }
@@ -51,11 +60,12 @@ impl Letters {
 }
 
 /// The words `path` could mean, as indices into `words`, best first. `words`
-/// are lowercase; `weight` is the logarithm of how likely one is.
+/// are each a word in lowercase without accents and how it is written: a
+/// finger may go to "ü" or to "u" for "über". `weight` is the logarithm of how likely one is.
 pub fn rank<'a>(
     path: &[Point],
     letters: &Letters,
-    words: impl Iterator<Item = &'a str>,
+    words: impl Iterator<Item = (&'a str, &'a str)>,
     weight: impl Fn(usize) -> f32,
     limit: usize,
 ) -> Vec<usize> {
@@ -64,21 +74,30 @@ pub fn rank<'a>(
     let drawn = resample(path, drawn_length);
     let mut ideal = Vec::new();
     let mut found: Vec<(usize, f32)> = Vec::new();
-    for (i, word) in words.enumerate() {
-        let bytes = word.as_bytes();
-        let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) else { continue };
-        let (Some(first), Some(last)) = (letters.at(first), letters.at(last)) else { continue };
+    let mut fit = |word: &str| -> Option<f32> {
+        let (first, last) = (letters.at(word.chars().next()?)?, letters.at(word.chars().next_back()?)?);
         let (off_start, off_end) = (distance(start, first), distance(end, last));
         if off_start > REACH || off_end > REACH || letters.path(word, &mut ideal).is_none() || ideal.len() < 2 {
-            continue;
+            return None;
         }
         let ideal_length = length(&ideal);
         // Corners get cut and lines wobble, but not by this much.
         if (ideal_length - drawn_length).abs() > 1.5 + 0.3 * ideal_length {
-            continue;
+            return None;
         }
-        let off = mismatch(&drawn, &resample(&ideal, ideal_length)) * FIT + (off_start * off_start + off_end * off_end) * ENDS;
-        found.push((i, weight(i) - off));
+        Some(mismatch(&drawn, &resample(&ideal, ideal_length)) * FIT + (off_start * off_start + off_end * off_end) * ENDS)
+    };
+    for (i, (word, written)) in words.enumerate() {
+        let mut off = fit(word);
+        if !letters.others.is_empty()
+            && !written.is_ascii()
+            && let Some(other) = fit(&crate::language::lower(written))
+        {
+            off = Some(off.map_or(other, |off| off.min(other)));
+        }
+        if let Some(off) = off {
+            found.push((i, weight(i) - off));
+        }
     }
     found.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     found.truncate(limit);
@@ -204,7 +223,7 @@ mod tests {
             if path.len() < 2 {
                 continue;
             }
-            let ranked = rank(&path, &letters, words.iter().map(|w| w.0.as_str()), |i| words[i].1, 5);
+            let ranked = rank(&path, &letters, words.iter().map(|w| (w.0.as_str(), w.0.as_str())), |i| words[i].1, 5);
             total += 1;
             first += usize::from(ranked.first().is_some_and(|&i| words[i].0 == *word));
             shown += usize::from(ranked.iter().any(|&i| words[i].0 == *word));
@@ -222,8 +241,8 @@ mod tests {
     fn nothing_matches_a_path_that_ends_off_the_letters() {
         let words = dictionary();
         let up = [(4.0, 0.0), (4.0, -1.0), (4.0, -3.0)];
-        assert!(rank(&up, &qwerty(), words.iter().map(|w| w.0.as_str()), |i| words[i].1, 5).is_empty());
-        assert!(rank(&[], &qwerty(), words.iter().map(|w| w.0.as_str()), |i| words[i].1, 5).is_empty());
+        assert!(rank(&up, &qwerty(), words.iter().map(|w| (w.0.as_str(), w.0.as_str())), |i| words[i].1, 5).is_empty());
+        assert!(rank(&[], &qwerty(), words.iter().map(|w| (w.0.as_str(), w.0.as_str())), |i| words[i].1, 5).is_empty());
     }
 
     #[test]
@@ -232,6 +251,18 @@ mod tests {
         letters.set('t', (4.0, 0.0));
         letters.set('o', (8.0, 0.0));
         letters.set('é', (1.0, 0.0));
-        assert_eq!(rank(&[(4.0, 0.0), (8.0, 0.0)], &letters, ["two", "to", "t"].into_iter(), |_| 0.0, 5), [1]);
+        assert_eq!(rank(&[(4.0, 0.0), (8.0, 0.0)], &letters, ["two", "to", "t"].map(|w| (w, w)).into_iter(), |_| 0.0, 5), [1]);
+    }
+
+    #[test]
+    fn an_accented_letter_is_reached_on_its_key_or_the_plain_one() {
+        let mut letters = qwerty();
+        letters.set('ü', (10.0, 0.0));
+        let words = [("fur", "für"), ("four", "four")];
+        for u in [(6.0, 0.0), (10.0, 0.0)] {
+            assert_eq!(rank(&[(3.25, 1.0), u, (3.0, 0.0)], &letters, words.into_iter(), |_| 0.0, 1), [0], "{u:?}");
+        }
+        // Without that key, only the plain one.
+        assert!(rank(&[(3.25, 1.0), (10.0, 0.0), (3.0, 0.0)], &qwerty(), words.into_iter().take(1), |_| 0.0, 1).is_empty());
     }
 }

@@ -19,7 +19,7 @@ ColumnLayout {
         Layout.fillWidth: true
 
         FormCard.FormCheckDelegate {
-            text: i18n("Swipe from letter to letter to type a word (English, not on the split layout)")
+            text: i18n("Swipe from letter to letter to type a word (not on the split layout)")
             checked: kcm.settings.swipe_typing === true
             onToggled: kcm.set("swipe_typing", checked)
         }

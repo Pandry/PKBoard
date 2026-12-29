@@ -340,7 +340,8 @@ if $uninstall; then
         if ours "$path"; then as_target rm -f "$path"; fi
     done
     if ours "$autostart"; then run_as_user rm -f "$autostart"; fi
-    as_target rm -f "$bin_dest" "$data_dir/words.txt" "$data_dir/next.txt"
+    as_target rm -f "$bin_dest"
+    for words in "$here"/data/*.txt; do as_target rm -f "$data_dir/$(basename "$words")"; done
     for layout in "$here"/layouts/*.txt; do as_target rm -f "$data_dir/layouts/$(basename "$layout")"; done
     as_target rmdir --ignore-fail-on-non-empty "$data_dir/layouts" 2>/dev/null || true
     for icon in "$here"/assets/emoji/*.svg; do as_target rm -f "$data_dir/emoji/$(basename "$icon")"; done
@@ -370,8 +371,7 @@ if $uninstall; then
 fi
 
 as_target install -Dm 0755 "$bin" "$bin_dest"
-as_target install -Dm 0644 "$here/data/words.txt" "$data_dir/words.txt"
-as_target install -Dm 0644 "$here/data/next.txt" "$data_dir/next.txt"
+for words in "$here"/data/*.txt; do as_target install -Dm 0644 "$words" "$data_dir/$(basename "$words")"; done
 for layout in "$here"/layouts/*.txt; do
     [ -e "$layout" ] || continue
     as_target install -Dm 0644 "$layout" "$data_dir/layouts/$(basename "$layout")"

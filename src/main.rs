@@ -4,11 +4,13 @@ mod altcodes;
 mod app;
 mod config;
 mod feedback;
+mod hunspell;
 mod icons;
 mod ipc;
 mod kde;
 mod keymap;
 mod keys;
+mod language;
 mod layout;
 mod login;
 mod modifiers;
@@ -35,6 +37,8 @@ pub enum Msg {
     /// The desktop's KDE colour scheme changed (None: not available).
     SystemColors(Option<theme::Palette>),
     Group(u32),
+    /// The words of a language, loaded.
+    Dictionary(language::Language, Box<predict::Predictor>),
     /// The tray menu is opening: drop the keyboard below it.
     TrayMenuOpened,
     /// KDE's tablet mode changed (KWin TabletModeManager).

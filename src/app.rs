@@ -62,6 +62,7 @@ use crate::feedback::Feedback;
 use crate::icons::Icons;
 use crate::keymap::SystemKeymap;
 use crate::keys::Keys;
+use crate::language::{self, Language};
 use crate::layout::{self, Action, Key, Kind, Rect, SUGGESTION_SLOTS, Target};
 use crate::modifiers::Latch;
 use crate::predict::{self, Predictor};
@@ -602,6 +603,11 @@ pub struct App {
     typing: Typing,
 
     predictor: Predictor,
+    /// The language of `predictor`: the layout's.
+    language: Language,
+    /// Running as the keyboard: `language` follows the layout. Pictures are of
+    /// English words.
+    follow_language: bool,
     /// The suggestions in rank order; `suggestion_index` lays them out
     /// on the strip's slots from the middle out.
     suggestions: Vec<Option<String>>,
@@ -885,6 +891,26 @@ pub fn render_png(path: &str, theme: ThemeChoice, word: &str) -> bool {
     run(Mode::Render { path: path.to_string(), theme, word: word.to_string() })
 }
 
+/// The word files of `language`. `learn`: with what was learned.
+fn word_files(language: Language, learn: bool) -> predict::Paths {
+    let data_file = |name: &str| {
+        std::iter::once(data_dir())
+            .chain(crate::config::system_data_dirs())
+            .map(|d| d.join(name))
+            .chain(std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("../../data").join(name))))
+            .find(|path| path.exists())
+    };
+    let learned = |name: &str| if learn { data_dir().join(name) } else { std::path::PathBuf::from("/dev/null") };
+    let words = data_file(&language.file("words"));
+    predict::Paths {
+        hunspell: if words.is_none() { language.hunspell() } else { None },
+        words,
+        next: data_file(&language.file("next")),
+        learned: learned(&language.file("learned")),
+        learned_next: learned(&language.file("learned_next")),
+    }
+}
+
 /// Returns false if the keyboard couldn't start or a render failed.
 pub fn run(mode: Mode) -> bool {
     let keyboard = matches!(mode, Mode::Keyboard { .. });
@@ -976,27 +1002,14 @@ pub fn run(mode: Mode) -> bool {
         y: config.y.max(0),
         ..config
     };
-    let data_file = |name: &str| {
-        std::iter::once(data_dir())
-            .chain(crate::config::system_data_dirs())
-            .map(|d| d.join(name))
-            .chain(std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("../../data").join(name))))
-            .find(|path| path.exists())
-    };
-    // Rendering uses the plain dictionary, never words learned from your typing.
-    let learned = |name: &str| if keyboard { data_dir().join(name) } else { std::path::PathBuf::from("/dev/null") };
     if keyboard {
         // Earlier versions left these readable by other users.
         for name in ["learned.txt", "learned_next.txt", "emoji-recent.txt"] {
             crate::config::make_private(&data_dir().join(name));
         }
     }
-    let mut predictor = Predictor::load(predict::Paths {
-        words: data_file("words.txt"),
-        next: data_file("next.txt"),
-        learned: learned("learned.txt"),
-        learned_next: learned("learned_next.txt"),
-    });
+    // Rendering uses the plain dictionary, never words learned from your typing.
+    let mut predictor = Predictor::load(word_files(language::ENGLISH, keyboard));
     if predictor.is_empty() {
         eprintln!("nebulakeys: no words.txt found; suggestions disabled");
     }
@@ -1145,6 +1158,8 @@ pub fn run(mode: Mode) -> bool {
             typing
         },
         predictor,
+        language: language::ENGLISH,
+        follow_language: keyboard,
         suggestions: vec![None; SUGGESTION_SLOTS],
         undo_slots: None,
         config,
@@ -1270,7 +1285,9 @@ impl App {
             Msg::ForgetLearned => {
                 // A word typed before Forget must not return in a new pair.
                 self.reset_field();
-                if let Err(err) = self.predictor.forget() {
+                // This language's, then every other's.
+                let forgot = self.predictor.forget();
+                if let Err(err) = forgot.and(predict::forget_files(&data_dir())) {
                     kde::alert(
                         "NebulaKeys couldn't forget everything",
                         format!("It couldn't clear {err}. It will try again the next time it saves."),
@@ -1483,11 +1500,22 @@ impl App {
                     self.below_menu = true;
                 }
             }
+            Msg::Dictionary(language, mut predictor) => {
+                // Unless the layout changed again.
+                if language == self.language {
+                    // Only now: it may have been forgotten in the meantime.
+                    predictor.load_learned();
+                    predictor.set_use_learned(self.config.learning);
+                    self.predictor = *predictor;
+                    self.update_suggestions();
+                }
+            }
             Msg::Group(group) => {
                 self.group = group;
                 if let Some(km) = self.keymap.as_mut() {
                     km.set_group(group);
                 }
+                self.update_language();
                 self.refresh_rows();
                 self.dirty = true;
             }
@@ -2177,6 +2205,31 @@ impl App {
             app.learned_save_pending = false;
             app.predictor.save();
             TimeoutAction::Drop
+        });
+    }
+
+    /// Follow the layout to another language's words. They load in the
+    /// background: a big dictionary takes a moment, and typing goes on.
+    fn update_language(&mut self) {
+        let Some(keymap) = &self.keymap else { return };
+        let language = Language::of_layout(&keymap.layout_name());
+        if language == self.language || !self.follow_language {
+            return;
+        }
+        self.predictor.save();
+        // Half a word in one language is none in the other.
+        self.reset_field();
+        self.language = language;
+        self.predictor = Predictor::empty(word_files(language, true));
+        self.update_suggestions();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let mut predictor = Predictor::dictionary(word_files(language, true));
+            if predictor.is_empty() {
+                eprintln!("nebulakeys: no word list or Hunspell dictionary for \"{}\"; suggesting English words", language.code);
+                predictor = Predictor::dictionary(word_files(language::ENGLISH, true));
+            }
+            let _ = tx.send(Msg::Dictionary(language, Box::new(predictor)));
         });
     }
 
@@ -2978,8 +3031,8 @@ impl App {
             && !self.locked()
             && !crate::config::greeter()
             && !self.predictor.is_empty()
-            && pending.typed.len() == 1
-            && pending.typed.chars().all(|c| c.is_ascii_alphabetic())
+            && pending.typed.chars().count() == 1
+            && pending.typed.chars().all(char::is_alphabetic)
             && !self.on_held_key(*row, *index)
             && self.hits.iter().find(|(_, t)| *t == Target::Key(*row, *index)).is_some_and(|(key, _)| {
                 let moved = (self.pointer_pos.0 - self.press_at.0).hypot(self.pointer_pos.1 - self.press_at.1);
@@ -3023,17 +3076,19 @@ impl App {
             if let Target::Key(r, i) = target
                 && self.rows[r][i].kind == Kind::Char
                 && let Some(label) = self.keymap.as_mut().and_then(|km| km.label(self.rows[r][i].code, false, false))
-                && let (Some(letter @ 'a'..='z'), 1) = (label.chars().next(), label.len())
+                && let (Some(letter), 1) = (label.chars().next(), label.chars().count())
+                && letter.is_lowercase()
             {
                 unit = (rect.w + layout::KEY_GAP, rect.h + layout::KEY_GAP);
                 letters.set(letter, ((rect.x + rect.w / 2.0) / unit.0, (rect.y + rect.h / 2.0) / unit.1));
             }
         }
         let path: Vec<swipe::Point> = swipe.points.iter().map(|p| (p.0 / unit.0, p.1 / unit.1)).collect();
-        let previous = Some(self.typing.word()).filter(|word| !word.is_empty()).or(self.typing.previous());
+        let joins = self.predictor.joins(self.typing.word());
+        let previous = Some(self.typing.word()).filter(|word| !word.is_empty() && !joins).or(self.typing.previous());
         let words = self.predictor.swipe(&path, &letters, previous, SUGGESTION_SLOTS + 1);
         dlog(format!("swipe: {} points, {} words", path.len(), words.len()));
-        let out = self.typing.swipe(&swipe.typed, words);
+        let out = self.typing.swipe(&swipe.typed, words, joins);
         self.send_quiet(out);
     }
 
@@ -5898,6 +5953,7 @@ impl KeyboardHandler for App {
             Some(mut km) => {
                 km.set_group(self.group);
                 self.keymap = Some(km);
+                self.update_language();
                 self.refresh_rows();
             }
             None => eprintln!("nebulakeys: could not parse the system keymap"),

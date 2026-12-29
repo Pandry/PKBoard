@@ -51,7 +51,9 @@ popd
 %install
 install -Dm0755 target/release/%{name} %{buildroot}%{_bindir}/%{name}
 install -Dm0644 data/words.txt %{buildroot}%{_datadir}/%{name}/words.txt
+install -Dm0644 data/words.it.txt %{buildroot}%{_datadir}/%{name}/words.it.txt
 install -Dm0644 data/next.txt %{buildroot}%{_datadir}/%{name}/next.txt
+install -Dm0644 data/next.it.txt %{buildroot}%{_datadir}/%{name}/next.it.txt
 install -Dm0644 assets/emoji/*.svg -t %{buildroot}%{_datadir}/%{name}/emoji/
 install -Dm0644 assets/emoji/NOTICE.txt %{buildroot}%{_datadir}/%{name}/emoji/NOTICE.txt
 install -Dm0644 /dev/stdin %{buildroot}%{_datadir}/applications/%{name}.desktop <<'DESKTOP'

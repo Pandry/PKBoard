@@ -135,6 +135,7 @@ setup() {
         "$repo/install/com.graphichealer.NebulaKeys.policy" "$repo/install/plasma-login-nebulakeys.conf" "$pkg/install/"
     echo "hello 100" > "$pkg/data/words.txt"
     echo "how are:1" > "$pkg/data/next.txt"
+    echo "ciao 100" > "$pkg/data/words.it.txt"
     # install.sh globs these — empty folders make `install` fail.
     echo "test" > "$pkg/layouts/symbols.txt"
     echo "test" > "$pkg/assets/emoji/1f600.svg"
@@ -292,6 +293,7 @@ install_sh; status=$?
 check "exits 0" '[ $status = 0 ]'
 check "learned words kept" '[ "$(cat "$HOME/.local/share/nebulakeys/learned.txt")" = "hello 3" ]'
 check "settings kept" '[ "$(cat "$HOME/.config/nebulakeys/config")" = "theme = light" ]'
+check "Italian word list installed" '[ -f "$HOME/.local/share/nebulakeys/words.it.txt" ]'
 check "word list replaced" '[ "$(cat "$HOME/.local/share/nebulakeys/words.txt")" = "hello 100" ]'
 
 echo "Uninstall: files go, learned words and settings stay, slot freed"
@@ -299,7 +301,7 @@ install_sh --uninstall; status=$?
 check "exits 0" '[ $status = 0 ]'
 check "binary removed" '[ ! -e "$HOME/.local/bin/nebulakeys" ]'
 check "desktop file removed" '[ ! -e "$desktop" ]'
-check "word lists removed" '[ ! -e "$HOME/.local/share/nebulakeys/words.txt" ] && [ ! -e "$HOME/.local/share/nebulakeys/next.txt" ]'
+check "word lists removed" '[ ! -e "$HOME/.local/share/nebulakeys/words.txt" ] && [ ! -e "$HOME/.local/share/nebulakeys/next.txt" ] && [ ! -e "$HOME/.local/share/nebulakeys/words.it.txt" ]'
 check "learned words kept" '[ -f "$HOME/.local/share/nebulakeys/learned.txt" ]'
 check "settings kept" '[ -f "$HOME/.config/nebulakeys/config" ]'
 check "slot no longer NebulaKeys" '[ "$(im)" != "$desktop" ]'

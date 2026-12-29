@@ -8,11 +8,11 @@ Copyright: 2026 GraphicHealer
            dlnkd (original PointKeys author)
 License: MIT
 
-Files: data/words.txt
+Files: data/words.txt data/words.it.txt
 Copyright: Hermit Dave (FrequencyWords)
 License: CC-BY-SA-4.0
 
-Files: data/next.txt
+Files: data/next.txt data/next.it.txt
 Copyright: Tatoeba (https://tatoeba.org)
 License: CC-BY-2.0
 
