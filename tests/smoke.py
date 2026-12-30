@@ -3,7 +3,7 @@
 
 Usage: python3 tests/smoke.py [target/release/nebulakeys] [--data DIR]
 
-It clicks and touches keys, plays the part of text fields (also ones that
+It clicks, touches and taps keys with a pen, plays the part of text fields (also ones that
 report late or in steps, as Firefox does), and checks the text, key presses
 and learned words that come out. It needs no desktop, installs nothing and
 uses a temporary home folder for every case: Linux, Python 3.9+, libxkbcommon
@@ -19,6 +19,7 @@ import array
 import ctypes as ct
 import hashlib
 import os
+import re
 import select
 import shutil
 import socket
@@ -134,6 +135,8 @@ class Display:
             "zwlr_layer_shell_v1": 4,
             "zwp_relative_pointer_manager_v1": 1,
             "wl_seat": 7,
+            "zwp_tablet_manager_v2": 2,
+            "wp_cursor_shape_manager_v1": 1,
             "org_kde_kwin_fake_input": 4,
         }
         self.globals["zwp_input_method_v1"] = 1
@@ -162,7 +165,11 @@ class Display:
         self.margin = None
         self.regions = {}
         self.region = None
-        self.ctx = 0xFEFFFFFF
+        self.last_id = 0xFEFFFFFF
+        self.ctx = 0
+        self.pen_over = None
+        self.pen_shapes = []
+        self.pad_parts_gone = []
         try:
             self.run(8, start=True)
             if (
@@ -203,6 +210,12 @@ class Display:
     def name(self, obj, kind):
         self.objects[obj] = kind
         self.ids[kind] = obj
+
+    def new_object(self, kind):
+        """The id of an object that an event is about to announce."""
+        self.last_id += 1
+        self.name(self.last_id, kind)
+        return self.last_id
 
     def send(self, obj, opcode, *args, fd=None):
         if isinstance(obj, str):
@@ -271,6 +284,7 @@ class Display:
         elif kind == "wl_compositor" and op == 0:
             self.name(args[0], "wl_surface")
             self.entered = self.configured = False
+            self.pen_over = None
         elif kind == "wl_compositor" and op == 1:
             self.name(args[0], "wl_region")
             self.regions[args[0]] = []
@@ -281,6 +295,15 @@ class Display:
                 self.regions[obj].append(args)
         elif kind == "zwp_relative_pointer_manager_v1" and op == 1:
             self.name(args[0], "relative_pointer")
+        elif kind == "zwp_tablet_manager_v2" and op == 0:
+            self.name(args[0], "tablet_seat")
+            self.plug_in_tablet()
+        elif kind == "wp_cursor_shape_manager_v1" and op in (1, 2):
+            self.name(args[0], ("mouse_shape", "pen_shape")[op - 1])
+        elif kind == "pen_shape" and op == 1:
+            self.pen_shapes.append(args)
+        elif (kind, op) in (("pad", 1), ("pad_group", 0), ("pad_ring", 1), ("pad_strip", 1)):
+            self.pad_parts_gone.append(kind)
         elif kind == "zxdg_output_manager_v1" and op == 1:
             self.name(args[0], "xdg_output")
             self.resize_screen(*self.screen)
@@ -374,8 +397,7 @@ class Display:
         self.run(0.2)
 
     def focus(self, text="", pos=None, purpose=0, anchor=None):
-        self.ctx += 1
-        self.name(self.ctx, "context")
+        self.ctx = self.new_object("context")
         self.send("zwp_input_method_v1", 0, self.ctx)
         self.send(self.ctx, 2, 0, purpose)
         self.report(text, pos, anchor)
@@ -391,7 +413,8 @@ class Display:
     # this follows layout changes instead of a hardcoded grid.
     def hits(self):
         try:
-            mtime = self.hits_file.stat().st_mtime_ns
+            stat = self.hits_file.stat()
+            mtime = (stat.st_mtime_ns, stat.st_size)
         except OSError:
             return {}
         if mtime != self._hits_mtime:
@@ -406,16 +429,88 @@ class Display:
     def pos(self, key):
         name = f"sugg:{key}" if isinstance(key, int) else {" ": "space", "grip": "move"}.get(key, key)
         for _ in range(100):
-            if name in self.hits():
-                x, y = self.hits()[name]
+            # Read once: the file may be changing.
+            if at := self.hits().get(name):
+                x, y = at
                 return x * 256, y * 256
             time.sleep(0.05)
         raise ValueError(key)
 
+    def plug_in_tablet(self):
+        """A tablet with a pen, and buttons, a ring and a strip of its own."""
+        if "tablet_seat" not in self.ids:
+            return
+        self.send("tablet_seat", 0, self.new_object("tablet"))
+        self.send("tablet", 0, "Test tablet")
+        self.send("tablet", 3)
+        self.send("tablet_seat", 2, self.new_object("pad"))
+        self.send("pad", 0, self.new_object("pad_group"))
+        self.send("pad_group", 1, self.new_object("pad_ring"))
+        self.send("pad_group", 2, self.new_object("pad_strip"))
+        self.send("pad_group", 4)
+        self.send("pad", 3)
+        self.new_pen()
+
+    def new_pen(self):
+        if "tablet_seat" not in self.ids:
+            return
+        self.pen_over = None
+        self.send("tablet_seat", 1, self.new_object("pen"))
+        self.pen_event(0, 0x140)
+        self.pen_event(4)
+
+    def pen_event(self, *event):
+        """As on KWin, a program that didn't ask for pens hears nothing."""
+        if "pen" in self.ids:
+            self.send("pen", *event)
+
+    # In the order KWin sends them. Positions are in 1/256 pixels.
+    def pen_frame(self):
+        self.pen_event(18, 90)
+
+    def pen_move(self, x, y):
+        """The pen moves, from out of reach if it wasn't over the keyboard."""
+        if self.pen_over != self.ids["wl_surface"]:
+            self.pen_over = self.ids["wl_surface"]
+            self.pen_event(6, 81, self.ids.get("tablet", 0), self.pen_over)
+        self.pen_event(10, x, y)
+        self.pen_event(11, 0)
+        self.pen_frame()
+
+    def pen_down(self, x, y):
+        self.pen_event(10, x, y)
+        self.pen_event(8, 82)
+        self.pen_event(11, 30000)
+        self.pen_frame()
+
+    def pen_up(self):
+        self.pen_event(9)
+        self.pen_frame()
+
+    def pen_away(self):
+        self.pen_over = None
+        self.pen_event(7)
+        self.pen_frame()
+
+    def pen_button(self, down, button=0x14B):
+        """KWin sends no frame after this one."""
+        self.pen_event(17, 83, button, int(down))
+
     def click(self, key, right=False, hold=0, touch=False):
         x, y = self.pos(key)
         commits = self.commits
-        if touch:
+        if touch == "pen":
+            self.pen_move(x, y)
+            if right:
+                self.pen_button(True)
+            self.pen_down(x, y)
+            if hold:
+                self.run(hold)
+            self.pen_up()
+            if right:
+                self.pen_button(False)
+            self.pen_away()
+        elif touch:
             self.send("wl_touch", 0, 51, 53, self.ids["wl_surface"], 2, x, y)
             self.send("wl_touch", 3)
             if hold:
@@ -522,9 +617,31 @@ class Display:
         return count
 
 
+# What presses the keys: the mouse, a finger, or a pen.
+SOURCES = [False, True, "pen"]
+
+
+def source_of(touch):
+    return {False: "mouse", True: "touch"}.get(touch, touch)
+
+
+def move_to(t, touch, x, y):
+    """Move what is pressing."""
+    if touch == "pen":
+        t.pen_move(x, y)
+    elif touch:
+        t.send("wl_touch", 2, 60, 2, x, y)
+        t.send("wl_touch", 3)
+    else:
+        t.point(x, y)
+
+
 def hold(t, key, touch=False):
     x, y = t.pos(key)
-    if touch:
+    if touch == "pen":
+        t.pen_move(x, y)
+        t.pen_down(x, y)
+    elif touch:
         t.send("wl_touch", 0, 51, 53, t.ids["wl_surface"], 2, x, y)
         t.send("wl_touch", 3)
     else:
@@ -548,18 +665,17 @@ def swipe(t, word, touch=False, end=None):
     ]
     hold(t, word[0], touch)
     for x, y in path + ([end] if end else []):
-        if touch:
-            t.send("wl_touch", 2, 60, 2, x, y)
-            t.send("wl_touch", 3)
-        else:
-            t.point(x, y)
+        move_to(t, touch, x, y)
         t.run(0.005)
     release(t, touch)
     t.run(0.1)
 
 
 def release(t, touch=False):
-    if touch:
+    if touch == "pen":
+        t.pen_up()
+        t.pen_away()
+    elif touch:
         t.send("wl_touch", 1, 52, 70, 2)
         t.send("wl_touch", 3)
     else:
@@ -583,7 +699,9 @@ def fingers(t, *steps):
 def drag_grip(t, how, *steps):
     """Drag the move grip by (right, down) steps on the screen, counted from
     where the drag starts: just past the deadzone. "mouse" sends relative
-    motion too, as KWin does; "stylus" is a pointer that only sends positions."""
+    motion too, as KWin does; "stylus" is a pointer that only sends positions,
+    and "pen" a real one."""
+    touch = {"touch": True, "pen": "pen"}.get(how, False)
 
     def origin():
         """The surface's top-left corner on the screen."""
@@ -593,20 +711,16 @@ def drag_grip(t, how, *steps):
     def go(x, y, relative=None):
         left, top = origin()
         x, y = (x - left) * 256, (y - top) * 256
-        if how == "touch":
-            t.send("wl_touch", 2, 60, 2, x, y)
-            t.send("wl_touch", 3)
-        else:
-            if relative:
-                dx, dy = (int(v * 256) for v in relative)
-                t.send("relative_pointer", 0, 0, 0, dx, dy, dx, dy)
-            t.point(x, y)
+        if relative:
+            dx, dy = (int(v * 256) for v in relative)
+            t.send("relative_pointer", 0, 0, 0, dx, dy, dx, dy)
+        move_to(t, touch, x, y)
         t.run(0.03)
 
     left, top = origin()
     x, y = (v // 256 for v in t.pos("grip"))
     x, y = x + left, y + top
-    hold(t, "grip", touch=how == "touch")
+    hold(t, "grip", touch)
     # Across the deadzone, straight up.
     y -= 14
     go(x, y, (0, -14) if how == "mouse" else None)
@@ -614,7 +728,7 @@ def drag_grip(t, how, *steps):
     for step in steps:
         go(x + step[0], y + step[1], (step[0] - at[0], step[1] - at[1]) if how == "mouse" else None)
         at = step
-    release(t, touch=how == "touch")
+    release(t, touch)
     t.run(0.15)
 
 
@@ -624,9 +738,9 @@ def shots(t, key, touch=False, seconds=0.0, away=None):
     t.point(*([n * 256 for n in away] if away else t.pos("hide")))
     t.run(0.1)
     t.shots = t.shots[-1:]
-    if not touch:
+    if touch is not True:
         # Apart from the press, or the two may share a frame.
-        t.point(*t.pos(key))
+        move_to(t, touch, *t.pos(key))
         t.run(0.1)
     for step in (hold, lambda t, _, touch: release(t, touch)):
         commits = t.commits
@@ -662,7 +776,7 @@ def run_checks(binary, data):
 
     # Linux key numbers: Ctrl 29, C 46, Backspace 14.
     shortcut = [("key", 29, 1), ("key", 46, 1), ("key", 46, 0), ("key", 29, 0)]
-    for touch in [False, True]:
+    for touch in SOURCES:
         with app() as t:
             t.focus("hello", 5, anchor=0)
             # A tap arms a one-shot modifier (right-click no longer arms:
@@ -670,7 +784,7 @@ def run_checks(binary, data):
             t.click("ctrl", hold=0.65 if touch else 0, touch=touch)
             t.click("c", hold=0.62, touch=touch)
             check(
-                "Hold C after arming Ctrl with " + ("touch" if touch else "mouse"), t.events, shortcut
+                "Hold C after arming Ctrl with " + source_of(touch), t.events, shortcut
             )
 
     # Slot numbers are zero based. The dictionary puts "I'll" in slot 0 and "don't" in
@@ -823,7 +937,7 @@ def run_checks(binary, data):
                 moves = t.events.count(("key", code, 1))
                 t.run(0.3)
                 check(
-                    f"Holding {name} keeps moving, " + ("touch" if touch else "mouse"),
+                    f"Holding {name} keeps moving, " + source_of(touch),
                     (first, moves > 3, set(t.events), t.events.count(("key", code, 1)) - moves),
                     ([("key", code, 1), ("key", code, 0)], True, {("key", code, 1), ("key", code, 0)}, 0),
                 )
@@ -863,7 +977,7 @@ def run_checks(binary, data):
         ("enter", [("key", 28, 1), ("key", 28, 0)]),
         ("x", []),
     ]:
-        for touch in [False, True]:
+        for touch in SOURCES:
             with app() as t:
                 t.focus("test")
                 hold(t, key, touch)
@@ -872,12 +986,12 @@ def run_checks(binary, data):
                 refocus(t)
                 t.run(0.46)
                 release(t, touch)
-                source = "touch" if touch else "mouse"
+                source = source_of(touch)
                 check(f"Held {key} across fields, {source}", (first, t.events), (expected, []))
 
     # Tab used to repeat like Backspace; it doesn't any more — a held Tab
     # fires once, in the field it started in, and nothing crosses over.
-    for touch in [False, True]:
+    for touch in SOURCES:
         with app() as t:
             t.focus("test")
             hold(t, "tab", touch)
@@ -890,7 +1004,7 @@ def run_checks(binary, data):
             release(t, touch)
             t.events.clear()
             t.run(0.6)
-            source = "touch" if touch else "mouse"
+            source = source_of(touch)
             check(f"Held tab stays in its field, {source}", (went_on, t.events), ([False, False], []))
 
     # Firefox on Fedora, as recorded there: one key behind, and halfway
@@ -1333,6 +1447,406 @@ def run_checks(binary, data):
         t.run(0.2)
         check("Thumbs overlap within one frame", t.events, [("text", c) for c in word])
 
+    # A pen. It stays near the keyboard from one key to the next, so it hovers
+    # over the next key before it taps that.
+    def tap(t, *keys):
+        for key in keys:
+            t.pen_move(*t.pos(key))
+            t.pen_down(*t.pos(key))
+            t.run(0.03)
+            t.pen_up()
+            t.run(0.06)
+
+    for title, config, kw in [
+        ("floating keyboard", "", {}),
+        ("split keyboard", "split = true\n", {"screen": (1920, 1080)}),
+        ("docked keyboard", "mode = docked\n", {"screen": (1280, 800), "panel": True}),
+        ("lock screen", "", {"screen": (1280, 800), "panel": True}),
+    ]:
+        with app(config=config, **kw) as t:
+            if title == "lock screen":
+                t.lock()
+            t.focus()
+            tap(t, "a", "p", "bk", " ", "shift", "q")
+            keys = [("text", "a"), ("text", "p"), ("key", 14, 1), ("key", 14, 0), ("text", " "), ("text", "Q")]
+            check(f"A pen taps keys on the {title}", t.events, keys)
+
+    with app() as t:
+        t.focus()
+        before = t.image[3]
+        t.pen_move(*t.pos("a"))
+        t.run(0.1)
+        check("A key lights up under the pen", t.image[3] != before, True)
+        t.pen_away()
+        t.run(0.1)
+        check("It goes out when the pen leaves", t.image[3] == before, True)
+        t.pen_move(*t.pos("grip"))
+        t.run(0.1)
+        check("The pen's cursor changes over the grip", t.pen_shapes[-1:], [(81, 13)])
+        # The frame ends what belongs together: until then nothing happens,
+        # and then at the last position.
+        t.pen_move(*t.pos("a"))
+        t.pen_event(8, 82)
+        t.run(0.7)
+        t.pen_event(10, *t.pos("bk"))
+        t.run(0.1)
+        before = t.events[:]
+        t.pen_frame()
+        t.run(0.1)
+        check("The pen acts on a whole frame", (before, t.events), ([], [("key", 14, 1), ("key", 14, 0)]))
+        t.pen_up()
+
+    # Either button on its barrel makes a tap a right click.
+    with app() as t:
+        t.focus()
+        t.pen_move(*t.pos("a"))
+        for button in (0x14B, 0x14C):
+            t.pen_button(True, button)
+            t.run(0.1)
+            tap(t, "a")
+            t.pen_button(False, button)
+        t.pen_button(True)
+        t.pen_button(False)
+        t.run(0.1)
+        tap(t, "a")
+        check("Tapping with the pen's button held", t.events, [("text", "A"), ("text", "A"), ("text", "a")])
+
+    # The hand that holds the pen rests on the screen.
+    with app() as t:
+        t.focus()
+        hold(t, "bk", touch=True)
+        t.events.clear()
+        t.pen_move(*t.pos("a"))
+        t.run(0.7)
+        check("A pen that comes near stops a held finger", t.events, [])
+        fingers(t, ("down", 4, "z"), ("up", 4), ("down", 5, "x"))
+        t.pen_down(*t.pos("a"))
+        fingers(t, ("down", 6, "y"), ("up", 6), ("up", 5), ("up", 2))
+        t.pen_up()
+        t.run(0.1)
+        check("Fingers do nothing around a pen", t.events, [("text", "a")])
+        t.pen_away()
+        t.click("b", touch=True)
+        check("Fingers type again without the pen", t.events, [("text", "a"), ("text", "b")])
+
+    # KWin doesn't tell when a pen goes from the keyboard to a title bar, or it
+    # may be left lying there. Once it is still for a while it is forgotten.
+    with app() as t:
+        t.focus()
+        dark = t.image[3]
+        t.pen_move(*t.pos("a"))
+        fingers(t, ("down", 5, "bk"))
+        t.run(0.8)
+        check("A pen held still keeps its light on", t.image[3] != dark, True)
+        t.run(1.2)
+        check("A pen that is still for long lights nothing", t.image[3] == dark, True)
+        # The hand that rested there all along still doesn't type.
+        t.run(0.6)
+        fingers(t, ("up", 5))
+        check("A hand that came with the pen types nothing", t.events, [])
+        t.click("b", touch=True)
+        t.click("c")
+        check("Fingers and the mouse work around a still pen", t.events, [("text", "b"), ("text", "c")])
+        hold(t, "bk", touch=True)
+        t.events.clear()
+        t.pen_event(10, *t.pos("d"))
+        t.pen_frame()
+        t.run(0.7)
+        check("A pen that moves again is near again", t.events, [])
+        hold(t, "bk", "pen")
+        t.run(2)
+        t.events.clear()
+        t.run(0.4)
+        check("A pen that presses is never forgotten", ("key", 14, 1) in t.events, True)
+
+    # A press must not outlast its release because a pen came near.
+    def mouse_button(t, down):
+        t.send("wl_pointer", 3, 31, 31, 272, int(down))
+        t.send("wl_pointer", 5)
+
+    def set_config(t, change):
+        config = t.home / ".config/nebulakeys/config"
+        config.write_text(change(config.read_text()))
+        t.command("--reload")
+        t.run(0.3)
+
+    for setting in ("true", "false"):
+        with app(config=f"pen_typing = {setting}\n" + place, screen=(1280, 800)) as t:
+            t.focus("hello")
+            hold(t, "bk")
+            t.pen_move(*t.pos("a"))
+            t.run(0.6)
+            going = ("key", 14, 1) in t.events[2:]
+            mouse_button(t, False)
+            t.run(0.1)
+            t.events.clear()
+            t.run(0.6)
+            check(f"A mouse press ends under a pen, pen_typing = {setting}", (going, t.events), (setting == "false", []))
+            t.pen_away()
+            x, y = t.pos("grip")
+            hold(t, "grip")
+            for _ in range(2):
+                t.send("relative_pointer", 0, 0, 0, 0, -20 * 256, 0, -20 * 256)
+                t.point(x, y - 20 * 256)
+                t.run(0.05)
+            t.pen_move(*t.pos("a"))
+            mouse_button(t, False)
+            t.pen_away()
+            t.run(0.1)
+            before = t.margin
+            t.send("relative_pointer", 0, 0, 0, 0, -50 * 256, 0, -50 * 256)
+            t.run(0.1)
+            check(f"A mouse drag ends under a pen, pen_typing = {setting}", (before[0] < 400, t.margin), (True, before))
+    with app(config="pen_typing = false\n") as t:
+        t.focus()
+        t.pen_move(*t.pos("a"))
+        t.click("b")
+        check("The mouse types under a pen that may not", t.events, [("text", "b")])
+        hold(t, "bk")
+        t.pen_move(*t.pos("a"))
+        set_config(t, lambda text: text.replace("pen_typing = false", "pen_typing = true"))
+        mouse_button(t, False)
+        t.run(0.1)
+        t.events.clear()
+        t.run(0.6)
+        check("A mouse press ends when the setting changes", t.events, [])
+
+    # A cell the mouse has armed doesn't act on the pen's account.
+    with app() as t:
+        t.focus()
+        t.click("globe", hold=0.65)
+        hold(t, "lang:2")
+        t.pen_move(*t.pos("a"))
+        mouse_button(t, False)
+        t.run(0.2)
+        check("A pen disarms a menu", "it_IT" in (t.home / ".config/nebulakeys/config").read_text(), False)
+
+    # The keyboard changes under a pen that is pressing.
+    with app() as t:
+        t.focus("hello")
+        t.click("?123")
+        t.run(0.2)
+        hold(t, "bk", "pen")
+        t.run(0.6)
+        set_config(t, lambda text: text.replace("key_repeat_interval = 100", "key_repeat_interval = 90"))
+        t.events.clear()
+        t.run(0.6)
+        check("Reloading a pane ends the pen's press", t.events, [])
+    with app() as t:
+        t.focus()
+        hold(t, "super", "pen")
+        t.run(0.7)
+        t.send_map("de")
+        t.run(0.3)
+        t.pen_up()
+        t.pen_away()
+        t.click("v")
+        check("Another layout undoes the pen's long press", t.events, [("text", "v")])
+    with app() as t:
+        t.focus()
+        hold(t, "super", "pen")
+        t.run(0.7)
+        t.send("wl_touch", 4)
+        t.run(0.1)
+        t.pen_up()
+        t.pen_away()
+        t.click("v")
+        check("Cancelled touches leave the pen's press alone", ("key", 125, 1) in t.events, True)
+    # KWin closes the surface, and the keyboard opens a new one.
+    with app() as t:
+        t.focus()
+        t.pen_move(*t.pos("a"))
+        t.send("layer", 1)
+        t.run(0.7)
+        t.click("b", touch=True)
+        check("A closed surface takes its pen along", t.events, [("text", "b")])
+    with app() as t:
+        t.focus("hello")
+        hold(t, "bk", "pen")
+        t.run(0.6)
+        t.send("wl_registry", 1, list(t.globals).index("wl_seat") + 1)
+        t.run(0.1)
+        t.events.clear()
+        t.run(0.6)
+        check("A seat that goes takes its pen along", t.events, [])
+
+    with app() as t:
+        check("The tablet's own controls are let go", sorted(t.pad_parts_gone), ["pad", "pad_group", "pad_ring", "pad_strip"])
+
+    # Some compositors make mouse events of a pen too.
+    with app() as t:
+        t.focus()
+        x, y = t.pos("bk")
+        t.pen_move(x, y)
+        t.point(x, y)
+        t.pen_down(x, y)
+        t.press_again()
+        t.pen_up()
+        t.press_again()
+        check("A pen that is also a mouse presses once", t.events, [("key", 14, 1), ("key", 14, 0)])
+
+    # The pen can go away in the middle of a press, without lifting.
+    def unplug_pen(t):
+        t.pen_over = None
+        t.pen_event(5)
+
+    def unplug_tablet(t):
+        t.pen_over = None
+        if "tablet" in t.ids:
+            t.send("tablet", 4)
+            t.send("pad", 7)
+
+    for title, lose, back in [
+        ("out of reach", Display.pen_away, lambda t: None),
+        ("removed", unplug_pen, Display.new_pen),
+        ("off its tablet", unplug_tablet, Display.plug_in_tablet),
+    ]:
+        for key, first in [("bk", 2), ("a", 0)]:
+            with app(config="swipe_typing = true\n") as t:
+                t.focus()
+                hold(t, key, "pen")
+                lose(t)
+                t.run(0.05)
+                sent = len(t.events)
+                t.run(0.7)
+                check(f"A pen that is {title} holds nothing: {key}", (sent, len(t.events)), (first, first))
+                t.events.clear()
+                back(t)
+                tap(t, "b")
+                check(f"A pen that was {title} types again: {key}", t.events, [("text", "b")])
+        with app() as t:
+            t.focus()
+            hold(t, "super", "pen")
+            t.run(0.7)
+            lose(t)
+            t.run(0.1)
+            t.click("v")
+            check(f"A pen that is {title} leaves no Super on", t.events, [("text", "v")])
+        with app(config=place, screen=(1280, 800)) as t:
+            t.focus()
+            x, y = t.pos("grip")
+            hold(t, "grip", "pen")
+            t.pen_move(x, y - 20 * 256)
+            t.pen_move(x, y - 30 * 256)
+            t.run(0.1)
+            lose(t)
+            moved = t.margin
+            t.point(x, y - 60 * 256)
+            t.run(0.1)
+            t.point(x, y - 90 * 256)
+            t.run(0.1)
+            check(f"A pen that is {title} drops the keyboard", (moved != (400, 0, 0, 400), t.margin), (True, moved))
+
+    # The keyboard goes from under the pen, and comes back as a new surface.
+    with app() as t:
+        t.focus()
+        tap(t, "hide")
+        t.run(0.3)
+        check("The pen hides the keyboard", hidden(t), True)
+        t.command("--show")
+        t.run(0.5)
+        tap(t, "a")
+        check("The pen types on the new surface", t.events, [("text", "a")])
+        # Nobody tells that the pen left a surface that is gone.
+        t.pen_down(*t.pos("x"))
+        t.command("--hide")
+        t.run(0.3)
+        t.command("--show")
+        t.run(0.7)
+        t.click("b", touch=True)
+        check("A pen that was over the old surface is forgotten", t.events, [("text", "a"), ("text", "b")])
+
+    # A mouse moved a moment ago; the pen still drags by its own positions.
+    with app(config=place, screen=(1280, 800)) as t:
+        t.focus()
+        t.send("relative_pointer", 0, 0, 0, 256, 256, 256, 256)
+        drag_grip(t, "pen", (50, 30))
+        check("A pen drags right after the mouse moved", t.margin, (430, 0, 0, 450))
+
+    with app(config="swipe_typing = true\n") as t:
+        t.focus()
+        t.click("emoji", touch="pen")
+        t.run(0.2)
+        x, y = t.pos("key")
+        t.pen_move(x, y)
+        t.run(0.1)
+        before = t.image[3]
+        t.pen_down(x, y)
+        for step in range(1, 5):
+            t.pen_move(x, y - step * 20 * 256)
+        t.run(0.1)
+        t.pen_up()
+        t.pen_away()
+        t.run(0.1)
+        check("A pen scrolls the emoji", (t.image[3] != before, t.events), (True, []))
+
+    # The setting for the normal keys. The strip, the grips, × and the menus
+    # take the pen either way.
+    def pen_setting(t):
+        lines = (t.home / ".config/nebulakeys/config").read_text().splitlines()
+        return [line for line in lines if line.startswith("pen_typing")]
+
+    with app() as t:
+        t.focus()
+        tap(t, "a")
+        t.pen_away()
+        t.save()
+        check("Pens type unless told otherwise", (t.events, pen_setting(t)), ([("text", "a")], ["pen_typing = true"]))
+    off = "pen_typing = false\n"
+    with app(config=off + place, screen=(1280, 800)) as t:
+        t.focus()
+        before = t.image[3]
+        t.pen_move(*t.pos("a"))
+        t.run(0.1)
+        lit = t.image[3] != before
+        tap(t, "a", "bk", "shift", "enter")
+        hold(t, "bk", "pen")
+        t.run(0.6)
+        release(t, "pen")
+        check("With the setting off a pen presses no key", (lit, t.events), (False, []))
+        t.pen_move(*t.pos("a"))
+        t.click("b", touch=True)
+        check("Fingers type under such a pen", t.events, [("text", "b")])
+        # What a finger holds down is not the hovering pen's to move.
+        hold(t, "x", touch=True)
+        t.pen_move(*t.pos("p"))
+        release(t, touch=True)
+        check("Such a pen moves no finger", t.events, [("text", "b"), ("text", "x")])
+        t.pen_away()
+        t.focus()
+        for key in "don":
+            t.click(key, touch=True)
+        t.events.clear()
+        tap(t, 1)
+        check("Such a pen picks a suggestion", [kind for kind, *_ in t.events], ["text"])
+        drag_grip(t, "pen", (50, 30))
+        check("Such a pen moves the keyboard", t.margin, (430, 0, 0, 450))
+        tap(t, "emoji")
+        t.run(0.2)
+        t.events.clear()
+        x, y = t.pos("key")
+        t.pen_move(x - 20 * 256, y - 20 * 256)
+        t.pen_down(x - 20 * 256, y - 20 * 256)
+        t.pen_up()
+        t.run(0.1)
+        check("Such a pen types no emoji", t.events, [])
+        tap(t, "emoji", "hide")
+        t.run(0.3)
+        check("Such a pen hides the keyboard", (hidden(t), pen_setting(t)), (True, ["pen_typing = false"]))
+    with app(config=off) as t:
+        t.focus()
+        t.click("globe", hold=0.65)
+        tap(t, "lang:2")
+        t.run(0.2)
+        check("Such a pen ticks a language", "it_IT" in (t.home / ".config/nebulakeys/config").read_text(), True)
+        tap(t, "esc")
+        t.events.clear()
+        for setting, typed in [("true", [("text", "a")]), ("false", [])]:
+            set_config(t, lambda text: re.sub("pen_typing = .*", f"pen_typing = {setting}", text))
+            t.events.clear()
+            tap(t, "a")
+            check(f"Reloading the setting: {setting}", t.events, typed)
+
     # Both edges of the reported text can change. Keep the cursor at
     # byte 2000 in each 4000-byte window, even when it moves in the document.
     for move in (False, True):
@@ -1427,11 +1941,14 @@ def run_checks(binary, data):
 
     def shift(t, before):
         """How far the halves' keys moved: the left's right, the right's left."""
+        keys = ("esc", "tab", "1", "q", "a", "z", "6", "7", "p", "m", "enter", "right", "hide", "move")
+        # On a busy machine a keyboard that was just shown takes a while.
+        end = time.monotonic() + 5
+        while not all(k in t.hits() for k in keys) and time.monotonic() < end:
+            t.run(0.05)
+            time.sleep(0.01)
         now = t.hits()
-        moved = {
-            (now[k][0] - before[k][0]) * (1 if k in "esc tab 1 q a z 6" else -1)
-            for k in ("esc", "tab", "1", "q", "a", "z", "6", "7", "p", "m", "enter", "right", "hide", "move")
-        }
+        moved = {(now[k][0] - before[k][0]) * (1 if k in "esc tab 1 q a z 6" else -1) for k in keys}
         return moved.pop() if len(moved) == 1 else moved
 
     def edges(t):
@@ -1439,8 +1956,8 @@ def run_checks(binary, data):
         (x, _, w, _), (x2, _, w2, _) = t.region
         return x, t.screen[0] - x2 - w2, x2 - x - w
 
-    for how in ("mouse", "stylus", "touch"):
-        touch = how == "touch"
+    for how in ("mouse", "stylus", "touch", "pen"):
+        touch = {"touch": True, "pen": "pen"}.get(how, False)
         with app(config=split, screen=(1920, 1080)) as t:
             t.focus()
             before = dict(t.hits())
@@ -1943,8 +2460,8 @@ def run_checks(binary, data):
         t.focus()
         swipe(t, "hello")
         check("No swipe typing by default", t.events, [])
-    for touch in [False, True]:
-        source = "touch" if touch else "mouse"
+    for touch in SOURCES:
+        source = source_of(touch)
         with app(config="swipe_typing = true\n") as t:
             t.focus()
             swipe(t, "hello", touch)
@@ -2014,8 +2531,8 @@ def run_checks(binary, data):
     # no choices to open. Space is one of those.
     hiding = "hide_password_keys = true\n"
     showing = "hide_password_keys = false\n"
-    for touch in [False, True]:
-        source = "touch" if touch else "mouse"
+    for touch in SOURCES:
+        source = source_of(touch)
         for title, config, purpose, hidden_keys in [
             ("hidden in a password field", hiding, 8, True),
             ("shown in a normal field", hiding, 0, False),
@@ -2026,8 +2543,8 @@ def run_checks(binary, data):
                 a, p = shots(t, "a", touch), shots(t, "p", touch)
                 check(f"Letters are {title}, {source}", a == p, hidden_keys)
                 if hidden_keys:
-                    if not touch:
-                        t.point(*t.pos("a"))
+                    if touch is not True:
+                        move_to(t, touch, *t.pos("a"))
                     t.run(0.2)
                     before = t.image[3]
                     hold(t, "a", touch)
@@ -2084,9 +2601,9 @@ def run_checks(binary, data):
             if t.bus:
                 t.lock()
             t.focus(purpose=purpose)
-            for touch in [False, True]:
+            for touch in SOURCES:
                 a, p = (shots(t, key, touch, away=(3, 3)) for key in ["a", "p"])
-                by = "touch" if touch else "mouse"
+                by = source_of(touch)
                 check(f"A fresh config hides keys in {title}: {hidden_keys}, {by}", a == p, hidden_keys)
     # Holding Space still slides the cursor, and nobody sees that it was Space.
     with app(config=hiding) as t:
@@ -2134,10 +2651,10 @@ def run_checks(binary, data):
                     if t.bus:
                         t.lock()
                     t.focus()
-                    for touch in [False, True]:
+                    for touch in SOURCES:
                         frames = [shots(t, key, touch, 0.6, away=(3, 3)) for key in ["k", "p", "space"]]
                         check(
-                            f"The {title} screen, keys hidden: {hidden_keys}, {'touch' if touch else 'mouse'}",
+                            f"The {title} screen, keys hidden: {hidden_keys}, {source_of(touch)}",
                             all(shot == frames[0] for shot in frames),
                             hidden_keys,
                         )
@@ -2162,7 +2679,7 @@ def run_checks(binary, data):
         ("the login screen", 0, True, {}),
         ("the lock screen", 0, False, {"panel": True, "screen": (1280, 800)}),
     ]:
-        for touch in [False, True]:
+        for touch in SOURCES:
             with tempfile.NamedTemporaryFile("w") as file:
                 file.write("auto_caps = false\n" + hiding)
                 file.flush()
@@ -2172,7 +2689,7 @@ def run_checks(binary, data):
                         t.lock()
                     t.focus(purpose=purpose)
                     results = []
-                    for end in ["pick", "key"] + ["cancel"] * touch:
+                    for end in ["pick", "key"] + ["cancel"] * bool(touch):
                         t.point(3 * 256, 3 * 256)
                         t.run(0.1)
                         rest = t.image[3]
@@ -2181,20 +2698,19 @@ def run_checks(binary, data):
                         tapped = t.image[3]
                         t.run(0.6)
                         opened = t.image[3] != tapped
-                        if end == "cancel":
+                        if end == "cancel" and touch == "pen":
+                            t.pen_away()
+                        elif end == "cancel":
                             t.send("wl_touch", 4)
-                        elif end == "pick" and touch:
-                            t.send("wl_touch", 2, 60, 2, x, y - 45 * 256)
-                            t.send("wl_touch", 3)
                         elif end == "pick":
-                            t.point(x, y - 45 * 256)
+                            move_to(t, touch, x, y - 45 * 256)
                         if end != "cancel":
                             t.run(0.1)
                             release(t, touch)
                         t.run(0.2)
                         results.append((opened, t.image[3] == rest))
                     typed = [text for _, text in t.events]
-                    by = "touch" if touch else "mouse"
+                    by = source_of(touch)
                     check(f"A long press opens the choices in {title}, {by}", results, [(True, True)] * len(results))
                     check(
                         f"Choices picked or not in {title}, {by}",
@@ -2215,9 +2731,9 @@ def run_checks(binary, data):
             clicks.append((pressed - before, len(t.ran()) - pressed))
         check("Hidden keys all click alike", clicks, [(1, 0)] * 4)
         # A letter waits for its release, a dead key doesn't. Nobody may see it.
-        for touch in [False, True]:
+        for touch in SOURCES:
             letter, dead = shots(t, "k", touch, 0.6), shots(t, "´", touch, 0.6)
-            check(f"A dead key looks like a letter, {'touch' if touch else 'mouse'}", letter, dead)
+            check(f"A dead key looks like a letter, {source_of(touch)}", letter, dead)
     # Turning the option on takes effect at once, even for a held key.
     held = []
     for key in ["k", "p"]:
@@ -2245,8 +2761,8 @@ def run_checks(binary, data):
             check(f"An altcode is hidden: {same}", before == after, same)
     # Focus moves while a key is held: the preview goes, and nothing of a
     # password's last key shows up in the next field.
-    for touch in [False, True]:
-        source = "touch" if touch else "mouse"
+    for touch in SOURCES:
+        source = source_of(touch)
         for title, purposes in [("into", (0, 8)), ("out of", (8, 0)), ("between", (8, 8))]:
             left = []
             for key in ["a", "p"]:
@@ -2291,7 +2807,7 @@ def run_checks(binary, data):
         ("a password field", 8, {}, False),
         ("the lock screen", 0, {"panel": True, "screen": (1280, 800)}, False),
     ]:
-        for touch in [False, True]:
+        for touch in SOURCES:
             with app(**kw) as t:
                 if t.bus:
                     t.lock()
@@ -2306,7 +2822,7 @@ def run_checks(binary, data):
                     t.run(0.6)
                     shown.append((tapped != before, above(t, key) != tapped))
                     release(t, touch)
-                by = "touch" if touch else "mouse"
+                by = source_of(touch)
                 check(f"Bubble on a tap, choices on a long press, in {title}, {by}", shown, [(bubble, True), (bubble, False)])
 
     # What a password is made of goes out as tapped, with the settings at their
@@ -2343,8 +2859,7 @@ def run_checks(binary, data):
             with app(config=defaults) as t:
                 if tapped:
                     t.click("shift")
-                t.ctx += 1
-                t.name(t.ctx, "context")
+                t.ctx = t.new_object("context")
                 t.send("zwp_input_method_v1", 0, t.ctx)
                 for text in [text_first, not text_first]:
                     if text:
@@ -2459,8 +2974,8 @@ def run_checks(binary, data):
         check("Every layout's language counts", both(t), mixed)
 
     # The keyboard's own menu. By name: Automatic, English, Italian.
-    for touch in [False, True]:
-        by = "touch" if touch else "mouse"
+    for touch in SOURCES:
+        by = source_of(touch)
         with app(config=swiping) as t:
             t.focus()
             t.click("globe", touch=touch)
@@ -2591,8 +3106,8 @@ def run_checks(binary, data):
 
     for inset, lift in [(0, 0), (300, 400), (449, 737)]:
         place = f"split_inset = {inset}\nsplit_lift = {lift}\n"
-        for touch in [False, True]:
-            by = f"{inset} in and {lift} up, " + ("touch" if touch else "mouse")
+        for touch in SOURCES:
+            by = f"{inset} in and {lift} up, " + source_of(touch)
             with app(config=split + place, screen=(1920, 1080)) as t:
                 t.focus()
                 t.pos("globe")

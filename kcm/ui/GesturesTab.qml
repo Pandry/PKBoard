@@ -24,6 +24,12 @@ ColumnLayout {
             onToggled: kcm.set("swipe_typing", checked)
         }
         FormCard.FormCheckDelegate {
+            text: i18n("Type on the keys with a pen")
+            description: i18n("When off, a pen still works the strip, the grips and the menus")
+            checked: kcm.settings.pen_typing === true
+            onToggled: kcm.set("pen_typing", checked)
+        }
+        FormCard.FormCheckDelegate {
             text: i18n("Slide on the spacebar to move the cursor")
             checked: kcm.settings.spacebar_cursor === true
             onToggled: kcm.set("spacebar_cursor", checked)

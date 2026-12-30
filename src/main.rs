@@ -17,6 +17,7 @@ mod language_menu;
 mod layout;
 mod login;
 mod modifiers;
+mod pen;
 mod plasma_keyboard;
 mod predict;
 mod render;

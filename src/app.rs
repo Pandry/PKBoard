@@ -1,8 +1,12 @@
-//! The keyboard: a layer-shell panel driven by the mouse. Text goes through
-//! the Wayland input method when a text field is focused, uinput otherwise.
+//! The keyboard: a layer-shell panel driven by the mouse, fingers or a pen.
+//! Text goes through the Wayland input method when a text field is focused,
+//! uinput otherwise.
+
+mod pen_input;
 
 use std::time::{Duration, Instant};
 
+use pen_input::PenInput;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_registry,
@@ -435,13 +439,14 @@ pub struct App {
 
     pointer: Option<wl_pointer::WlPointer>,
     touch: Option<wl_touch::WlTouch>,
+    pen: PenInput,
     /// The finger whose press is being handled, if any. Another one that
     /// lands on a key takes over (see `TouchHandler::down`).
     finger: Option<i32>,
     /// Fingers still touching the panel after handing off their key press.
     /// Only modifiers keep acting, but every contact protects the controls.
     other_fingers: Vec<(i32, Option<u16>)>,
-    /// The active finger's long press has fired, but is still cancelable.
+    /// The active finger's or pen's long press has fired, but is still cancelable.
     touch_cycle: Option<(u16, Latch)>,
     pointer_serial: u32,
     /// The seat, and the serial of the last press on it: what an activation
@@ -475,7 +480,7 @@ pub struct App {
     /// A margin change is in flight; positions until KWin confirms it may be stale.
     move_sync_pending: bool,
     keyboard: Option<wl_keyboard::WlKeyboard>,
-    /// Where the event being handled is: the mouse's position or a finger's.
+    /// Where the event being handled is: the mouse's position, a finger's or a pen's.
     pointer_pos: (f64, f64),
     /// Where the mouse rests on the keyboard, as far as we know.
     mouse_pos: (f64, f64),
@@ -1059,6 +1064,7 @@ pub fn run(mode: Mode) -> bool {
         dirty: false,
         pointer: None,
         touch: None,
+        pen: PenInput::bind(&globals, &qh),
         finger: None,
         other_fingers: Vec::new(),
         touch_cycle: None,
@@ -1193,6 +1199,9 @@ pub fn run(mode: Mode) -> bool {
         watching_theme: false,
         exit: false,
     };
+    if let Some(seat) = app.seat_state.seats().next() {
+        app.listen_for_pens(seat);
+    }
     let force_visible = match mode {
         Mode::Keyboard { force_visible } => force_visible,
         Mode::Render { path, word, .. } => return render_to_file(&mut app, &mut event_loop, &path, &word),
@@ -1441,6 +1450,7 @@ impl App {
                 self.config.key_repeat_interval = saved.key_repeat_interval;
                 self.config.backspace_swipe = saved.backspace_swipe;
                 self.config.swipe_typing = saved.swipe_typing;
+                self.config.pen_typing = saved.pen_typing;
                 self.config.key_sound = saved.key_sound;
                 self.config.key_sound_volume = saved.key_sound_volume;
                 self.config.key_vibrate = saved.key_vibrate;
@@ -1493,6 +1503,7 @@ impl App {
                 if pane.is_some() && pane == self.pane_active {
                     // Still up, but built from the old settings.
                     self.touch_cancel();
+                    self.pen_cancel();
                     self.pointer_cancel();
                     self.mount_layout();
                 }
@@ -1571,6 +1582,7 @@ impl App {
         if rows != self.alpha {
             // Cancel before dropping modifiers that the new layout lacks.
             self.touch_cancel();
+            self.pen_cancel();
             self.alpha = rows;
             if self.pane_active.is_none() {
                 self.rows = self.alpha.clone();
@@ -1782,6 +1794,7 @@ impl App {
         self.lock_output = None;
         let Some((surface, _panel)) = self.lock_panel.take() else { return };
         self.touch_cancel();
+        self.pen_surface_gone();
         self.stop_repeat();
         self.drag = None;
         self.pressed = None;
@@ -1955,6 +1968,7 @@ impl App {
             return;
         }
         self.touch_cancel();
+        self.pen_surface_gone();
         self.stop_repeat();
         self.drag = None;
         self.pressed = None;
@@ -3121,7 +3135,7 @@ impl App {
                 }
                 _ => {
                     dlog(format!("hold timer: non-popup hold fired on {}", Self::log_code(&app.rows[row][index])));
-                    if app.finger.is_some() {
+                    if app.finger.is_some() || app.pen.pressing() {
                         app.touch_cycle = Some((code, app.typing.mods().latch(code)));
                     }
                     let out = app.typing.long_press(code);
@@ -3563,13 +3577,15 @@ impl App {
     }
 
     fn set_cursor(&self, target: Option<Target>) {
-        if let Some(device) = &self.cursor_device {
-            let shape = match target {
-                Some(Target::Move) => Shape::Move,
-                Some(Target::Resize) => Shape::NwseResize,
-                _ => Shape::Default,
-            };
-            device.set_shape(self.pointer_serial, shape);
+        let mouse = self.cursor_device.as_ref().map(|device| (device, self.pointer_serial));
+        let shape = match target {
+            Some(Target::Move) => Shape::Move,
+            Some(Target::Resize) => Shape::NwseResize,
+            _ => Shape::Default,
+        };
+        // A pen has a cursor of its own.
+        for (device, serial) in mouse.into_iter().chain(self.pen.cursor()) {
+            device.set_shape(serial, shape);
         }
     }
 
@@ -4748,6 +4764,9 @@ impl App {
         if self.strip_target_off(target) {
             return;
         }
+        if self.pen.pressing() && !self.pen_may_press(target) {
+            return;
+        }
         self.pressed = Some(target);
         self.press_hidden = self.types_character(target) && self.discretion().hides_typing();
         if self.press_hidden {
@@ -5395,8 +5414,8 @@ impl App {
 
     fn start_move(&mut self) {
         self.stop_repeat();
-        // A finger sends no relative motion, even if the mouse moved a moment ago.
-        let mouse = self.finger.is_none() && self.pointer_is_mouse();
+        // Fingers and pens send no relative motion, even if the mouse moved a moment ago.
+        let mouse = self.finger.is_none() && !self.pen.pressing() && self.pointer_is_mouse();
         let split = self.floating_split() || self.split_pane();
         let start = self.split_place(self.output_size());
         self.drag = Some(match (split, mouse) {
@@ -5545,11 +5564,18 @@ impl App {
 
     /// The mouse went away mid-press (unplugged, or a suspend): no release
     /// will come, so stop Backspace repeating and drop a pending long press
-    /// without the click a release would make. A finger's press is left alone.
+    /// without the click a release would make. A finger's press is left alone,
+    /// and so is a pen's.
     fn pointer_cancel(&mut self) {
-        if self.finger.is_some() {
+        if self.finger.is_some() || self.pen.pressing() {
             return;
         }
+        self.drop_press();
+        self.hover = None;
+    }
+
+    /// Forget the press going on, and all that waits for its release.
+    fn drop_press(&mut self) {
         if let Some(hold) = self.hold.take() {
             self.loop_handle.remove(hold.token);
         }
@@ -5558,14 +5584,22 @@ impl App {
         self.language_menu = None;
         self.clip_menu = None;
         self.clip_down = None;
+        self.tutorial_press = None;
         self.cancel_clipboard_hold();
         self.cursor_slide = None;
         self.backspace_slide = None;
         self.stop_repeat();
         self.end_drag();
         self.pressed = None;
-        self.hover = None;
         self.dirty = true;
+    }
+
+    /// Take back what a long press did to a modifier.
+    fn undo_long_press(&mut self) {
+        if let Some((code, prior)) = self.touch_cycle.take() {
+            self.typing.cancel_long_press(code, prior);
+            self.dirty = true;
+        }
     }
 
     /// Another finger landed on a key: typing with two thumbs, the next one
@@ -5613,29 +5647,13 @@ impl App {
 
     /// End a finger's press without the click a release would make.
     fn touch_cancel(&mut self) {
-        if let Some((code, prior)) = self.touch_cycle.take() {
-            self.typing.cancel_long_press(code, prior);
-            self.dirty = true;
+        if self.finger.is_some() {
+            self.undo_long_press();
         }
         self.release_other_fingers(None);
-        if self.finger.take().is_none() {
-            return;
+        if self.finger.take().is_some() {
+            self.drop_press();
         }
-        if let Some(hold) = self.hold.take() {
-            self.loop_handle.remove(hold.token);
-        }
-        self.popup = None;
-        self.mode_menu = None;
-        self.language_menu = None;
-        self.clip_menu = None;
-        self.clip_down = None;
-        self.cancel_clipboard_hold();
-        self.cursor_slide = None;
-        self.backspace_slide = None;
-        self.stop_repeat();
-        self.end_drag();
-        self.pressed = None;
-        self.dirty = true;
     }
 
     fn on_motion(&mut self) {
@@ -6110,6 +6128,7 @@ impl OutputHandler for App {
         // The docked panel's output went away (a dock unplugged): re-dock
         // on an output that's left, like the lock panel does.
         if !self.locked() && self.dock.is_some() && self.panel_output.is_none() {
+            self.pen_surface_gone();
             if let Some((surface, _)) = self.dock.take() {
                 surface.destroy();
             }
@@ -6133,6 +6152,7 @@ impl OutputHandler for App {
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
         self.touch_cancel();
+        self.pen_surface_gone();
         self.drop_fractional();
         self.layer = None;
         self.panel_output = None;
@@ -6172,7 +6192,9 @@ impl SeatHandler for App {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seat_state
     }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.listen_for_pens(seat);
+    }
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
         self.seat.get_or_insert(seat.clone());
         if capability == Capability::Keyboard && self.keyboard.is_none() {
@@ -6220,7 +6242,9 @@ impl SeatHandler for App {
             self.touch_cancel();
         }
     }
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.pen_seat_gone(&seat);
+    }
 }
 
 impl KeyboardHandler for App {
@@ -6276,10 +6300,18 @@ impl PointerHandler for App {
             if matches!(event.kind, PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. }) {
                 self.mouse_pos = event.position;
             }
+            if let PointerEventKind::Enter { serial } = event.kind {
+                self.pointer_serial = serial;
+            }
+            // A release still ends a press from before the pen came. With
+            // none going on, it does nothing.
+            let release = matches!(event.kind, PointerEventKind::Release { .. }) && !self.pen.pressing();
+            if self.pen_has_keyboard() && !release {
+                continue;
+            }
             self.pointer_pos = self.mouse_pos;
             match event.kind {
-                PointerEventKind::Enter { serial } => {
-                    self.pointer_serial = serial;
+                PointerEventKind::Enter { .. } => {
                     self.on_motion();
                     self.set_cursor(self.hover);
                 }
@@ -6346,6 +6378,9 @@ impl TouchHandler for App {
         id: i32,
         position: (f64, f64),
     ) {
+        if self.pen_has_keyboard() {
+            return;
+        }
         let ours = self.surface().is_some_and(|s| s == surface);
         if !ours || self.drag.is_some() || (self.finger.is_none() && self.pressed.is_some()) {
             return;

@@ -4,7 +4,7 @@ A small, fast on-screen keyboard for **KDE Plasma on Wayland**, written in Rust.
 
 **Website:** [graphichealer.com/NebulaKeys](https://graphichealer.com/NebulaKeys/), with a short guide for new users: what it needs, how to install it, and how to use it.
 
-It is built for **touch screens** — split the board and type with two thumbs — and works just as well with a **mouse**. Touch support is the newer of the two, so feedback from touch screen users is welcome: please [open an issue](../../issues).
+It is built for **touch screens** — split the board and type with two thumbs — and works just as well with a **mouse** or a **pen**. Touch support is the newer of the two, so feedback from touch screen users is welcome: please [open an issue](../../issues).
 
 It is a fork of [PointKeys](https://github.com/dlnkd/pointkeys) by dlnkd, with deeper Plasma integration and a Samsung-style touch layout. PointKeys was inspired by [vboard](https://github.com/archisman-panigrahi/vboard), but is a separate program.
 
@@ -100,6 +100,8 @@ The files can be up to 64 KB, and the settings list the first 100. `nebulakeys -
 The first time NebulaKeys runs it opens with a short tour of the unusual bits. You can replay it any time with **Replay tutorial** in the settings (General tab) or `nebulakeys --tutorial`.
 
 **On a touch screen,** tap to click and slide a finger to drag. There is no right-click: to type a capital with one finger, tap Shift to arm it, then tap the letter — or hold Shift with one thumb and type the letters with the other. Two thumbs can overlap: start the next tap before lifting the other thumb. While a finger rests on a key, another one can't hide, move or resize the keyboard by accident. For thumb typing, hold the ✛ grip and slide to **split** — the two halves sit under your thumbs.
+
+**With a pen,** on the screen or on a graphics tablet, tap and drag as with a finger. Hold a button on the pen while you tap for a right-click. The eraser end works like the tip, and how hard you press makes no difference. While the pen is close to the keyboard, fingers and the mouse do nothing there, so a resting hand types nothing. A pen that has not moved for a second and a half, such as one left lying on the screen, no longer counts. To keep the pen from typing, turn off **Type on the keys with a pen** in the settings (Gestures tab), or set `pen_typing = false` in the config file: it then leaves the keys and the emoji alone, and fingers and the mouse work under it as if it weren't there. The strip above the keys, the grips and the menus still take the pen.
 
 ### Typing
 
@@ -277,6 +279,8 @@ Your settings, themes and learned words are kept. To remove them too, delete `~/
 | `src/word_files.rs` | Finds and loads each language's word lists |
 | `src/vocabulary.rs` | The words of all languages in use as one list, ranked together |
 | `src/hunspell.rs` | Reads the words of an installed Hunspell dictionary |
+| `src/pen.rs` | What a pen does, worked out from what the compositor reports about it, and what it may press |
+| `src/app/pen_input.rs` | Asks Wayland for pens, and passes what they do to the handlers in `app.rs` |
 | `src/swipe.rs` | Swipe typing: finds the words a finger's path over the letters fits best |
 | `src/discretion.rs` | What may be shown of a press while a password is typed |
 | `src/typing.rs` | Decides what a click types: modifiers, Caps Lock, the current and previous word, accepted suggestions, alt codes, and what gets learned. It has no Wayland code, so it can be tested directly |
@@ -313,7 +317,7 @@ Your settings, themes and learned words are kept. To remove them too, delete `~/
 
 The tests need the XKB layout data and libX11's compose tables, which a desktop with Plasma already has (on Debian and Ubuntu: `xkb-data` and `libx11-data`).
 
-`python3 tests/smoke.py` clicks and touches the built program (`cargo build --release` first) on a small simulated Wayland display, and checks the text, key presses and learned words that come out. The simulated text fields can report late or in steps, as Firefox does. It needs no desktop and uses a temporary home folder.
+`python3 tests/smoke.py` clicks, touches and taps the built program with a pen (`cargo build --release` first) on a small simulated Wayland display, and checks the text, key presses and learned words that come out. The simulated text fields can report late or in steps, as Firefox does. It needs no desktop and uses a temporary home folder.
 
 `bash tests/installer.sh` tests `install/install.sh` in a temporary home folder, with stand-ins for KDE's config tools, so it doesn't change your desktop. It covers a first install, an upgrade, uninstalling, a slot that holds the distribution's default or another input method, `--no-input-method`, `--system` and `--udev` installs into a staging root, a custom `XDG_DATA_HOME`, and a binary that doesn't run or doesn't build.
 
