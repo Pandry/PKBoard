@@ -1752,6 +1752,37 @@ def run_checks(binary, data):
         release(t)
         check("Holding a letter still offers accents", [len(text) for _, text in t.events], [1])
 
+    # The bubble above a tapped key would show a password. The popup of a long
+    # press is asked for, and only keys with something to choose have one.
+    def above(t, key):
+        """The picture just above a key, where its bubble goes."""
+        x, y = (n // 256 for n in t.pos(key))
+        _, _, stride, pixels = t.image
+        return [pixels[row * stride + (x - 25) * 4 : row * stride + (x + 25) * 4] for row in range(y - 70, y - 36)]
+
+    for title, purpose, kw, bubble in [
+        ("a normal field", 0, {}, True),
+        ("a password field", 8, {}, False),
+        ("the lock screen", 0, {"panel": True, "screen": (1280, 800)}, False),
+    ]:
+        for touch in [False, True]:
+            with app(**kw) as t:
+                if t.bus:
+                    t.lock()
+                t.focus(purpose=purpose)
+                shown = []
+                for key in ["e", "k"]:
+                    t.point(*t.pos(key))
+                    t.run(0.1)
+                    before = above(t, key)
+                    hold(t, key, touch)
+                    tapped = above(t, key)
+                    t.run(0.6)
+                    shown.append((tapped != before, above(t, key) != tapped))
+                    release(t, touch)
+                by = "touch" if touch else "mouse"
+                check(f"Bubble on a tap, choices on a long press, in {title}, {by}", shown, [(bubble, True), (bubble, False)])
+
     # What a password is made of goes out as tapped, with the settings at their
     # defaults: no capital at its start or after ". ", no period for two spaces.
     # The login and lock screens' fields may not say that they are passwords.
@@ -1887,7 +1918,8 @@ def run_checks(binary, data):
             check(f"{title}: words are learned in their language", apart, [True, False, False, True])
     with app(config=swiping, plasma="[General]\nenabledLocales=it_IT\n") as t:
         t.focus()
-        check("The layout's language joins KDE's choice", both(t), mixed)
+        got = both(t)
+        check("English left out in KDE stays out on a US layout", [word in got for word in mixed], [False, True, False, True])
         t.choose_in_kde("[General]\nenabledLocales=\n")
         t.save()
         t.command("--show")
@@ -1999,7 +2031,7 @@ def run_checks(binary, data):
         t.run(0.5)
         t.click("lang:2")
         t.run(0.3)
-        check("An open menu follows KDE's page", languages_of(t), "it_IT,en_US,de_DE")
+        check("An open menu follows KDE's page", languages_of(t), "it_IT,de_DE")
 
     with app(layout="de", config=swiping, layouts=1, dictionaries=german, plasma="[General]\nenabledLocales=de_DE\n") as t:
         t.focus()

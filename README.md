@@ -81,7 +81,7 @@ There are two separate things: the **languages** whose words are suggested and s
 |---|---|
 | Write in two languages | Nothing to switch: with English and Italian both chosen, swipe or type either. The word before tells NebulaKeys which one is likelier. |
 | Choose the languages | **Hold** 🌐, left of Space, and tick them. The menu stays open until you tap outside it, and lists every language that has words. |
-| Let NebulaKeys choose | Pick **Automatic** in that menu (the default). It uses the languages you chose in System Settings → Keyboard → On-Screen Keyboard, together with the current layout's. If you chose none there, or your desktop doesn't have that page, it uses the languages of all your keyboard layouts. The menu puts a ring around what it found; tapping any language keeps those, ticked. |
+| Let NebulaKeys choose | Pick **Automatic** in that menu (the default). It uses the languages you chose in System Settings → Keyboard → On-Screen Keyboard, and only those. If you chose none there, or your desktop doesn't have that page, it uses the languages of your keyboard layouts. The menu puts a ring around what it found; tapping any language keeps those, ticked. |
 | Switch the keyboard layout | **Tap** 🌐, if you have more than one layout in System Settings → Keyboard. KDE switches, so the tray and your real keyboard follow. With one layout, a tap opens the language menu instead. |
 
 Choosing a language adds its words, not its keys: on a US layout, swipe `perche` for "perché", or hold a letter for its accents. The 🌐 key isn't on the lock screen or the login screen.

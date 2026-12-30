@@ -4020,10 +4020,11 @@ impl App {
             };
             // Only typing keys preview, and only on the alpha layout —
             // panes spell their keys out already, and the alternates
-            // popup takes over the spot above a held key.
+            // popup takes over the spot above a held key. Never a password's.
             if pressed
                 && !label.is_empty()
                 && self.config.key_preview
+                && !self.typing.is_password()
                 && self.pane_active.is_none()
                 && self.popup.is_none()
                 && let Target::Key(r, i) = target

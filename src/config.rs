@@ -98,7 +98,8 @@ pub struct Config {
     pub symbol_hints: bool,
     /// The ?123 key and its symbols pane.
     pub symbols_enabled: bool,
-    /// A bubble that shows the pressed key's glyph floating above it.
+    /// A bubble that shows the pressed key's glyph floating above it, except
+    /// in passwords.
     pub key_preview: bool,
     /// An arrow's hold opens its nav-key popup (Home/End/PgUp/PgDn).
     /// Off: a held arrow keeps moving the cursor — Fn+arrow reaches nav

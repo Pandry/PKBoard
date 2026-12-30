@@ -23,11 +23,6 @@ pub struct Choice {
 /// Where to look, in order. `setting` is our own, `desktop` the desktop's
 /// choice for on-screen keyboards, `layouts` the names of the XKB layouts.
 pub fn sources(setting: &str, desktop: Vec<Language>, layouts: &[String], active: usize) -> [Source; 3] {
-    let mut desktop = desktop;
-    if !desktop.is_empty() {
-        // Someone who switches to a layout wants to write its language.
-        desktop.extend(layouts.get(active).and_then(|name| Language::of_layout(name)));
-    }
     [
         Source { name: "the keyboard's own menu", languages: from_setting(setting) },
         Source { name: "KDE's On-Screen Keyboard page", languages: desktop },
@@ -89,13 +84,14 @@ mod tests {
     }
 
     #[test]
-    fn without_it_the_desktop_decides_and_the_layout_joins() {
+    fn without_it_the_desktop_decides_alone() {
+        // A language left out there stays out, whatever the layout.
         for setting in [AUTOMATIC, "", "klingon", "pl"] {
-            assert_eq!(choose(setting, "it", US_IT, 0), ("it,en".into(), "KDE's On-Screen Keyboard page"), "{setting:?}");
+            assert_eq!(choose(setting, "it", US_IT, 0), ("it".into(), "KDE's On-Screen Keyboard page"), "{setting:?}");
         }
         assert_eq!(choose(AUTOMATIC, "en,it", US_IT, 1).0, "en,it");
-        // A layout that doesn't say its language adds none.
-        assert_eq!(choose(AUTOMATIC, "fr", &["Belgian"], 0).0, "fr");
+        // Without words for any of them, the layouts decide.
+        assert_eq!(choose(AUTOMATIC, "pl", US_IT, 0).0, "en,it");
     }
 
     #[test]
