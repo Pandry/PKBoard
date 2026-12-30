@@ -9,7 +9,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-# archlinux:base-devel, pinned: what is built here gets signed.
+# archlinux:base-devel, pinned: always the same tools.
 image="docker.io/library/archlinux@sha256:b24d40a3edadc14246e3a45f250e92e4f3b64a2ba56d0ba9af91e22e3f5f9dd8"
 command -v podman >/dev/null || { echo "package-pacman: needs podman" >&2; exit 1; }
 

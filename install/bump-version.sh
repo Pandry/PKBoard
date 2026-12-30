@@ -42,7 +42,7 @@ pkboard ($v-1) unstable; urgency=medium
 
   * Release $v.
 
- -- GraphicHealer <noreply@graphichealer.com>  $(date -R)
+ -- Pandry <noreply@github.com>  $(date -R)
 
 EOF
 cat packaging/debian/changelog >> /tmp/pkboard-chlog-new
@@ -51,12 +51,5 @@ mv /tmp/pkboard-chlog-new packaging/debian/changelog
 # AppStream release entry (skip if this version is already listed).
 grep -q "<release version=\"$v\"" packaging/pkboard.metainfo.xml ||
   sed -i "s|<releases>|<releases>\n    <release version=\"$v\" date=\"$(date +%F)\"/>|" packaging/pkboard.metainfo.xml
-
-# Docs and README name the release tarball in their install examples.
-sed -i "s|releases/download/v[0-9][0-9.]*|releases/download/v$v|g" docs/index.html
-sed -i "s/pkboard-[0-9][0-9.]*\([-_]\)/pkboard-$v\1/g" docs/index.html
-sed -i "s/pkboard-[0-9][0-9.]*-x86_64-linux/pkboard-$v-x86_64-linux/g" docs/index.html README.md
-sed -i "s/Download PKBoard [0-9][0-9.]*/Download PKBoard $v/g" docs/index.html
-sed -i "s/\(the HTML has \)[0-9][0-9.]*/\1$v/" docs/index.html
 
 echo "bumped to $v"
