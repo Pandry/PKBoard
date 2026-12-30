@@ -7,7 +7,7 @@
 //! and the tip presses. Three choices:
 //! - A button on the pen's barrel makes a tap a right click, whichever button
 //!   it is. On its own it does nothing: it is easily squeezed by accident.
-//! - The eraser end is a tip like any other.
+//! - The eraser end is a tip like any other, except to handwriting.
 //! - Pressure is ignored. The compositor has already decided what is a touch.
 //!
 //! Only one pen presses at a time. A press whose pen goes away without lifting
@@ -60,6 +60,7 @@ enum Step {
 struct Tool<Id> {
     id: Id,
     tablet: Option<Id>,
+    eraser: bool,
     /// The compositor's word: the pen is over the keyboard.
     over: bool,
     /// It is, and has reported lately.
@@ -99,11 +100,38 @@ impl<Id: Clone + PartialEq> Pens<Id> {
         self.pressing.is_some()
     }
 
+    /// Whether that press is an eraser's.
+    pub fn erasing(&self) -> bool {
+        self.tools.iter().any(|tool| tool.eraser && self.pressing.as_ref() == Some(&tool.id))
+    }
+
+    /// Whether a pen is over the keyboard, though it may have been still for
+    /// long.
+    pub fn over(&self) -> bool {
+        self.tools.iter().any(|tool| tool.over)
+    }
+
+    /// The compositor said what the pen is: its eraser end is a pen of its own.
+    pub fn is_eraser(&mut self, id: &Id) {
+        self.tool(id).eraser = true;
+    }
+
     fn tool(&mut self, id: &Id) -> &mut Tool<Id> {
         let index = self.tools.iter().position(|tool| tool.id == *id).unwrap_or_else(|| {
             let (at, steps) = ((0.0, 0.0), VecDeque::new());
             let (over, near, moved) = (false, false, false);
-            self.tools.push(Tool { id: id.clone(), tablet: None, over, near, heard: None, at, moved, barrel: Vec::new(), steps });
+            self.tools.push(Tool {
+                id: id.clone(),
+                tablet: None,
+                eraser: false,
+                over,
+                near,
+                heard: None,
+                at,
+                moved,
+                barrel: Vec::new(),
+                steps,
+            });
             self.tools.len() - 1
         });
         &mut self.tools[index]

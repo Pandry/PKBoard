@@ -29,6 +29,10 @@ pub enum Kind {
     /// A section-divider label row — the emoji grid's category headers.
     /// Paints dim text only and does nothing.
     Header(String),
+    /// The area to write words on by hand.
+    Write,
+    /// Takes back the last pen stroke there.
+    UndoStroke,
     /// Does something other than type: a media-row entry that's a
     /// command, a URL, an app — or a key wearing a custom icon.
     Action(Action),
@@ -146,6 +150,8 @@ pub enum Target {
     Settings,
     /// The smiley: jumps to the emoji pane.
     Emoji,
+    /// The pen: opens the pane to write words on by hand.
+    Handwriting,
     /// The `123` strip key: pins the numpad on until tapped off — a
     /// manual override for fields that don't report a number kind.
     Numpad,
@@ -240,7 +246,7 @@ fn sized_to_content(span: f32, width: &[f32]) -> Vec<f32> {
 /// rows; unsplit the right side is empty and the suggestions take the
 /// whole span the controls don't.
 type StripItems = (Vec<(Target, f32)>, Vec<(Target, f32)>);
-fn strip_items(docked: bool, units: f32, sugg: &[f32], split: bool) -> StripItems {
+fn strip_items(docked: bool, units: f32, sugg: &[f32], split: bool, pen: bool) -> StripItems {
     let tail: &[(Target, f32)] = if docked {
         &[
             (Target::Move, 1.0),
@@ -261,6 +267,7 @@ fn strip_items(docked: bool, units: f32, sugg: &[f32], split: bool) -> StripItem
             (Target::Hide, 0.75),
         ]
     };
+    let tail = with_pen(tail, pen);
     let tail_w: f32 = tail.iter().map(|(_, w)| w).sum();
     let mut left = vec![(Target::Esc, 1.25)];
     if split {
@@ -278,6 +285,7 @@ fn strip_items(docked: bool, units: f32, sugg: &[f32], split: bool) -> StripItem
             (Target::Settings, 0.75),
             (Target::Hide, 0.75),
         ];
+        let right_tail = with_pen(right_tail, pen);
         let left_sugg = (units / 2.0 - 1.25).max(0.0);
         let right_sugg = (units / 2.0 - right_tail.iter().map(|(_, w)| w).sum::<f32>()).max(0.0);
         let slots = sugg.len();
@@ -296,9 +304,18 @@ fn strip_items(docked: bool, units: f32, sugg: &[f32], split: bool) -> StripItem
         for (i, w) in slot_widths(span, sugg).into_iter().enumerate() {
             left.push((Target::Suggestion(i), w));
         }
-        left.extend_from_slice(tail);
+        left.extend_from_slice(&tail);
         (left, Vec::new())
     }
+}
+
+/// A strip's controls, with the handwriting key before the emoji one if `pen`.
+fn with_pen(controls: &[(Target, f32)], pen: bool) -> Vec<(Target, f32)> {
+    let mut controls = controls.to_vec();
+    if let Some(emoji) = controls.iter().position(|(target, _)| pen && *target == Target::Emoji) {
+        controls.insert(emoji, (Target::Handwriting, 0.75));
+    }
+    controls
 }
 
 /// Where everything is on a `width` x `height` panel, in logical pixels.
@@ -362,6 +379,7 @@ pub fn split_overhang(layout: &Layout, function_row: bool) -> f32 {
 /// `pinned` is the floating split: clusters sit at the surface's edges
 /// sized for `pinned` (the unsplit width — the shared key scale), and
 /// the middle gap is whatever width is left.
+/// `pen` puts the handwriting key in the strip, where there is room.
 #[allow(clippy::too_many_arguments)]
 pub fn targets(
     width: f32,
@@ -373,6 +391,7 @@ pub fn targets(
     sugg_px: &[f32],
     layout: &Layout,
     pinned: Option<f32>,
+    pen: bool,
 ) -> Vec<(Rect, Target)> {
     let gap = if split_gap > 0.0 && !emoji_pane { split_gap } else { 0.0 };
     // A pane's own span drives the unit — a ten-unit pad at its surface
@@ -397,7 +416,7 @@ pub fn targets(
     // Split takes the docked strip: the resize grip belongs in the
     // strip's right corner there, not inside a thumb cluster.
     let sugg: Vec<f32> = sugg_px.iter().map(|w| w / unit).collect();
-    let (left, right) = strip_items(docked || gap_px > 0.0, units, &sugg, gap_px > 0.0);
+    let (left, right) = strip_items(docked || gap_px > 0.0, units, &sugg, gap_px > 0.0, pen && units >= 10.0);
     for (target, width) in left {
         out.push((inset(x, PAD, unit * width, strip_h), target));
         x += unit * width;
@@ -1062,6 +1081,8 @@ fn named_key(name: &str, width: f32) -> Option<Key> {
         "e-flags" => (0, Kind::Pane("emoji-flags".to_string())),
         "resize" => (0, Kind::Resize),
         "blank" => (0, Kind::Blank),
+        "write" => (0, Kind::Write),
+        "undo" => (0, Kind::UndoStroke),
         _ => return None,
     };
     Some(Key { code, width, kind })
@@ -1188,6 +1209,7 @@ pub fn load(name: &str) -> Option<Layout> {
         "symbols-cmd" => include_str!("../layouts/symbols-cmd.txt"),
         "numpad" => include_str!("../layouts/numpad.txt"),
         "numpad-symbols" => include_str!("../layouts/numpad-symbols.txt"),
+        "handwriting" => include_str!("../layouts/handwriting.txt"),
         "email" => include_str!("../layouts/email.txt"),
         "url" => include_str!("../layouts/url.txt"),
         "emoji-smileys" => include_str!("../layouts/emoji-smileys.txt"),
@@ -1263,19 +1285,19 @@ mod tests {
 
     #[test]
     fn strip_is_fifteen_units() {
-        for docked in [false, true] {
+        for (docked, pen) in [(false, false), (true, false), (false, true), (true, true)] {
             let empty = [0.0; super::SUGGESTION_SLOTS];
-            let (left, right) = super::strip_items(docked, super::UNITS, &empty, false);
+            let (left, right) = super::strip_items(docked, super::UNITS, &empty, false, pen);
             let total: f32 = left.iter().chain(&right).map(|(_, w)| w).sum();
             assert!(right.is_empty() && (total - super::UNITS).abs() < 1e-4, "strip width {total}");
             // The pad's strip: the buttons keep their size, one slot takes
             // the rest of its ten units.
-            let (left, right) = super::strip_items(docked, 10.0, &[0.0], false);
+            let (left, right) = super::strip_items(docked, 10.0, &[0.0], false, pen);
             let pad: f32 = left.iter().chain(&right).map(|(_, w)| w).sum();
             assert!((pad - 10.0).abs() < 1e-4, "pad strip width {pad}");
             // Split: Esc and the suggestions fill the left half's strip,
             // the controls go to the right cluster.
-            let (left, right) = super::strip_items(docked, super::UNITS, &empty, true);
+            let (left, right) = super::strip_items(docked, super::UNITS, &empty, true, pen);
             assert!(!right.is_empty() && (left.iter().map(|(_, w)| w).sum::<f32>() - super::UNITS / 2.0).abs() < 1e-4);
         }
     }
@@ -1310,6 +1332,7 @@ mod tests {
                 &[0.0; super::SUGGESTION_SLOTS],
                 &super::rows(true, true, true),
                 None,
+                function_row,
             );
             for (i, (a, _)) in t.iter().enumerate() {
                 for (b, _) in &t[i + 1..] {
@@ -1345,7 +1368,7 @@ mod tests {
                 layout.rows[last] = split_tail(layout.rows[last].clone());
                 let (basis, unit) = (936.0, (936.0 - 2.0 * PAD) / UNITS);
                 let width = basis + 2.0 * overhang * unit + 1.0;
-                for (rect, target) in targets(width, 343.0, function_row, false, SPLIT_GAP, true, &[0.0; 5], &layout, Some(basis)) {
+                for (rect, target) in targets(width, 343.0, function_row, false, SPLIT_GAP, true, &[0.0; 5], &layout, Some(basis), globe) {
                     let mid = width / 2.0;
                     assert!(rect.x + rect.w <= mid || rect.x >= mid, "{iso} {altgr} {function_row} {globe} {target:?} {rect:?}");
                 }
@@ -1371,6 +1394,7 @@ mod tests {
         assert_eq!(pane.rows.len(), 5);
         // The other shipped panes parse and tile the grid too.
         for (name, text) in [
+            ("handwriting", include_str!("../layouts/handwriting.txt")),
             ("symbols-programming", include_str!("../layouts/symbols-programming.txt")),
             ("symbols-cmd", include_str!("../layouts/symbols-cmd.txt")),
             ("numpad", include_str!("../layouts/numpad.txt")),

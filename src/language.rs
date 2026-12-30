@@ -102,6 +102,11 @@ impl Language {
             .map_or("English", |name| name.rsplit('(').next().unwrap_or(name))
     }
 
+    /// Whether it is written in Latin letters.
+    pub fn is_latin(&self) -> bool {
+        !matches!(self.code, "be" | "bg" | "el" | "mk" | "ru" | "uk")
+    }
+
     /// The name of this language's `name` file: "words" -> "words.it.txt".
     /// English has the plain names, from when it was the only one.
     pub fn file(&self, name: &str) -> String {
@@ -255,6 +260,13 @@ mod tests {
         assert_eq!(codes.len(), all.len());
         assert!(all.iter().all(|l| Language::of_locale(&l.locale()) == Some(*l) && !l.name().contains('(')));
         assert_eq!(["en", "pt", "br"].map(|code| Language::of_locale(code).unwrap().name()), ["English", "Portuguese", "Breton"]);
+    }
+
+    #[test]
+    fn some_languages_have_other_letters() {
+        for (layout, latin) in [("English (US)", true), ("Italian", true), ("Turkish", true), ("Russian", false), ("Greek", false)] {
+            assert_eq!(Language::of_layout(layout).unwrap().is_latin(), latin, "{layout}");
+        }
     }
 
     #[test]

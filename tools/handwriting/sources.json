@@ -1,0 +1,38 @@
+[
+ {
+  "name": "uji",
+  "title": "UJI Pen Characters (Version 2)",
+  "by": "F. Prat, M. Castro, D. Llorens, A. Marzal and J. Vilar",
+  "page": "https://archive.ics.uci.edu/dataset/177/uji+pen+characters+version+2",
+  "doi": "10.24432/C5FG8S",
+  "licence": "Creative Commons Attribution 4.0 International, as its page says",
+  "use": "train, tune, test",
+  "file": "ujipenchars2.txt",
+  "url": "https://archive.ics.uci.edu/ml/machine-learning-databases/uji-penchars/version2/ujipenchars2.txt",
+  "sha256": "cc56f72f8477e763dd06a44746ba05a679e9232468aac93b3a7aad46a0300d61"
+ },
+ {
+  "name": "plucoll",
+  "title": "PluColl - The UNIPEN/NICI/HP data collection of Summer/Autumn 1994, version v0.0 uncleaned",
+  "by": "Lambert Schomaker",
+  "page": "https://zenodo.org/records/7894283",
+  "doi": "10.5281/zenodo.7894283",
+  "licence": "Creative Commons Attribution 4.0 International, under \"Rights\" on that page, which lists this very file; there are no other terms in it",
+  "use": "train, tune, test",
+  "file": "Plucoll-hwr-lbl.tgz",
+  "url": "https://zenodo.org/api/records/7894283/files/Plucoll-hwr-lbl.tgz/content",
+  "sha256": "a1c84fb7ba8a87c8c775fa1283817d73760b022217406e6acd348208b855d07d"
+ },
+ {
+  "name": "icrow",
+  "title": "The Unipen-ICROW-03 benchmark set, version 0.0",
+  "by": "Lambert Schomaker, International Unipen Foundation",
+  "page": "https://zenodo.org/records/7631142",
+  "doi": "10.5281/zenodo.7631142",
+  "licence": "Creative Commons Attribution 4.0 International on its page, but its Copyright.txt says: \"THE DATA SHALL NOT BE USED TO TRAIN OR HEURISTICALLY IMPROVE SYSTEMS FOR HANDWRITING RECOGNITION BY THE USER\"",
+  "use": "benchmark",
+  "file": "unipen-ICROW-2003.tgz",
+  "url": "https://zenodo.org/api/records/7631142/files/unipen-ICROW-2003.tgz/content",
+  "sha256": "d702f867f2d01525c399effe4e697198924274e8dd2a3bdb0f8765c61515c1b1"
+ }
+]

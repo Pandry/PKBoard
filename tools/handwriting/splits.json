@@ -1,0 +1,23 @@
+{
+ "uji": {
+  "train": ["UJI_W01", "UJI_W02", "UJI_W03", "UJI_W04", "UJI_W05", "UJI_W06", "UJI_W07", "UJI_W08", "UJI_W09", "UJI_W10", "UJI_W11", "UPV_W17", "UPV_W19", "UPV_W20", "UPV_W22", "UPV_W23", "UPV_W25", "UPV_W26", "UPV_W28", "UPV_W29", "UPV_W31", "UPV_W32", "UPV_W34", "UPV_W35", "UPV_W37", "UPV_W38", "UPV_W40", "UPV_W41", "UPV_W43", "UPV_W44", "UPV_W46", "UPV_W47", "UPV_W49", "UPV_W50", "UPV_W52", "UPV_W53", "UPV_W55", "UPV_W56", "UPV_W58", "UPV_W59"],
+  "tune": ["UJI_W12", "UJI_W15", "UPV_W21", "UPV_W30", "UPV_W39", "UPV_W48"],
+  "test": ["UJI_W13", "UJI_W14", "UJI_W16", "UPV_W18", "UPV_W24", "UPV_W27", "UPV_W33", "UPV_W36", "UPV_W42", "UPV_W45", "UPV_W51", "UPV_W54", "UPV_W57", "UPV_W60"]
+ },
+ "plucoll": {
+  "train": ["angelien", "annemiek", "beatrijs", "corrie", "douwe", "eelco", "gertjan", "guus", "heleen", "ineke", "janneke", "johan", "joost", "juliana", "katrien", "kees", "klaartje", "klaas", "koen", "loesje", "marieke", "mark", "martijn", "miep", "noortje", "onno", "piet", "remco", "rintje", "teun", "tineke"],
+  "tune": ["anton", "hannie", "koos", "moniek", "rinus", "willem"],
+  "test": ["floris", "gerrit", "klazien", "paulus", "ruud", "saskia"],
+  "words_never_trained": ["abdomen", "alp", "auschwitz", "bobby", "buffet", "comfort", "czerny", "disjunct", "excellent", "frankfurt", "hoffman", "inhumane", "keyboard", "macbeth", "nihilist", "pigment", "reflex", "sightseeing", "strychnine", "transfer", "voltmeter"],
+  "writes_in_capitals": ["koen"]
+ },
+ "icrow": {
+  "english": ["Lt92b-aidan", "Lt92b-ben", "Lt92b-lesley", "Lt92b-mary", "Lt92b-pat", "P92-beata", "P92-hedy", "P92-ina", "P92-leonie", "P92-monique", "P92-nicole", "P92-nicole2", "P92-roeland", "P92-veron"],
+  "italian": ["Oli92-carlo", "Oli92-giuseppe", "Oli92-pietro", "Oli92-vincenze"],
+  "left_out": {
+   "Pc95-*": "the same people as in plucoll",
+   "Oli92-Gioseppe": "the same file as Oli92-giuseppe",
+   "Hi93b-* and Lo93b-*": "Dutch words"
+  }
+ }
+}

@@ -26,6 +26,7 @@ pub fn paths(language: Language, learn: bool) -> Paths {
         learned: learned(&language.file("learned")),
         learned_next: learned(&language.file("learned_next")),
         learned_swipes: learned(&language.file("learned_swipes")),
+        learned_writing: learned(&language.file("learned_writing")),
     }
 }
 

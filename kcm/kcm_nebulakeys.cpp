@@ -79,6 +79,8 @@ QVariantMap defaultSettings()
         {QStringLiteral("key_repeat_interval"), 100},
         {QStringLiteral("swipe_typing"), false},
         {QStringLiteral("pen_typing"), true},
+        {QStringLiteral("handwriting"), false},
+        {QStringLiteral("handwriting_pause_ms"), 900},
         {QStringLiteral("backspace_swipe"), true},
         {QStringLiteral("key_sound"), false},
         {QStringLiteral("key_sound_volume"), 50},
@@ -553,7 +555,7 @@ void NebulaKeysModule::forgetLearned()
         : QDir::homePath() + QStringLiteral("/.local/share");
     // Every language's: learned.txt, learned.it.txt, learned_next.txt...
     QDir dir(base + QStringLiteral("/nebulakeys"));
-    const QStringList files = dir.entryList({QStringLiteral("learned.*txt"), QStringLiteral("learned_next.*txt"), QStringLiteral("learned_swipes.*txt")}, QDir::Files | QDir::Hidden);
+    const QStringList files = dir.entryList({QStringLiteral("learned.*txt"), QStringLiteral("learned_next.*txt"), QStringLiteral("learned_swipes.*txt"), QStringLiteral("learned_writing.*txt")}, QDir::Files | QDir::Hidden);
     for (const QString &file : files) {
         dir.remove(file);
     }

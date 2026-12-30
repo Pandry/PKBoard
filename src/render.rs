@@ -111,14 +111,21 @@ impl Renderer {
     }
 
     pub fn line(&self, pixmap: &mut PixmapMut, from: (f32, f32), to: (f32, f32), width: f32, color: Rgba) {
+        self.polyline(pixmap, &[from, to], width, color);
+    }
+
+    /// A line through all of `points`, with round corners and ends.
+    pub fn polyline(&self, pixmap: &mut PixmapMut, points: &[(f32, f32)], width: f32, color: Rgba) {
         let mut pb = PathBuilder::new();
-        pb.move_to(from.0, from.1);
-        pb.line_to(to.0, to.1);
+        for (i, &(x, y)) in points.iter().enumerate() {
+            if i == 0 { pb.move_to(x, y) } else { pb.line_to(x, y) }
+        }
         let Some(path) = pb.finish() else { return };
         let mut paint = Paint::default();
         paint.set_color_rgba8(color.0, color.1, color.2, color.3);
         paint.anti_alias = true;
-        let stroke = tiny_skia::Stroke { width, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+        let stroke =
+            tiny_skia::Stroke { width, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
         pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
     }
 

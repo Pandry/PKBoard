@@ -3,6 +3,11 @@
 //! that one: that it was wrong there says little about other swipes, so the
 //! two are only told apart where a path could mean either.
 //!
+//! Handwriting is corrected in the same way, but on its own: words swiped
+//! alike pass over the same keys ("to" and "too"), and words written alike have
+//! the same shapes ("clear" and "dear"). What one gets wrong says nothing about
+//! the other.
+//!
 //! All of it is bounded, and every time the word is swiped and kept takes one
 //! step back, so nothing is ever out of reach. Completions don't use it:
 //! there you see the word before you take it. It has no Wayland code.
@@ -10,7 +15,7 @@
 use std::collections::BTreeMap;
 
 /// What a deleted swipe costs its word for each step, as a logarithm like the
-/// scores of `swipe::rank`.
+/// scores of `swipe::rank` and `Reading::choose`.
 const DELETED: f32 = 0.3;
 /// Steps past this change nothing, so few good swipes bring a word back.
 const MOST_DELETED: u32 = 4;
@@ -21,8 +26,15 @@ const REPLACED: f32 = 0.5;
 /// the word, which goes on, does that later.
 const MOST_REPLACED: u32 = 2;
 
+/// How a word was typed that may be wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guess {
+    Swipe,
+    Writing,
+}
+
 /// How often each word was wrong, in lowercase.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Corrections {
     deleted: BTreeMap<String, u32>,
     /// By the wrong word and the one meant.
@@ -54,17 +66,17 @@ impl Corrections {
         *self = Corrections::default();
     }
 
-    /// The swiped `word` was deleted right away.
+    /// The `word` was deleted right away.
     pub fn deleted(&mut self, word: &str) {
         step_up(self.deleted.entry(word.to_lowercase()).or_default(), MOST_DELETED);
     }
 
-    /// A swipe gave `wrong`, and `meant` is what stayed.
+    /// The guess was `wrong`, and `meant` is what stayed.
     pub fn replaced(&mut self, wrong: &str, meant: &str) {
         step_up(self.replaced.entry((wrong.to_lowercase(), meant.to_lowercase())).or_default(), MOST_REPLACED);
     }
 
-    /// The swiped `word` stayed. Returns whether that changes anything.
+    /// The `word` stayed. Returns whether that changes anything.
     pub fn kept(&mut self, word: &str) -> bool {
         let word = word.to_lowercase();
         let mut changed = false;
@@ -85,7 +97,7 @@ impl Corrections {
         self.replaced.retain(|(wrong, meant), _| *wrong != word && *meant != word);
     }
 
-    /// What `word`, in lowercase, loses in any swipe.
+    /// What `word`, in lowercase, loses wherever it could be meant.
     fn loss(&self, word: &str) -> f32 {
         self.deleted.get(word).map_or(0.0, |&n| DELETED * n as f32)
     }
@@ -104,7 +116,7 @@ fn step_up(n: &mut u32, most: u32) {
     *n = (*n + 1).min(most);
 }
 
-/// Change the scores of `words`, all that a swipe could mean, by what
+/// Change the scores of `words`, all that could be meant, by what
 /// earlier ones got wrong. `all` has the corrections of each language: a word
 /// that two have loses once.
 pub fn weigh(words: &mut [(String, f32)], all: &[&Corrections]) {

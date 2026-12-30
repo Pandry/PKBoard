@@ -6,6 +6,7 @@ mod config;
 mod corrections;
 mod discretion;
 mod feedback;
+mod handwriting;
 mod hunspell;
 mod icons;
 mod ipc;
@@ -52,6 +53,12 @@ pub enum Msg {
     Group(u32),
     /// The words of some languages, loaded.
     Dictionaries(Vec<(language::Language, predict::Predictor)>),
+    /// What was written by hand, read in the background (see `Queue`).
+    Written {
+        id: u32,
+        phrase: Option<handwriting::phrase::Phrase>,
+        capital: bool,
+    },
     /// KDE's choice of languages for on-screen keyboards changed.
     LanguagesChanged,
     /// The tray menu is opening: drop the keyboard below it.

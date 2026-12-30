@@ -3,6 +3,7 @@
 //! uinput otherwise.
 
 mod pen_input;
+mod writing;
 
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,7 @@ use wayland_protocols::xdg::activation::v1::client::{
 use crate::config::{Config, ModifierTap, data_dir};
 use crate::discretion::Discretion;
 use crate::feedback::Feedback;
+use crate::handwriting::{self, ink::Ink, press};
 use crate::icons::Icons;
 use crate::keymap::SystemKeymap;
 use crate::keys::Keys;
@@ -504,6 +506,8 @@ pub struct App {
     popup: Option<Popup>,
     /// The word being swiped.
     swipe: Option<Swipe>,
+    /// The words being written by hand.
+    writing: writing::Writing,
     /// The layout switcher the move grip's hold opened.
     mode_menu: Option<ModeMenu>,
     language_menu: Option<LanguageMenu>,
@@ -1019,8 +1023,9 @@ pub fn run(mode: Mode) -> End {
             kde::watch_on_screen_languages(tx.clone());
             kde::watch_color_scheme(tx.clone());
             kde::watch_clipboard(tx.clone());
+            // Also if the keyboard can't show there: it must stop typing.
+            kde::watch_screen_lock(tx.clone());
             if input_panel.is_some() {
-                kde::watch_screen_lock(tx.clone());
                 kde::watch_tablet_mode(tx.clone());
                 kde::watch_virtual_keyboard(tx.clone());
             }
@@ -1123,6 +1128,7 @@ pub fn run(mode: Mode) -> End {
         hold: None,
         popup: None,
         swipe: None,
+        writing: writing::Writing::default(),
         mode_menu: None,
         language_menu: None,
         fn_armed: false,
@@ -1491,6 +1497,8 @@ impl App {
                 self.config.backspace_swipe = saved.backspace_swipe;
                 self.config.swipe_typing = saved.swipe_typing;
                 self.config.pen_typing = saved.pen_typing;
+                self.config.handwriting = saved.handwriting;
+                self.config.handwriting_pause_ms = saved.handwriting_pause_ms;
                 self.config.key_sound = saved.key_sound;
                 self.config.key_sound_volume = saved.key_sound_volume;
                 self.config.key_vibrate = saved.key_vibrate;
@@ -1534,8 +1542,8 @@ impl App {
                     self.typing.set_symbols(false);
                 }
                 self.panes.clear();
-                // The emoji pane isn't a preset: leave it up.
-                if self.pane_name != "emoji" {
+                // The emoji and handwriting panes aren't presets: leave them up.
+                if self.pane_name != "emoji" && self.pane_name != handwriting::PANE {
                     self.pane_name = self.preset_pane();
                 }
                 self.refresh_rows();
@@ -1557,7 +1565,12 @@ impl App {
                 self.dirty = true;
                 self.update_tray();
             }
-            Msg::ScreenLocked(true) => self.show_on_lock_screen(),
+            Msg::ScreenLocked(true) => {
+                if !self.locked() {
+                    self.drop_input_underway();
+                }
+                self.show_on_lock_screen();
+            }
             Msg::ScreenLocked(false) => self.leave_lock_screen(),
             // The overlay layer keeps the keyboard above Kickoff and
             // fullscreen windows, but also above the tray menu. Drop it to
@@ -1587,6 +1600,7 @@ impl App {
                 self.vocabulary.keep(&self.languages);
                 self.update_suggestions();
             }
+            Msg::Written { id, phrase, capital } => self.handwriting_read(id, phrase, capital),
             Msg::LanguagesChanged => self.update_languages(),
             Msg::Group(group) => {
                 self.group = group;
@@ -1787,6 +1801,16 @@ impl App {
         (((w * f).floor() as u32).max(MIN_W), ((h * f).floor() as u32).max(MIN_H))
     }
 
+    /// The screen locked: whatever is only half typed was for the session, and
+    /// must not end up in the lock screen's password field. That is so even if
+    /// the keyboard can't show there.
+    fn drop_input_underway(&mut self) {
+        self.touch_cancel();
+        self.pen_cancel();
+        self.pointer_cancel();
+        self.drop_writing();
+    }
+
     /// The screen locked: hide the floating keyboard and offer the keyboard
     /// to KWin as an input-method panel, which it shows over the lock screen
     /// when the password field asks for it (a touch, or the lock screen's
@@ -1972,6 +1996,8 @@ impl App {
     }
 
     fn hide(&mut self) {
+        // Closing the pane any other way types them too.
+        self.finish_handwriting();
         self.auto_shown = false;
         self.vkb_shown = false;
         self.cancel_auto_hide();
@@ -2295,7 +2321,7 @@ impl App {
         }
         for output in outputs {
             match output {
-                Output::Learn(_) | Output::LearnPair(..) | Output::SwipeKept { .. } => {
+                Output::Learn(_) | Output::LearnPair(..) | Output::Kept { .. } | Output::Together(..) => {
                     if self.recording() {
                         self.unconfirmed.hold(output);
                         // Before anything sent after it.
@@ -2303,9 +2329,9 @@ impl App {
                     }
                 }
                 // The field showed the word, or it would not be gone.
-                Output::SwipeDeleted(word) => {
+                Output::Deleted(by, word) => {
                     if self.recording() {
-                        self.vocabulary.swipe_deleted(&word);
+                        self.vocabulary.guess_deleted(by, &word);
                         self.schedule_learned_save();
                     }
                 }
@@ -2366,7 +2392,7 @@ impl App {
             match learning {
                 Output::Learn(word) => self.vocabulary.learn(&word),
                 Output::LearnPair(previous, word) => self.vocabulary.learn_pair(&previous, &word),
-                Output::SwipeKept { word, wrong, .. } => self.vocabulary.swipe_kept(&word, &wrong),
+                Output::Kept { by, word, wrong, .. } => self.vocabulary.guess_kept(by, &word, &wrong),
                 _ => continue,
             }
             self.schedule_learned_save();
@@ -2427,6 +2453,8 @@ impl App {
         }
         self.languages = choice.languages;
         self.vocabulary.keep(&self.languages);
+        // Handwriting may not be for these.
+        self.sync_layout();
         self.update_suggestions();
         if !missing.is_empty() {
             let tx = self.tx.clone();
@@ -2479,38 +2507,45 @@ impl App {
         self.update_languages();
     }
 
-    /// The word being typed, or the one just finished with a space, and what
-    /// is around it in its field.
-    fn last_typed(&self) -> Option<(&str, Around<'_>)> {
+    /// The word being typed, or those just finished, the last one first, each
+    /// with what is around it in its field.
+    fn last_typed(&self) -> Vec<(String, Around<'_>)> {
         let typing = self.typing.word();
         let finished = typing.is_empty();
-        let word = if finished { self.typing.previous()? } else { typing };
-        let before = self.sink.before_word(word, if finished { " " } else { "" })?;
-        Some((word, Around { before, after: self.sink.after_cursor(), finished }))
+        let words = if finished { self.typing.finished() } else { vec![(typing.to_string(), String::new())] };
+        let around = |(word, after): (String, String)| {
+            let before = self.sink.before_word(&word, &after)?;
+            Some((word, Around { before, after: self.sink.after_cursor(), finished }))
+        };
+        words.into_iter().filter_map(around).collect()
     }
 
-    /// What the strip shows of that word: one to add, or one the user added.
+    /// What the strip shows of those: one to add, or one the user added.
     /// Only where words may be learned (see `recording`) and the field shows
     /// it, so not at a prompt for a password in most terminals.
     fn typed_in_strip(&self) -> Option<Typed> {
         if !self.recording() || self.typing.is_password() {
             return None;
         }
-        let (word, around) = self.last_typed()?;
-        let familiar = if self.vocabulary.knows(word) {
-            Familiar::Known
-        } else if self.vocabulary.continues(word) {
-            Familiar::Begun
-        } else {
-            Familiar::New
+        let familiar = |word: &str| {
+            if self.vocabulary.knows(word) {
+                Familiar::Known
+            } else if self.vocabulary.continues(word) {
+                Familiar::Begun
+            } else {
+                Familiar::New
+            }
         };
-        self.personal.typed(word, self.vocabulary.joined(word), &around, familiar)
+        let typed = self.last_typed();
+        typed.iter().find_map(|(word, around)| self.personal.typed(word, self.vocabulary.joined(word), around, familiar(word)))
     }
 
-    /// Add that word to the user's own.
+    /// Add the word that the strip shows to the user's own.
     fn add_typed_word(&mut self) {
-        let Some((typed, Around { before, .. })) = self.last_typed() else { return };
-        let word = typed[self.vocabulary.joined(typed).len()..].to_string();
+        let Some(shown) = self.typed_word.take() else { return };
+        let typed = self.last_typed();
+        let Some((typed, Around { before, .. })) = typed.into_iter().find(|(word, _)| *word == shown.word) else { return };
+        let word = typed[self.vocabulary.joined(&typed).len()..].to_string();
         if let Err(err) = self.personal.add(&word, &before) {
             eprintln!("nebulakeys: could not save your own words: {err}");
         }
@@ -2572,6 +2607,7 @@ impl App {
         } else if let Some(others) = self.typing.swiped_others().filter(|others| !others.is_empty()) {
             let mut slots: Vec<Option<String>> = others.iter().take(SUGGESTION_SLOTS).cloned().map(Some).collect();
             slots.resize(SUGGESTION_SLOTS, None);
+            self.typed_word = self.typed_in_strip();
             slots
         } else if !word.is_empty() {
             self.typed_word = self.typed_in_strip();
@@ -2637,6 +2673,12 @@ impl App {
         self.send(out);
     }
 
+    /// What goes before `suggestion` in the strip, if several words were just
+    /// written: which of them it is for.
+    fn replaced_part(&self, suggestion: &str) -> Option<String> {
+        self.typing.part_replaced(suggestion).map(|part| format!("{part} → "))
+    }
+
     /// Whether `slot` of the strip has the word being typed, to add it.
     fn adds_word(&self, slot: usize) -> bool {
         self.typed_word_in(slot).is_some_and(|typed| typed.new)
@@ -2653,8 +2695,12 @@ impl App {
     /// an alternates popup to hold back. The undo-slot bookkeeping runs
     /// here, with the compute.
     fn compute_key(&mut self, row: usize, index: usize, right_click: bool) -> (Vec<Output>, Option<String>) {
+        let key = self.rows[row][index].clone();
+        self.compute(&key, right_click)
+    }
+
+    fn compute(&mut self, key: &Key, right_click: bool) -> (Vec<Output>, Option<String>) {
         let hiding = self.discretion().hides_typing();
-        let key = &self.rows[row][index];
         let shown = self.suggestions.clone();
         // The field's text where it can be read, for double-space and
         // sentence checks that outlast our own bookkeeping.
@@ -2970,6 +3016,11 @@ impl App {
     /// or the pane the focused field's kind asks for, when adaptive
     /// layouts are on.
     fn sync_layout(&mut self) {
+        if self.pane_name == handwriting::PANE && !self.handwriting_allowed() {
+            self.pane_name = self.preset_pane();
+            self.typing.set_symbols(false);
+            self.drop_writing();
+        }
         let want = if self.pane_lock {
             // The manual lock outranks both the symbols layer and the
             // field's kind — it ends only on the key's own tap.
@@ -2988,6 +3039,7 @@ impl App {
         // and a pane each have a place of their own.
         self.end_drag();
         self.pane_active = want;
+        self.drop_ink();
         self.mount_layout();
     }
 
@@ -3381,10 +3433,14 @@ impl App {
         self.popup = None;
         self.cursor_slide = None;
         self.backspace_slide = None;
+        self.drop_writing();
     }
 
     fn stop_repeat(&mut self) {
         self.swipe = None;
+        if self.writing.ink.drawing() {
+            self.end_stroke();
+        }
         if let Some((token, _)) = self.repeat.take() {
             self.loop_handle.remove(token);
         }
@@ -3457,12 +3513,18 @@ impl App {
             }
         }
         let path: Vec<swipe::Point> = swipe.points.iter().map(|p| (p.0 / unit.0, p.1 / unit.1)).collect();
-        let joins = self.vocabulary.joins(self.typing.word());
-        let previous = Some(self.typing.word()).filter(|word| !word.is_empty() && !joins).or(self.typing.previous());
+        let (joins, previous) = self.before_word();
         let words = self.vocabulary.swipe(&path, &letters, self.typing.word(), previous, SUGGESTION_SLOTS + 1);
         dlog(format!("swipe: {} points, {} words", path.len(), words.len()));
         let out = self.typing.swipe(&swipe.typed, words, joins);
         self.send_quiet(out);
+    }
+
+    /// Whether a word swiped or written now joins what is typed so far
+    /// ("l'"), and the word before it.
+    fn before_word(&self) -> (bool, Option<&str>) {
+        let joins = self.vocabulary.joins(self.typing.word());
+        (joins, Some(self.typing.word()).filter(|word| !word.is_empty() && !joins).or(self.typing.previous()))
     }
 
     /// Strip keys that do nothing here. KWin places the lock screen's
@@ -3472,6 +3534,7 @@ impl App {
         match target {
             Target::Move | Target::Hide | Target::Resize | Target::Numpad => self.locked(),
             Target::Settings | Target::Clipboard => self.locked() || crate::config::greeter(),
+            Target::Handwriting => !self.handwriting_allowed(),
             _ => false,
         }
     }
@@ -3620,7 +3683,8 @@ impl App {
                 sugg_px.push(px * 1.75 + self.renderer.text_width(CLIP_CHIP_LABEL, px) + 8.0);
                 continue;
             } else {
-                self.visible_suggestion(i).cloned().unwrap_or_default()
+                let label = self.visible_suggestion(i).cloned().unwrap_or_default();
+                self.replaced_part(&label).unwrap_or_default() + &label
             };
             sugg_px.push(self.renderer.text_width(&text, px) + 8.0);
         }
@@ -3634,6 +3698,7 @@ impl App {
             &sugg_px,
             &self.rows,
             pinned,
+            self.handwriting_allowed(),
         );
         if kx != 0.0 {
             for (rect, _) in &mut self.hits {
@@ -3694,6 +3759,7 @@ impl App {
             Target::Resize => "resize".into(),
             Target::Settings => "gear".into(),
             Target::Emoji => "emoji".into(),
+            Target::Handwriting => "handwriting".into(),
             Target::Numpad => "numpad".into(),
             Target::Clipboard => "clipboard".into(),
             Target::Hide => "hide".into(),
@@ -3715,6 +3781,8 @@ impl App {
             Kind::Pane(name) => name.clone(),
             Kind::Text(text) => text.clone(),
             Kind::Resize => "resize".into(),
+            Kind::Write => "write".into(),
+            Kind::UndoStroke => "undo".into(),
             _ => match key.code {
                 c if layout::is_shift(c) => "shift",
                 c if layout::is_ctrl(c) => "ctrl",
@@ -4106,6 +4174,11 @@ impl App {
                     let key = self.rows[r][i].clone();
                     match &key.kind {
                         Kind::Resize | Kind::Blank | Kind::Header(_) => continue,
+                        Kind::Write => {
+                            self.paint_writing(pixmap, (x, y, w, h), f, font_px);
+                            continue;
+                        }
+                        Kind::UndoStroke => (p.key_special, "↶".to_string()),
                         // A pane key types its own label — it is the glyph.
                         Kind::Text(text) => {
                             small = text.chars().count() > 1;
@@ -4280,6 +4353,11 @@ impl App {
                 }
                 Target::Move => (p.suggestion, "@move".to_string()),
                 Target::Emoji => (p.key_special, "@smile".to_string()),
+                Target::Handwriting => {
+                    let lit = self.writing_pane();
+                    text_color = if lit { p.on_accent } else { p.text_dim };
+                    (if lit { p.accent } else { p.key_special }, "@pen".to_string())
+                }
                 // The emoji surfaces paint themselves, off their pad
                 // targets' rects — grid cells by `paint_emoji`, the
                 // rail's icons by `paint_rail`.
@@ -4394,6 +4472,18 @@ impl App {
                 self.renderer.line(pixmap, (cx, cy - arm), (cx, cy + arm), px * 0.15, p.on_accent);
                 let from = left + side + 6.0 * f;
                 self.renderer.text(pixmap, &label, from, cy, x + w - 2.0 * f - from, px, text_color);
+                continue;
+            }
+            if matches!(target, Target::Suggestion(_))
+                && let Some(part) = self.replaced_part(&label)
+            {
+                let (room, mut px) = (w - 6.0 * f, font_px * 0.72);
+                let (part_w, label_w) = (self.renderer.text_width(&part, px), self.renderer.text_width(&label, px));
+                let fits = (room / (part_w + label_w)).min(1.0);
+                px *= fits;
+                let left = x + (w - (part_w + label_w) * fits) / 2.0;
+                self.renderer.text(pixmap, &part, left, y + h / 2.0, room, px, p.text_dim);
+                self.renderer.text(pixmap, &label, left + part_w * fits, y + h / 2.0, room, px, text_color);
                 continue;
             }
             let icon_drawn = self.draw_icon(pixmap, &label, x, y, w, h, f, fill, text_color);
@@ -4741,6 +4831,13 @@ impl App {
                 self.renderer.line(pixmap, (cx, cy - r * 0.55), (cx, cy + r * 0.55), 1.6 * f, dim);
                 self.renderer.line(pixmap, (cx - r * 0.55, cy), (cx + r * 0.55, cy), 1.6 * f, dim);
             }
+            "@pen" => {
+                // A pencil, its tip at the bottom left.
+                let at = |along: f32, across: f32| (cx + r * (along + across) * 0.7, cy - r * (along - across) * 0.7);
+                self.renderer.fill_polygon(pixmap, &[at(-1.3, 0.0), at(-0.75, -0.3), at(-0.75, 0.3)], ink);
+                self.renderer.fill_polygon(pixmap, &[at(-0.6, -0.3), at(0.75, -0.3), at(0.75, 0.3), at(-0.6, 0.3)], ink);
+                self.renderer.fill_polygon(pixmap, &[at(0.9, -0.3), at(1.2, -0.3), at(1.2, 0.3), at(0.9, 0.3)], ink);
+            }
             "@smile" => {
                 // A smiley outline — ring, two eyes, an arc.
                 self.renderer.stroke_round_rect(pixmap, cx - r * 0.85, cy - r * 0.85, r * 1.7, r * 1.7, r * 0.85, 1.6 * f, dim);
@@ -4995,6 +5092,9 @@ impl App {
         }
         self.press_at = self.pointer_pos;
         self.dirty = true;
+        if self.press_ends_writing(target, button == BTN_RIGHT) {
+            return;
+        }
         match target {
             Target::Key(r, i) => {
                 let right = button == BTN_RIGHT;
@@ -5013,6 +5113,14 @@ impl App {
                     } else {
                         self.start_hold(r, i, HoldKind::Modifier);
                     }
+                    return;
+                }
+                if kind == Kind::Write {
+                    self.start_stroke();
+                    return;
+                }
+                if kind == Kind::UndoStroke {
+                    self.feedback.tick();
                     return;
                 }
                 // The "?123"/"ABC" key flips the layer on press, like Esc;
@@ -5193,6 +5301,7 @@ impl App {
                 }
                 self.sync_layout();
             }
+            Target::Handwriting if button == BTN_LEFT => self.toggle_writing_pane(),
             Target::Numpad if button == BTN_LEFT => {
                 self.feedback.tick();
                 if self.pane_lock {
@@ -5712,6 +5821,9 @@ impl App {
         if let Some(swipe) = self.swipe.take() {
             self.finish_swipe(swipe);
         }
+        if self.writing.ink.drawing() {
+            self.end_stroke();
+        }
         // The layout switcher stays up past the hold's own release — a
         // later tap arms a cell on press and applies it here on release.
         if let Some(i) = self.mode_menu.as_ref().and_then(|m| m.selected) {
@@ -5901,6 +6013,10 @@ impl App {
         }
         if self.swipe.is_some() {
             self.swipe_on();
+            return;
+        }
+        if self.writing.ink.drawing() {
+            self.dirty |= self.writing.ink.draw((self.pointer_pos.0 as f32, self.pointer_pos.1 as f32));
             return;
         }
         if self.swipe_starts() {
@@ -6547,6 +6663,12 @@ impl PointerHandler for App {
             if self.pen_has_keyboard() && !release {
                 continue;
             }
+            // Nor does the mouse take part in what a finger is doing, such as
+            // drawing a letter.
+            let moves = matches!(event.kind, PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. });
+            if self.finger.is_some() && moves {
+                continue;
+            }
             self.pointer_pos = self.mouse_pos;
             match event.kind {
                 PointerEventKind::Enter { .. } => {
@@ -6621,10 +6743,15 @@ impl TouchHandler for App {
         position: (f64, f64),
     ) {
         if self.pen_has_keyboard() {
+            self.ignore_finger(id);
             return;
         }
         let ours = self.surface().is_some_and(|s| s == surface);
         if !ours || self.drag.is_some() || (self.finger.is_none() && self.pressed.is_some()) {
+            return;
+        }
+        // The hand that writes touches the screen too.
+        if self.writing.ink.drawing() && !self.writing.ink.is_resting(Instant::now()) {
             return;
         }
         self.press_serial = serial;
@@ -6634,7 +6761,7 @@ impl TouchHandler for App {
             if !matches!(self.hit(position), Some(Target::Key(..) | Target::Suggestion(_) | Target::Esc)) {
                 return;
             }
-            self.next_finger();
+            if self.writing.ink.drawing() { self.drop_resting_hand() } else { self.next_finger() }
         }
         self.finger = Some(id);
         self.above_menu_again();
@@ -6649,6 +6776,7 @@ impl TouchHandler for App {
             self.finger = None;
         }
         self.release_other_fingers(Some(id));
+        self.finger_gone(Some(id));
     }
 
     fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch, _: u32, id: i32, position: (f64, f64)) {
@@ -6662,9 +6790,11 @@ impl TouchHandler for App {
 
     fn orientation(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch, _: i32, _: f64) {}
 
-    /// KWin took the touch (a gesture, say): end the press without typing.
+    /// KWin took the touch (a gesture, say): end the press without typing. A
+    /// pen stroke ends there, and its word is still typed.
     fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch) {
         self.touch_cancel();
+        self.finger_gone(None);
     }
 }
 

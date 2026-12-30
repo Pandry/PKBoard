@@ -139,6 +139,11 @@ pub struct Config {
     pub swipe_typing: bool,
     /// A pen presses the normal keys, not only the strip, grips and menus.
     pub pen_typing: bool,
+    /// The pen key in the strip opens a pane to write words on by hand.
+    pub handwriting: bool,
+    /// How long the pen is up before what was written is typed: long enough to
+    /// go back and dot an "i", or to think of the next word.
+    pub handwriting_pause_ms: u64,
     /// A click plays on each key press.
     pub key_sound: bool,
     /// The click's volume, 0-100.
@@ -209,6 +214,8 @@ impl Default for Config {
             backspace_swipe: true,
             swipe_typing: false,
             pen_typing: true,
+            handwriting: false,
+            handwriting_pause_ms: 900,
             key_sound: false,
             key_sound_volume: 50,
             key_vibrate: false,
@@ -299,10 +306,11 @@ impl Config {
     }
 
     pub fn load() -> Self {
+        fs::read_to_string(Self::path()).map_or_else(|_| Config::default(), |text| Config::parse(&text))
+    }
+
+    fn parse(text: &str) -> Self {
         let mut config = Config::default();
-        let Ok(text) = fs::read_to_string(Self::path()) else {
-            return config;
-        };
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             let value = value.trim();
@@ -349,6 +357,10 @@ impl Config {
                 "key_repeat_interval" => config.key_repeat_interval = value.parse().unwrap_or(config.key_repeat_interval),
                 "swipe_typing" => config.swipe_typing = value == "true",
                 "pen_typing" => config.pen_typing = value == "true",
+                "handwriting" => config.handwriting = value == "true",
+                "handwriting_pause_ms" => {
+                    config.handwriting_pause_ms = value.parse().unwrap_or(config.handwriting_pause_ms).clamp(500, 3000);
+                }
                 "backspace_swipe" => config.backspace_swipe = value == "true",
                 "key_sound" => config.key_sound = value == "true",
                 "key_sound_volume" => config.key_sound_volume = value.parse().unwrap_or(config.key_sound_volume),
@@ -377,7 +389,7 @@ impl Config {
         let _ = fs::create_dir_all(config_dir());
         let text = format!(
             "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nlanguages = {}\nhide_password_keys = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\ntheme = {}\naccent = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
-altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nswipe_typing = {}\npen_typing = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nsplit_inset = {}\nsplit_lift = {}\nmode = {}\ndock_layout = {}\n",
+altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nswipe_typing = {}\npen_typing = {}\nhandwriting = {}\nhandwriting_pause_ms = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nsplit_inset = {}\nsplit_lift = {}\nmode = {}\ndock_layout = {}\n",
             self.x,
             self.y,
             self.width,
@@ -412,6 +424,8 @@ altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval 
             self.backspace_swipe,
             self.swipe_typing,
             self.pen_typing,
+            self.handwriting,
+            self.handwriting_pause_ms,
             self.key_sound,
             self.key_sound_volume,
             self.key_vibrate,
@@ -450,6 +464,13 @@ mod tests {
         }
         for bad in ["", "#", "red", "3daee9", "#fff", "#+12345", "#12345g", "#11223344", "#ééé"] {
             assert_eq!(parse_accent(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_handwriting_pause_has_limits() {
+        for (value, ms) in [("0", 500), ("700", 700), ("99999", 3000), ("-1", 900), ("long", 900)] {
+            assert_eq!(Config::parse(&format!("handwriting_pause_ms = {value}\n")).handwriting_pause_ms, ms, "{value}");
         }
     }
 

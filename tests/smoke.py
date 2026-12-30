@@ -459,12 +459,12 @@ class Display:
         self.send("pad", 3)
         self.new_pen()
 
-    def new_pen(self):
+    def new_pen(self, kind=0x140):
         if "tablet_seat" not in self.ids:
             return
         self.pen_over = None
         self.send("tablet_seat", 1, self.new_object("pen"))
-        self.pen_event(0, 0x140)
+        self.pen_event(0, kind)
         self.pen_event(4)
 
     def pen_event(self, *event):
@@ -548,6 +548,14 @@ class Display:
             self.send("wl_pointer", 3, 31, 31, 272, state)
             self.send("wl_pointer", 5)
         self.settle(commits)
+
+    def until(self, done, seconds=8):
+        """Wait until `done()`, or for so long at most: a busy machine takes its
+        time to read handwriting. Then see what else comes with it."""
+        end = time.monotonic() + seconds
+        while not done() and time.monotonic() < end:
+            self.run(0.02)
+        self.run(0.05)
 
     def settle(self, commits):
         """Every click redraws the keyboard, and requests arrive in order: once
@@ -679,6 +687,64 @@ def swipe(t, word, touch=False, end=None):
     t.run(0.1)
 
 
+INK = Path(__file__).with_name("ink.txt")
+# "casa", but it could be "cosa" as well.
+UNCLEAR = Path(__file__).with_name("unclear.txt")
+
+
+def write(t, word, touch=False, left=None, pause=None, during=lambda: None, ink=INK):
+    """Write a word of tests/ink.txt, or another such file, on the handwriting
+    pane. `left` is where it starts, in pixels right of the middle. `during` is
+    called in the middle of each stroke. A pen stays near. Then wait until it is
+    typed, or for `pause` seconds."""
+    lines = [line for line in ink.read_text().splitlines() if not line.startswith("#")]
+    start = lines.index(f"word {word}") + 1
+    strokes = []
+    for line in lines[start:]:
+        if line.startswith("word "):
+            break
+        strokes.append([tuple(map(int, point.split(","))) for point in line.split()])
+    middle_x, middle_y = t.pos("write")
+    if left is None:
+        left = -max(x for stroke in strokes for x, _ in stroke) // 2
+    for stroke in strokes:
+        path = [(middle_x + (left + x) * 256, middle_y + (y - 65) * 256) for x, y in stroke]
+        if touch == "pen":
+            t.pen_move(*path[0])
+            t.pen_down(*path[0])
+        elif touch:
+            t.send("wl_touch", 0, 51, 53, t.ids["wl_surface"], 2, *path[0])
+            t.send("wl_touch", 3)
+        else:
+            t.point(*path[0])
+            t.send("wl_pointer", 3, 30, 30, 272, 1)
+            t.send("wl_pointer", 5)
+        for i, (x, y) in enumerate(path[1:]):
+            move_to(t, touch, x, y)
+            if i == len(path) // 2:
+                during()
+        t.run(0.005)
+        if touch == "pen":
+            # It stays near between two strokes.
+            t.pen_up()
+            t.run(0.05)
+        else:
+            release(t, touch)
+    if pause is None:
+        before = len(t.events)
+        t.until(lambda: len(t.events) > before)
+    else:
+        t.run(pause)
+
+
+def half_swipe(t):
+    """Swipe over some letters, and stay there."""
+    hold(t, "h")
+    for key in "ello":
+        t.point(*t.pos(key))
+        t.run(0.03)
+
+
 def release(t, touch=False):
     if touch == "pen":
         t.pen_up()
@@ -693,11 +759,13 @@ def release(t, touch=False):
 
 
 def fingers(t, *steps):
-    """Several fingers: ("down", finger, key or position) or ("up", finger)."""
+    """Several fingers: ("down" or "move", finger, key or position) or ("up", finger)."""
     for step in steps:
         if step[0] == "down":
             x, y = t.pos(step[2]) if isinstance(step[2], str) else step[2]
             t.send("wl_touch", 0, 51, 53, t.ids["wl_surface"], step[1], x, y)
+        elif step[0] == "move":
+            t.send("wl_touch", 2, 54, step[1], *step[2])
         else:
             t.send("wl_touch", 1, 52, 70, step[1])
         t.send("wl_touch", 3)
@@ -2432,6 +2500,58 @@ def run_checks(binary, data):
         t.point(*t.pos("space"))
         check("A dark Ctrl keeps its white label", (until(t, "ctrl", "#1040c0"), ink(t, "ctrl")), ("#1040c0", "#ffffff"))
 
+    # Handwriting takes its colours from the theme too: the ink is its text,
+    # and the pen is drawn like the other buttons of the strip.
+    def ink_drawn(t):
+        """What the middle of the writing area looks like while a word is written."""
+        found = set()
+        x, y = (v // 256 for v in t.pos("write"))
+
+        def look():
+            t.run(0.1)
+            found.update(pixel(t, x + dx, y + dy) for dx in range(-60, 61) for dy in range(-40, 41))
+
+        write(t, "hello", during=look)
+        return found
+
+    paper = "name = Paper\nkey = #fff8e0\nspecial_key = #ffe0c0\nstrip = #ffe8d0\naccent = #ffee00\n"
+    for title, more, text, pen in [
+        ("set", "text = #7a1fa2\ndim_text = #0b6e4f\n", "#7a1fa2", "#0b6e4f"),
+        ("left out", "", "#000000", "#000000"),
+    ]:
+        with app(config="handwriting = true\ntheme = paper\n") as t:
+            theme_file(t, "paper", paper + more)
+            t.focus()
+            t.point(*t.pos("space"))
+            until(t, "a", "#fff8e0")
+            resting = ink(t, "handwriting")
+            t.click("handwriting")
+            t.run(0.2)
+            t.point(*t.pos("space"))
+            t.run(0.2)
+            check(f"The pen follows a user's theme, its text {title}", (resting, colour(t, "handwriting"), ink(t, "handwriting")), (pen, "#ffee00", "#000000"))
+            drawn = ink_drawn(t)
+            check(f"The ink follows it, its text {title}", (text in drawn, "#fff8e0" in drawn, "#ecf0f6" in drawn), (True, True, False))
+
+    # So does the line to write on, which every theme must show.
+    def brightness(color):
+        parts = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        parts = [part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4 for part in parts]
+        return sum(part * weight for part, weight in zip(parts, (0.2126, 0.7152, 0.0722)))
+
+    faint = []
+    for theme in ["dark", "light", "black", "high-contrast", "sand", "rose", "forest", "dusk"]:
+        with app(config=f"handwriting = true\ntheme = {theme}\n") as t:
+            t.focus()
+            t.click("handwriting")
+            t.point(*t.pos("space"))
+            t.run(0.1)
+            x, y = (v // 256 for v in t.pos("write"))
+            area, *shades = [brightness(pixel(t, x - 300, y + down)) for down in range(60)]
+            if max((max(shade, area) + 0.05) / (min(shade, area) + 0.05) for shade in shades) < 3:
+                faint.append(theme)
+    check("The line to write on shows in every theme", faint, [])
+
     # A lit key keeps its colour under the pointer and the finger: its label
     # is only readable on that. A number field lights 123 by itself, and the
     # press that pins the pad there leaves it lit.
@@ -2985,6 +3105,580 @@ def run_checks(binary, data):
                     [("text", "A" if tapped else "a")],
                 )
 
+    # Handwriting: off unless asked for.
+    with app() as t:
+        t.focus()
+        check("No handwriting key by default", "handwriting" in t.hits(), False)
+    by_hand = "handwriting = true\n"
+
+    def pixels(t):
+        """The picture, a row of pixels each."""
+        t.run(0.1)
+        width, height, stride, image = t.image
+        return [image[y * stride : y * stride + width * 4] for y in range(height)]
+
+    for touch in SOURCES:
+        source = source_of(touch)
+        with app(config=by_hand) as t:
+            t.focus()
+            t.click("handwriting", touch=touch)
+            write(t, "hello", touch)
+            check(f"Writing a word, {source}", t.events, [("text", "hello ")])
+            t.report("hello ")
+            write(t, "world", touch)
+            check(f"Writing another, {source}", t.events[1:], [("text", "world ")])
+            t.report("hello world ")
+            t.events.clear()
+            t.click("bk", touch=touch)
+            check(f"Backspace deletes a written word, {source}", t.events, [("key", 14, 1), ("key", 14, 0)] * 6)
+            t.report("hello ")
+            t.events.clear()
+            t.click(".", touch=touch)
+            t.click("abc", touch=touch)
+            t.click("a", touch=touch)
+            check(f"Back to the letters, {source}", t.events[-1], ("text", "a"))
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        for word in ["excellent", "keyboard"]:
+            write(t, word)
+            t.report("".join(e[1] for e in t.events))
+        check("Joined-up words are read", t.events, [("text", "excellent "), ("text", "keyboard ")])
+    for touch in SOURCES:
+        source = source_of(touch)
+        with app(config=by_hand) as t:
+            t.focus()
+            t.click("handwriting", touch=touch)
+            write(t, "hello", touch, left=-440, pause=0)
+            check(f"A word waits for the pen to rest, {source}", t.events, [])
+            write(t, "the", touch, left=30, pause=0)
+            check(f"Another one further along waits with it, {source}", t.events, [])
+            t.until(lambda: t.events)
+            check(f"They are typed together, {source}", t.events, [("text", "hello the ")])
+            t.report("hello the ")
+            t.events.clear()
+            t.click("bk", touch=touch)
+            check(f"Backspace deletes them all, {source}", t.events, [("key", 14, 1), ("key", 14, 0)] * 10)
+            t.report("")
+            t.events.clear()
+            write(t, "the", touch, left=-440, pause=0)
+            write(t, "world", touch, left=-50, pause=0)
+            t.click("space", touch=touch)
+            t.until(lambda: t.events, 0.7)
+            t.report("the world ")
+            check(f"Space types them at once, with one space, {source}", t.events, [("text", "the world ")])
+            t.events.clear()
+            t.click(0, touch=touch)
+            typed = [e[1] for e in t.events if e[0] == "text"]
+            check(f"A pick replaces one of them, {source}", (len(typed), typed != ["world "], len(t.events) > 1), (1, True, True))
+        with app(config=by_hand) as t:
+            t.focus()
+            t.click("handwriting", touch=touch)
+            write(t, "the", touch, left=-440, pause=0)
+            write(t, "hello", touch, left=-50, pause=0)
+            write(t, "the", touch, left=-440, pause=0)
+            t.until(lambda: t.events, 0.7)
+            check(f"Going back to the left types the line, {source}", t.events, [("text", "the hello ")])
+            t.report("the hello ")
+            t.until(lambda: len(t.events) > 1)
+            check(f"What was written over it is next, {source}", t.events[1:], [("text", "the ")])
+
+    # The words are read in the background. What is pressed meanwhile comes
+    # after them.
+    with app(config=by_hand) as t:
+        t.focus("oh ")
+        t.click("shift")
+        t.click("handwriting")
+        write(t, "hello", left=-440, pause=0)
+        write(t, "the", left=30, pause=0)
+        for key in [".", "abc"]:
+            t.point(*t.pos(key))
+            for state in (1, 0):
+                t.send("wl_pointer", 3, 31, 31, 272, state)
+                t.send("wl_pointer", 5)
+        t.run(0.02)
+        t.click("a")
+        t.until(lambda: ("text", "a") in t.events)
+        check("Keys pressed right after writing come after it", t.events, [("text", "Hello the "), ("delete", -1, 1), ("text", "."), ("text", "a")])
+
+    # What is written and not typed yet, in all its stages, never goes to
+    # another field, nor to a password: the lock screen's either, which gets
+    # plain key presses without KWin's input panel.
+    def becomes(t, purpose):
+        t.send(t.ctx, 2, 0, purpose)
+        t.send(t.ctx, 4, 9)
+        t.run(0.1)
+
+    def press_now(t, key):
+        """Press a key without waiting for the keyboard."""
+        t.point(*t.pos(key))
+        for state in (1, 0):
+            t.send("wl_pointer", 3, 31, 31, 272, state)
+            t.send("wl_pointer", 5)
+
+    def locks(t):
+        if "zwp_input_panel_v1" in t.globals:
+            t.lock()
+        else:
+            t.bus.lock(True)
+            t.run(0.3)
+
+    def shows_and_hides_password(t):
+        becomes(t, 8)
+        becomes(t, 0)
+
+    def turned_off(t):
+        t.click("emoji")
+        (t.home / ".config/nebulakeys/config").write_text("handwriting = false\n")
+        t.command("--reload")
+        t.run(0.1)
+
+    changes = [
+        ("another field", refocus, True),
+        ("a field that goes", lambda t: t.send("zwp_input_method_v1", 1, t.ctx), True),
+        ("a field that becomes a password", lambda t: becomes(t, 8), True),
+        ("one that is a password for a moment", shows_and_hides_password, True),
+        ("a field after handwriting is turned off", turned_off, True),
+        ("a locked screen", locks, True),
+        ("a locked screen, without a field", locks, False),
+    ]
+    for panel in (False, True):
+        for title, change, field in changes:
+            title += ", with KWin's panel" if panel else ""
+            places = {"layouts": 2, "panel": panel, "screen": (1280, 800)}
+            with tempfile.TemporaryDirectory(prefix="pk-hold-") as folder:
+                gate = Path(folder) / "hold"
+                gate.touch()
+                with app(config=by_hand, env={"NK_READ_HOLD": str(gate)}, **places) as t:
+                    if field:
+                        t.focus("oh ")
+                    t.click("handwriting")
+                    write(t, "hello", pause=0)
+                    press_now(t, "space")
+                    press_now(t, ".")
+                    write(t, "the", pause=0)
+                    t.run(0.05)
+                    waited = t.events == []
+                    change(t)
+                    t.events.clear()
+                    gate.unlink()
+                    t.run(1.5)
+                    check(f"Nothing written comes out in {title}", (waited, t.events), (True, []))
+    with tempfile.TemporaryDirectory(prefix="pk-hold-") as folder:
+        gate = Path(folder) / "hold"
+        gate.touch()
+        with app(config=by_hand, env={"NK_READ_HOLD": str(gate)}) as t:
+            t.focus("oh ")
+            t.click("handwriting")
+            write(t, "hello", pause=0)
+            press_now(t, "space")
+            write(t, "the", pause=0)
+            t.click("hide")
+            waited = t.events == []
+            gate.unlink()
+            t.until(lambda: len(t.events) > 1)
+            check("Hiding the keyboard types what is written", (waited, t.events), (True, [("text", "hello "), ("text", "the ")]))
+    # Other things that are only half done when the screen locks.
+    for panel in (False, True):
+        for title, start in [
+            ("a key held down", lambda t: hold(t, "bk")),
+            ("a letter held for its accents", lambda t: hold(t, "e")),
+            ("a swipe", half_swipe),
+        ]:
+            with app(config="swipe_typing = true\n", layouts=2, panel=panel, screen=(1280, 800)) as t:
+                start(t)
+                locks(t)
+                t.events.clear()
+                t.run(0.8)
+                if not panel:
+                    release(t)
+                    t.run(0.3)
+                check(f"The lock screen ends {title}{', with the panel' if panel else ''}", t.events, [])
+
+    # What was read wrong.
+    with app(config=by_hand) as t:
+        t.focus("oh ")
+        t.click("handwriting")
+        write(t, "hello")
+        t.report("oh hello ")
+        t.click("bk")
+        t.report("oh ")
+        t.events.clear()
+        write(t, "hello")
+        again = t.events[-1][1]
+        check("Another try means another word", again != "hello ", True)
+        t.report("oh " + again)
+        t.click(".")
+        t.report("oh " + again.strip() + ".")
+        learned = t.save()
+        check("It is noted, but not for swipes", (learned.get("learned_writing.txt"), learned.get("learned_swipes.txt")), (["hello 1"], []))
+    with app(config=by_hand) as t:
+        t.focus("oh ")
+        t.click("handwriting")
+        write(t, "hello")
+        t.report("oh hello ")
+        t.events.clear()
+        t.click(1)
+        picked = next(e[1] for e in t.events if e[0] == "text")
+        t.report("oh " + picked)
+        write(t, "world")
+        t.report(f"oh {picked}world ")
+        known = t.save()["learned_writing.txt"]
+        check("A pick is noted as one word over the other", known, [f"hello {picked.strip().lower()} 1"])
+    with app(config=by_hand) as t:
+        t.focus("oh ")
+        t.click("handwriting")
+        write(t, "hello", left=-440, pause=0)
+        write(t, "the", left=30)
+        t.report("oh hello the ")
+        write(t, "world")
+        t.report("oh hello the world ")
+        learned = t.save()
+        check("Words written together are all learned", (learned["learned.txt"], learned["learned_next.txt"]), (["hello 1", "the 1"], ["hello the 1"]))
+    # A word that no dictionary has, before another.
+    with app(config=by_hand) as t:
+        t.focus("oh ")
+        t.click("handwriting")
+        write(t, "perché", left=-440, pause=0)
+        write(t, "hello", left=0)
+        text = "".join(texts(t))
+        t.report("oh " + text)
+        t.events.clear()
+        t.click("add")
+        check("A tap adds an unknown written word", (text, t.events, (t.out / "personal.txt").read_text().split()), ("perché hello ", [], ["perché"]))
+        write(t, "perché")
+        check("It is known from then on", texts(t), ["perché "])
+
+    # The pen has the pane, and the hand that holds it none of it.
+    for setting in ("true", "false"):
+        with app(config=by_hand + f"pen_typing = {setting}\nhandwriting_pause_ms = 3000\n") as t:
+            title = f"pen_typing = {setting}"
+            t.focus()
+            t.click("handwriting", touch="pen")
+            palm, back = t.pos("write"), t.pos("bk")
+            palm = (palm[0] + 60000, palm[1] + 9000)
+            fingers(t, ("down", 7, palm))
+            write(t, "hello", "pen", left=-440, pause=0, during=lambda: fingers(t, ("down", 8, back), ("up", 8)))
+            fingers(t, ("up", 7))
+            check(f"A hand does nothing while the pen writes, {title}", t.events, [])
+            t.run(2)
+            fingers(t, ("down", 7, palm), ("up", 7), ("down", 8, back), ("up", 8))
+            t.run(0.3)
+            check(f"Nor while the pen is held still, {title}", t.events, [])
+            write(t, "the", "pen", left=30)
+            check(f"The words wait for a pen that pauses, {title}", t.events, [("text", "hello the ")])
+            t.report("hello the ")
+            t.pen_away()
+            empty = pixels(t)
+            fingers(t, ("down", 7, palm), ("up", 7), ("down", 7, palm))
+            # A finger that is ignored is told why.
+            told = pixels(t) != empty
+            t.run(3.3)
+            fingers(t, ("up", 7))
+            check(f"The hand leaves no ink without the pen either, {title}", t.events[1:], [])
+            t.click(".", touch="pen")
+            check(f"The area says that only the pen writes, {title}", told, True)
+            check(f"The pen works the pane's keys, {title}", t.events[-1], ("text", "."))
+            t.click("abc", touch="pen")
+            t.events.clear()
+            t.click("a", touch="pen")
+            check(f"The letters are up to the setting, {title}", t.events, [("text", "a")] if setting == "true" else [])
+            t.click("handwriting", touch=True)
+            write(t, "the", touch=True)
+            check(f"A finger writes once the pane is opened again, {title}", t.events[-1:], [("text", " the ")])
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        write(t, "hello", "pen")
+        t.report("hello ")
+        palm = (t.pos("write")[0] + 60000, t.pos("write")[1] + 9000)
+        fingers(t, ("down", 7, palm))
+        t.pen_away()
+        t.run(10.5)
+        # One hand is down all the time, one lands later: neither is a pen.
+        fingers(t, ("move", 7, (palm[0] - 9000, palm[1])), ("down", 8, palm), ("up", 8), ("up", 7))
+        t.run(1.5)
+        check("A hand that rests leaves nothing however long the pen is away", t.events[1:], [])
+        write(t, "the", touch=True)
+        check("Then a finger writes again", t.events[1:], [("text", "the ")])
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        write(t, "hello", touch=True, during=lambda: t.point(*t.pos("bk")))
+        check("The mouse doesn't draw with a finger's stroke", t.events, [("text", "hello ")])
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        x, y = t.pos("write")
+        fingers(t, ("down", 7, (x + 60000, y + 9000)), ("up", 7))
+        write(t, "hello", "pen")
+        check("A hand that lands before the pen leaves nothing", t.events, [("text", "hello ")])
+
+    # Its other end rubs out; the button on its barrel changes nothing.
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        write(t, "hello", "pen", left=-440, pause=0)
+        write(t, "the", "pen", left=30, pause=0)
+        x, y = t.pos("write")
+        t.pen_away()
+        t.new_pen(0x141)
+        t.pen_move(x + 256 * 10, y)
+        t.pen_down(x + 256 * 10, y)
+        for dy in (0, -20, 20):
+            t.pen_move(x + 256 * 300, y + 256 * dy)
+            t.pen_move(x + 256 * 10, y + 256 * dy)
+        t.pen_up()
+        t.pen_away()
+        t.until(lambda: t.events)
+        check("The eraser takes out what it touches", t.events, [("text", "hello ")])
+        t.new_pen()
+        t.pen_button(True)
+        write(t, "world", "pen")
+        check("The pen writes with its button held", t.events[1:], [("text", "world ")])
+
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        write(t, "hello", pause=0)
+        t.click("bk")
+        t.run(1.0)
+        check("Backspace rubs out what isn't typed yet", t.events, [])
+        write(t, "the", pause=0)
+        for _ in range(8):
+            t.click("undo")
+        t.run(1.0)
+        check("Undo takes strokes back", t.events, [])
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        x, y = t.pos("write")
+        fingers(t, ("down", 2, (x, y)))
+        t.send("wl_touch", 4)
+        for step in range(1, 9):
+            t.point(x + step * 5000, y)
+        t.run(1.0)
+        t.events.clear()
+        write(t, "hello")
+        check("A stroke KWin cancels ends there", t.events[-1:], [("text", "hello ")])
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        write(t, "hello", pause=0)
+        refocus(t)
+        t.run(1.0)
+        check("Another field doesn't get the word", t.events, [])
+    with app(config=by_hand) as t:
+        t.focus(purpose=8)
+        check("No handwriting in a password field", "handwriting" in t.hits(), False)
+        refocus(t)
+        t.click("handwriting")
+        t.pos("write")
+        t.focus(purpose=8)
+        t.run(0.1)
+        check("The pane closes for a password", ("write" in t.hits(), "a" in t.hits()), (False, True))
+        t.events.clear()
+        t.click("a")
+        check("Letters type letters after that", t.events, [("text", "a")])
+
+    # A hand on the screen is not a pen.
+    for spot in ["write", ",", "bk"]:
+        with app(config=by_hand) as t:
+            t.focus()
+            t.click("handwriting")
+            hand = t.pos(spot)
+            write(t, "hello", touch=True, during=lambda: fingers(t, ("down", 3, hand), ("up", 3)))
+            check(f"A hand that lands on {spot} while writing is ignored", t.events, [("text", "hello ")])
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        x, y = t.pos("write")
+        fingers(t, ("down", 3, (x + 90000, y + 12000)))
+        t.run(0.3)
+        write(t, "hello", touch=True)
+        check("A resting hand gives way to the pen", t.events, [("text", "hello ")])
+        fingers(t, ("up", 3))
+        t.report("hello ")
+        write(t, "the", touch=True)
+        check("It lifts without a trace", t.events[1:], [("text", "the ")])
+
+    with app(config=by_hand + "auto_caps = true\n") as t:
+        t.focus("Hi. ")
+        t.click("handwriting")
+        write(t, "hello")
+        t.report("Hi. Hello ")
+        write(t, "world")
+        t.report("Hi. Hello world ")
+        t.click(".")
+        t.report("Hi. Hello world.")
+        write(t, "the")
+        t.report("")
+        write(t, "world")
+        written = [e[1] for e in t.events if e[0] == "text"]
+        check("Sentences start with a capital", [w for w in written if w != "."], ["Hello ", "world ", " The ", "World "])
+    with app(config=by_hand) as t:
+        t.focus("a ")
+        t.click("shift")
+        t.click("handwriting")
+        write(t, "hello")
+        check("Shift before the pen makes a capital", t.events[-1:], [("text", "Hello ")])
+
+    with app(config=by_hand + "double_space_period = true\n") as t:
+        t.focus()
+        t.click("handwriting")
+        stays = []
+        for key in ["space", "space", "enter"]:
+            t.click(key)
+            stays.append("write" in t.hits())
+        check("Space, two of them and Enter keep the pane", stays, [True] * 3)
+        write(t, "hello", pause=0)
+        t.click("enter")
+        check("Enter types the word first", (t.events[-3:], "write" in t.hits()), ([("text", "hello "), ("key", 28, 1), ("key", 28, 0)], True))
+        t.click("handwriting")
+        check("The pen goes back to the letters", "a" in t.hits(), True)
+
+    with app(config=by_hand + "handwriting_pause_ms = 2000\n") as t:
+        t.focus()
+        t.click("handwriting")
+        write(t, "hello", pause=1.4)
+        check("The pause can be longer", t.events, [])
+        t.until(lambda: t.events)
+        check("It still ends", t.events, [("text", "hello ")])
+        t.save()
+        saved = (t.home / ".config/nebulakeys/config").read_text().splitlines()
+        kept = {"handwriting = true", "handwriting_pause_ms = 2000"} - set(saved)
+        check("The handwriting settings are saved", kept, set())
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        write(t, "hello", during=lambda: t.run(1.1))
+        check("A pen that stays down is still writing", t.events, [("text", "hello ")])
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        write(t, "hello", pause=0)
+        t.click("esc")
+        t.run(1.0)
+        check("Esc rubs out the word", [e for e in t.events if e[0] == "text"], [])
+
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        x, y = t.pos("write")
+        t.point(x, y)
+        before = pixels(t)
+        t.send("wl_pointer", 3, 30, 30, 272, 1)
+        t.send("wl_pointer", 5)
+        t.point(x + 10000, y)
+        inside = pixels(t)
+        low = t.pos("bk")[1]
+        for dx in range(10):
+            t.point(x + 10000 + dx * 1000, low)
+        outside = pixels(t)
+        row = len(before) * (low // 256) // (len(before) * 256 // 256) if before else 0
+        check("Ink shows, but not over the keys", (inside != before, outside != inside, outside[row] == before[row]), (True, True, True))
+
+    with app(config=by_hand) as t:
+        t.focus()
+        t.click("handwriting")
+        x, y = t.pos("write")
+        t.point(x, y)
+        t.send("wl_pointer", 3, 30, 30, 272, 1)
+        t.send("wl_pointer", 5)
+        for i in range(9000):
+            t.point(x + i % 2 * 5000, y + i % 7 * 500)
+        release(t)
+        for i in range(203):
+            t.point(x + i % 20 * 700, y + i % 9 * 700)
+            t.send("wl_pointer", 3, 30, 30, 272, 1)
+            t.send("wl_pointer", 3, 30, 30, 272, 0)
+            t.send("wl_pointer", 5)
+        t.until(lambda: any(e[0] == "text" for e in t.events))
+        check("Endless scribble still ends", len([e for e in t.events if e[0] == "text"]) > 0, True)
+
+    # What a reload does to a word that isn't typed yet.
+    for title, change, typed, open_after in [
+        ("A reload leaves the word alone", "", ["hello "], True),
+        ("Turning handwriting off drops the word", "handwriting = false\n", [], False),
+        ("A pane that goes takes its ink along", "symbols_enabled = false\n", [], False),
+        ("A reload applies a new pause", "handwriting_pause_ms = 3000\n", [], True),
+    ]:
+        with app(config=by_hand) as t:
+            t.focus()
+            t.click("handwriting")
+            if "pause" not in change:
+                write(t, "hello", pause=0)
+            (t.home / ".config/nebulakeys/config").write_text(by_hand + change)
+            t.command("--reload")
+            t.run(0.1)
+            if "pause" in change:
+                write(t, "hello", pause=0)
+            if typed:
+                t.until(lambda: t.events)
+            else:
+                t.run(1.5)
+            check(title, ([e[1] for e in t.events if e[0] == "text"], "write" in t.hits()), (typed, open_after))
+
+    russian = {"ru_RU.aff": "SET UTF-8\n", "ru_RU.dic": "1\nпривет\n"}
+    with app(config=by_hand, layout="ru", dictionaries=russian) as t:
+        t.focus()
+        t.run(0.3)
+        check("No pen for letters it can't read", ("handwriting" in t.hits(), "emoji" in t.hits()), (False, True))
+        t.send_map("us")
+        t.run(0.6)
+        t.click("handwriting")
+        check("But with a Latin layout", "write" in t.hits(), True)
+        t.send_map("ru")
+        t.run(0.6)
+        check("The pane goes with the layout", "write" in t.hits(), False)
+
+    # The sample is a little nearer to "cosa". Having typed "casa" after "gut"
+    # once is enough to read that there, but nowhere else.
+    similar = {"de_DE.aff": "SET UTF-8\nSFX A Y 1\nSFX A 0 a .\n", "de_DE.dic": "4\ncosa\ngut\nnun\ncas/A\n"}
+    read = []
+    for typed, before in [("", "gut "), ("gut casa ", "gut "), ("gut casa ", "nun ")]:
+        with app(config=by_hand, layout="de", dictionaries=similar) as t:
+            t.focus()
+            t.run(0.5)
+            t.type(typed + before)
+            t.click("handwriting")
+            write(t, "casa", ink=UNCLEAR)
+            read.append(t.events[-1][1])
+    check("Learned words and the word before help", read, ["cosa ", "casa ", "cosa "])
+
+    with app(config=by_hand, env={"NK_GREETER": "1"}) as t:
+        t.focus()
+        check("No handwriting on the login screen", ("handwriting" in t.hits(), "emoji" in t.hits()), (False, True))
+    with app(config=by_hand, panel=True, screen=(1280, 800)) as t:
+        t.focus()
+        t.click("handwriting")
+        write(t, "hello", pause=0)
+        t.lock()
+        t.run(1.2)
+        check("No handwriting on the lock screen", (t.events, {"handwriting", "write", "a"} & set(t.hits())), ([], {"a"}))
+        t.lock(False)
+        t.focus()
+        t.click("handwriting")
+        write(t, "hello")
+        check("It's back after that", t.events, [("text", "hello ")])
+
+    # Every language in use at once, on a split that was moved, with the globe.
+    place = "split = true\nsplit_inset = 300\nsplit_lift = 200\n"
+    for title, config in [("whole", ""), ("split", place)]:
+        with app(config=by_hand + config + "languages = en_US,it_IT\n", layouts=2, screen=(1920, 1080)) as t:
+            t.focus()
+            t.run(0.8)
+            globe = "globe" in t.hits()
+            t.click("handwriting")
+            words = ["hello", "grazie", "world", "perché", "l'acqua", "the", "quando"]
+            for word in words:
+                write(t, word)
+                t.report("".join(e[1] for e in t.events))
+            written = "".join(e[1] for e in t.events)
+            check(f"Writing English and Italian, {title}", (globe, written), (True, " ".join(words) + " "))
+            t.click("abc")
+            check(f"Back to the letters, {title}", "a" in t.hits(), True)
+
     # The layout chooses the language. Its words load in the background.
     with app(layout="it", config=swiping) as t:
         t.focus()
@@ -3008,6 +3702,14 @@ def run_checks(binary, data):
         t.events.clear()
         swipe(t, "acqua")
         check("A swipe joins an elided article", texts(t), ["acqua "])
+    with app(layout="it", config=by_hand) as t:
+        t.focus()
+        t.run(0.5)
+        t.click("handwriting")
+        for word in ["perché", "grazie", "l'acqua", "è"]:
+            write(t, word)
+            t.report("".join(texts(t)))
+        check("Writing Italian on an Italian layout", texts(t), ["perché ", "grazie ", "l'acqua ", "è "])
     with app(layout="us", config=swiping) as t:
         t.focus()
         swipe(t, "world")

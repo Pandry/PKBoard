@@ -15,9 +15,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
-use crate::corrections::Corrections;
+use crate::corrections::{Corrections, Guess};
 use crate::language::{lower, unaccented};
-use crate::{hunspell, swipe};
+use crate::{handwriting, hunspell, swipe};
 
 /// A suggestion is shown only if clicking it saves at least this many clicks
 /// over typing the rest of the word and a space. One shows every completion
@@ -25,6 +25,7 @@ use crate::{hunspell, swipe};
 /// already typed.
 const MIN_CLICKS_SAVED: usize = 1;
 
+#[derive(Clone)]
 struct Word {
     /// Lowercase, apostrophes and accents removed: what typed prefixes are
     /// matched against. `None` if that is `form`, as it is for most words.
@@ -48,6 +49,7 @@ impl Word {
 }
 
 /// A word that often comes next, from `next.txt`.
+#[derive(Clone)]
 struct Next {
     /// Index into `Predictor::words`.
     word: u32,
@@ -76,6 +78,7 @@ impl Completion {
 }
 
 /// Where the predictor's files are.
+#[derive(Clone)]
 pub struct Paths {
     /// Dictionary with frequencies (`words.txt`).
     pub words: Option<PathBuf>,
@@ -89,8 +92,11 @@ pub struct Paths {
     pub learned_next: PathBuf,
     /// What swipes got wrong (`learned_swipes.txt`).
     pub learned_swipes: PathBuf,
+    /// What reading handwriting did (`learned_writing.txt`).
+    pub learned_writing: PathBuf,
 }
 
+#[derive(Clone)]
 pub struct Predictor {
     words: Vec<Word>,
     /// What joins the next word without a space, in lowercase: "l'" in
@@ -105,9 +111,10 @@ pub struct Predictor {
     learned: HashMap<String, u32>,
     /// Word -> words you typed after it -> count, in dictionary spelling.
     learned_next: HashMap<String, HashMap<String, u32>>,
-    /// What swipes got wrong. A replaced word is in the files of the
-    /// languages that have it, whatever the language of the one meant.
-    corrections: Corrections,
+    /// What swipes got wrong, and what reading handwriting did (see `Guess`).
+    /// A replaced word is in the files of the languages that have it, whatever
+    /// the language of the one meant.
+    corrections: [Corrections; 2],
     /// Rank with what was learned (off: the built-in dictionary alone).
     use_learned: bool,
     paths: Paths,
@@ -132,7 +139,7 @@ impl Predictor {
             next: HashMap::new(),
             learned: HashMap::new(),
             learned_next: HashMap::new(),
-            corrections: Corrections::default(),
+            corrections: Default::default(),
             use_learned: true,
             paths,
             dirty: false,
@@ -191,7 +198,8 @@ impl Predictor {
             .collect();
     }
 
-    /// Read `learned.txt`, `learned_next.txt` and `learned_swipes.txt`.
+    /// Read `learned.txt`, `learned_next.txt`, `learned_swipes.txt` and
+    /// `learned_writing.txt`.
     pub fn load_learned(&mut self) {
         self.learned = fs::read_to_string(&self.paths.learned)
             .unwrap_or_default()
@@ -201,7 +209,8 @@ impl Predictor {
                 Some((word.to_string(), count.trim().parse().ok()?))
             })
             .collect();
-        self.corrections = Corrections::parse(&fs::read_to_string(&self.paths.learned_swipes).unwrap_or_default());
+        self.corrections = [&self.paths.learned_swipes, &self.paths.learned_writing]
+            .map(|path| Corrections::parse(&fs::read_to_string(path).unwrap_or_default()));
         self.learned_next.clear();
         for line in fs::read_to_string(&self.paths.learned_next).unwrap_or_default().lines() {
             let mut fields = line.split(' ');
@@ -348,16 +357,38 @@ impl Predictor {
     /// with its score. What you use counts for less than in `suggest`: the
     /// path says more.
     pub fn swipe(&self, path: &[swipe::Point], letters: &swipe::Letters, previous: Option<&str>, limit: usize) -> Vec<(String, f32)> {
+        let ranked = swipe::rank(path, letters, self.words.iter().map(|w| (w.key(), &*w.form)), self.likelihood(previous), limit);
+        ranked.into_iter().map(|(i, score)| (self.words[i].form.to_string(), score)).collect()
+    }
+
+    /// The words that handwriting could mean, each with its score, for
+    /// `Reading::choose`. `shift` is added to how likely each is.
+    pub fn handwritten(&self, reading: &handwriting::Reading, previous: Option<&str>, shift: f32, limit: usize) -> Vec<(String, f32)> {
+        let likelihood = self.likelihood(previous);
+        let used = |i| likelihood(i) + shift;
+        let words = self.words.iter().enumerate().map(|(i, word)| handwriting::Candidate { word: &word.form, used: used(i) });
+        let joining: Vec<&str> = self.joining.iter().map(String::as_str).collect();
+        reading.words(words, &joining, limit)
+    }
+
+    /// How likely each of `words` is after `previous`, as in `handwritten`.
+    /// None for those that aren't in the dictionary.
+    pub fn used_after(&self, previous: Option<&str>, words: &[(String, f32)]) -> Vec<Option<f32>> {
+        let likelihood = self.likelihood(previous);
+        words.iter().map(|(word, _)| self.lookup(self.split_joining(word).1).map(&likelihood)).collect()
+    }
+
+    /// How likely each word (an index into `words`) is to come after
+    /// `previous`, as a logarithm, whatever was drawn for it.
+    fn likelihood(&self, previous: Option<&str>) -> impl Fn(usize) -> f32 {
         let next = previous.map(|previous| self.next_scores(previous)).unwrap_or_default();
-        let weight = |i: usize| {
+        move |i| {
             let word = &self.words[i];
             let used = if self.use_learned { self.learned.get(&*word.form).copied().unwrap_or(0) as f32 } else { 0.0 };
             let used = (1.0 + used).ln().min(3.0);
             // With nothing else to go by, use says more.
             word.base + if self.ranked { used } else { 2.0 * used } + next.get(&i).map_or(0.0, |score| 1.0 + 0.3 * score.min(10.0))
-        };
-        let ranked = swipe::rank(path, letters, self.words.iter().map(|w| (w.key(), &*w.form)), weight, limit);
-        ranked.into_iter().map(|(i, score)| (self.words[i].form.to_string(), score)).collect()
+        }
     }
 
     /// Suggestions for `typed` in `previous.len()` fixed slots. A word already
@@ -427,25 +458,25 @@ impl Predictor {
         }
     }
 
-    /// What swipes got wrong, unless what was learned doesn't count.
-    pub fn corrections(&self) -> Option<&Corrections> {
-        self.use_learned.then_some(&self.corrections)
+    /// What such guesses got wrong, unless what was learned doesn't count.
+    pub fn corrections(&self, by: Guess) -> Option<&Corrections> {
+        self.use_learned.then_some(&self.corrections[by as usize])
     }
 
-    /// A swiped word was deleted right away.
-    pub fn swipe_deleted(&mut self, word: &str) {
+    /// A word swiped or written was deleted right away.
+    pub fn guess_deleted(&mut self, by: Guess, word: &str) {
         if self.find(word).is_some() {
-            self.corrections.deleted(word);
+            self.corrections[by as usize].deleted(word);
             self.dirty = true;
         }
     }
 
-    /// A swiped word stayed, picked instead of `wrong` if there are any.
-    pub fn swipe_kept(&mut self, word: &str, wrong: &[String]) {
-        self.dirty |= self.corrections.kept(word);
+    /// Such a word stayed, picked instead of `wrong` if there are any.
+    pub fn guess_kept(&mut self, by: Guess, word: &str, wrong: &[String]) {
+        self.dirty |= self.corrections[by as usize].kept(word);
         for wrong in wrong {
             if self.find(wrong).is_some() {
-                self.corrections.replaced(wrong, word);
+                self.corrections[by as usize].replaced(wrong, word);
                 self.dirty = true;
             }
         }
@@ -456,7 +487,7 @@ impl Predictor {
         self.learned.remove(word);
         self.learned_next.remove(word);
         self.learned_next.values_mut().for_each(|next| _ = next.remove(word));
-        self.corrections.remove(word);
+        self.corrections.iter_mut().for_each(|corrections| corrections.remove(word));
         self.dirty = true;
     }
 
@@ -468,11 +499,16 @@ impl Predictor {
     pub fn forget(&mut self) -> Result<(), String> {
         self.learned.clear();
         self.learned_next.clear();
-        self.corrections.clear();
+        self.corrections.iter_mut().for_each(Corrections::clear);
         self.dirty = true;
         self.write()?;
         self.dirty = false;
         Ok(())
+    }
+
+    /// Whether `save` has something to do.
+    pub fn unsaved(&self) -> bool {
+        self.dirty
     }
 
     pub fn save(&mut self) {
@@ -492,8 +528,9 @@ impl Predictor {
             self.learned_next.iter().flat_map(|(a, next)| next.iter().map(move |(b, c)| (a, b, c))).collect();
         pairs.sort();
         let pairs: String = pairs.iter().map(|(a, b, c)| format!("{a} {b} {c}\n")).collect();
-        let swipes = self.corrections.text();
-        for (path, text) in [(&self.paths.learned, words), (&self.paths.learned_next, pairs), (&self.paths.learned_swipes, swipes)] {
+        let [swipes, writing] = self.corrections.each_ref().map(Corrections::text);
+        let paths = [&self.paths.learned, &self.paths.learned_next, &self.paths.learned_swipes, &self.paths.learned_writing];
+        for (path, text) in paths.into_iter().zip([words, pairs, swipes, writing]) {
             crate::config::write_atomic(path, &text).map_err(|err| format!("{}: {err}", path.display()))?;
         }
         Ok(())
@@ -505,7 +542,8 @@ impl Predictor {
 pub fn learned_files(dir: &std::path::Path) -> Vec<PathBuf> {
     let learned = |path: &PathBuf| {
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
-        name.ends_with(".txt") && ["learned.", "learned_next.", "learned_swipes."].iter().any(|start| name.starts_with(start))
+        name.ends_with(".txt")
+            && ["learned.", "learned_next.", "learned_swipes.", "learned_writing."].iter().any(|start| name.starts_with(start))
     };
     fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).filter(learned).collect()
 }
@@ -597,6 +635,7 @@ mod tests {
             learned: PathBuf::from("/nonexistent/learned.txt"),
             learned_next: PathBuf::from("/nonexistent/learned_next.txt"),
             learned_swipes: PathBuf::from("/nonexistent/learned_swipes.txt"),
+            learned_writing: PathBuf::from("/nonexistent/learned_writing.txt"),
         })
     }
 
@@ -611,6 +650,7 @@ mod tests {
             learned: PathBuf::from("/dev/null/learned.txt"),
             learned_next: PathBuf::from("/dev/null/learned_next.txt"),
             learned_swipes: PathBuf::from("/dev/null/learned_swipes.txt"),
+            learned_writing: PathBuf::from("/dev/null/learned_writing.txt"),
         });
         p.learn("hello");
         p.learn_pair("hello", "world");
@@ -628,11 +668,20 @@ mod tests {
             learned: dir.join("learned.txt"),
             learned_next: dir.join("learned_next.txt"),
             learned_swipes: dir.join("learned_swipes.txt"),
+            learned_writing: dir.join("learned_writing.txt"),
         });
         p.learn("hello");
+        p.learn_pair("hello", "world");
+        for by in [Guess::Swipe, Guess::Writing] {
+            p.guess_kept(by, "dear", &["clear".into()]);
+        }
+        p.save();
+        let files = ["learned.txt", "learned_next.txt", "learned_swipes.txt", "learned_writing.txt"];
+        let sizes = || files.map(|name| fs::metadata(dir.join(name)).unwrap().len());
+        assert!(sizes().iter().all(|size| *size > 0));
         assert_eq!(p.forget(), Ok(()));
         assert!(!p.dirty);
-        assert_eq!(fs::read_to_string(dir.join("learned_next.txt")).unwrap(), "");
+        assert_eq!(sizes(), [0; 4]);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -696,6 +745,7 @@ mod tests {
             learned: dir.join("learned.it.txt"),
             learned_next: dir.join("learned_next.it.txt"),
             learned_swipes: dir.join("learned_swipes.it.txt"),
+            learned_writing: dir.join("learned_writing.it.txt"),
         })
     }
 
@@ -750,6 +800,7 @@ mod tests {
             learned: dir.join("learned.xx.txt"),
             learned_next: dir.join("learned_next.xx.txt"),
             learned_swipes: dir.join("learned_swipes.xx.txt"),
+            learned_writing: dir.join("learned_writing.xx.txt"),
         });
         assert_eq!(p.suggest("sch", None, 9), ["schal", "schön", "schule", "schönen", "schuleen"]);
         assert_eq!(p.suggest("d'schu", None, 1), ["d'schule"]);

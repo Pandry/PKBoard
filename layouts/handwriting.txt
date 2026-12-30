@@ -1,0 +1,7 @@
+# The pane to write words on by hand (`handwriting` in the settings). They
+# are typed after a short pause, with a space after each. `undo` takes back
+# the last stroke, and ⌫ all that isn't typed yet.
+
+weight 4 write:15
+
+abc:1.5 ?123:1.5 undo:1.5 ,:1 .:1 ?:1 !:1 space:3 bksp:1.5 enter:1.25 resize:0.75

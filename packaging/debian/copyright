@@ -16,6 +16,11 @@ Files: data/next.txt data/next.it.txt
 Copyright: Tatoeba (https://tatoeba.org)
 License: CC-BY-2.0
 
+Files: data/handwriting.bin tests/ink.txt tests/unclear.txt tests/pictures.txt
+Copyright: F. Prat, M. Castro, D. Llorens, A. Marzal, J. Vilar (UJI Pen Characters, Version 2)
+           L. Schomaker (PluColl, the UNIPEN/NICI/HP data collection of Summer/Autumn 1994)
+License: CC-BY-4.0
+
 Files: assets/emoji/*
 Copyright: Twitter, Inc and other contributors (Twemoji)
 License: CC-BY-4.0

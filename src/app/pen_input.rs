@@ -43,6 +43,16 @@ impl PenInput {
         self.pens.pressing()
     }
 
+    /// Whether that press is made with the eraser end.
+    pub(super) fn erasing(&self) -> bool {
+        self.pens.erasing()
+    }
+
+    /// Whether a pen is over the keyboard, if only held still.
+    pub(super) fn over(&self) -> bool {
+        self.pens.over()
+    }
+
     /// The pen's cursor, while one is near.
     pub(super) fn cursor(&self) -> Option<(&WpCursorShapeDeviceV1, u32)> {
         self.cursor.as_ref().filter(|_| self.pens.near()).map(|(_, device, serial)| (device, *serial))
@@ -73,18 +83,20 @@ impl App {
     }
 
     /// Whether the pen may press this part of the keyboard, or light it up.
-    /// Handwriting is to say here whether its pane is open.
     pub(super) fn pen_may_press(&self, target: Target) -> bool {
         let key = matches!(target, Target::Key(..) | Target::EmojiCell(..) | Target::EmojiCat(_));
-        !key || pen::may_press_keys(self.config.pen_typing, false)
+        !key || pen::may_press_keys(self.config.pen_typing, self.writing_pane())
     }
 
     /// Whether to ignore fingers and the mouse: the hand that holds the pen
     /// rests on the screen, and some compositors make mouse events of a pen as
     /// well. A pen that only passes over keys it may not press leaves the
-    /// keyboard to them.
+    /// keyboard to them. One that pauses over the words it has written keeps
+    /// it: the hand under it must not press ⌫.
     pub(super) fn pen_has_keyboard(&self) -> bool {
-        self.pen.pressing() || (self.pen.pens.near() && pen::may_press_keys(self.config.pen_typing, false))
+        let writing = self.writing_pane();
+        let pauses = writing && self.pen.pens.over() && self.writing.ink.by_pen() && !self.writing.ink.is_empty();
+        self.pen.pressing() || pauses || (self.pen.pens.near() && pen::may_press_keys(self.config.pen_typing, writing))
     }
 
     /// A finger or the mouse is pressing something, if only a menu's cell.
@@ -120,6 +132,10 @@ impl App {
 
     /// The pen takes over from whatever a finger or the mouse was doing.
     fn end_other_presses(&mut self) {
+        // It was the hand that landed before the pen.
+        if self.writing.ink.drawing() {
+            self.drop_resting_hand();
+        }
         self.touch_cancel();
         if self.press_underway() {
             self.drop_press();
@@ -167,6 +183,7 @@ impl App {
 
     /// A pen's frame is complete: do what it adds up to.
     fn pen_frame(&mut self, tool: &ObjectId) {
+        self.writing.ink.pen_seen(Instant::now());
         while let Some(action) = self.pen.pens.next(tool) {
             match action {
                 Action::Near => {
@@ -208,6 +225,7 @@ impl App {
                 Action::Away => {
                     dlog("pen: away");
                     self.pen_lights_nothing();
+                    self.wait_for_fingers();
                 }
             }
         }
@@ -293,6 +311,7 @@ impl Dispatch2<ZwpTabletToolV2, App> for PenData {
                 app.pen.pens.tip(&id, true);
             }
             Event::Up => app.pen.pens.tip(&id, false),
+            Event::Type { tool_type: WEnum::Value(zwp_tablet_tool_v2::Type::Eraser) } => app.pen.pens.is_eraser(&id),
             Event::Button { button, state, .. } => {
                 let down = matches!(state, WEnum::Value(zwp_tablet_tool_v2::ButtonState::Pressed));
                 app.pen.pens.button(&id, button, down);

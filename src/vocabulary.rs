@@ -9,10 +9,12 @@
 //! A word that several languages have is offered once, at its best rank, and
 //! learned in each of them: guessing whose it was could be wrong.
 
-use crate::corrections::{self, Corrections};
+use crate::corrections::{self, Corrections, Guess};
+use crate::handwriting::{self, Reader, Reading, Stroke, phrase};
 use crate::language::Language;
 use crate::predict::{Completion, Predictor, keep_slots};
 use crate::swipe;
+use std::sync::Arc;
 
 /// The most a previous word can count against a language, as a logarithm
 /// (e^3 = 20 times less likely): people do mix them.
@@ -20,16 +22,21 @@ const CONTEXT: f32 = 3.0;
 /// The logarithm of the share of a word a language doesn't have.
 const UNKNOWN: f32 = -16.0;
 
+/// How many readings of each handwritten word are weighed with its neighbours.
+const CANDIDATES: usize = 8;
+
+/// A clone shares the words until one of the two changes them.
+#[derive(Clone)]
 pub struct Vocabulary {
     /// The order only settles draws.
-    parts: Vec<(Language, Predictor)>,
+    parts: Vec<(Language, Arc<Predictor>)>,
     /// The user's own words, which every language gets.
     personal: Vec<String>,
 }
 
 impl Vocabulary {
     pub fn new(language: Language, words: Predictor) -> Self {
-        Vocabulary { parts: vec![(language, words)], personal: Vec::new() }
+        Vocabulary { parts: vec![(language, Arc::new(words))], personal: Vec::new() }
     }
 
     pub fn has(&self, language: Language) -> bool {
@@ -45,7 +52,7 @@ impl Vocabulary {
             self.save();
             dictionary.load_learned();
             dictionary.set_personal(&self.personal);
-            self.parts.push((language, dictionary));
+            self.parts.push((language, Arc::new(dictionary)));
         }
     }
 
@@ -54,9 +61,7 @@ impl Vocabulary {
     pub fn keep(&mut self, languages: &[Language]) {
         let place = |language: Language| languages.iter().position(|wanted| *wanted == language);
         if self.parts.iter().any(|(language, _)| place(*language).is_some()) {
-            for (_, words) in self.parts.iter_mut().filter(|(language, _)| place(*language).is_none()) {
-                words.save();
-            }
+            self.save();
             self.parts.retain(|(language, _)| place(*language).is_some());
             self.parts.sort_by_key(|(language, _)| place(*language));
         }
@@ -137,9 +142,29 @@ impl Vocabulary {
                 all.extend(words.swipe(path, letters, previous, 2 * limit).into_iter().map(|(word, score)| (word, score + shift)));
             }
         }
-        let known: Vec<&Corrections> = self.parts.iter().filter_map(|(_, words)| words.corrections()).collect();
-        corrections::weigh(&mut all, &known);
+        self.correct(Guess::Swipe, &mut all);
         best(all, limit)
+    }
+
+    /// Change the scores of `words`, all that such a guess could mean, by
+    /// what earlier ones got wrong.
+    fn correct(&self, by: Guess, words: &mut [(String, f32)]) {
+        let known: Vec<&Corrections> = self.parts.iter().filter_map(|(_, words)| words.corrections(by)).collect();
+        corrections::weigh(words, &known);
+    }
+
+    /// The words that these strokes mean, and up to `limit` others that they
+    /// could. `typed` is what is before them without a space (see `swipe`).
+    /// Unlike a swipe, they may be something that no dictionary has.
+    pub fn handwritten(
+        &self,
+        reader: &Reader,
+        strokes: &[Stroke],
+        typed: &str,
+        previous: Option<&str>,
+        limit: usize,
+    ) -> Option<phrase::Phrase> {
+        phrase::read(reader, strokes, &Handwritten { vocabulary: self, typed, previous }, limit)
     }
 
     /// How much the word `previous` counts against each language: nothing for
@@ -159,14 +184,14 @@ impl Vocabulary {
         self.each(|words| words.learn_pair(previous, word));
     }
 
-    /// See `Predictor::swipe_deleted`.
-    pub fn swipe_deleted(&mut self, word: &str) {
-        self.each(|words| words.swipe_deleted(word));
+    /// See `Predictor::guess_deleted`.
+    pub fn guess_deleted(&mut self, by: Guess, word: &str) {
+        self.each(|words| words.guess_deleted(by, word));
     }
 
-    /// See `Predictor::swipe_kept`.
-    pub fn swipe_kept(&mut self, word: &str, wrong: &[String]) {
-        self.each(|words| words.swipe_kept(word, wrong));
+    /// See `Predictor::guess_kept`.
+    pub fn guess_kept(&mut self, by: Guess, word: &str, wrong: &[String]) {
+        self.each(|words| words.guess_kept(by, word, wrong));
     }
 
     /// Forget that `word` was ever used.
@@ -179,7 +204,9 @@ impl Vocabulary {
     }
 
     pub fn save(&mut self) {
-        self.each(Predictor::save);
+        for (_, words) in self.parts.iter_mut().filter(|(_, words)| words.unsaved()) {
+            Arc::make_mut(words).save();
+        }
     }
 
     /// Forget what was learned in every language here. The error names a file
@@ -187,13 +214,13 @@ impl Vocabulary {
     pub fn forget(&mut self) -> Result<(), String> {
         let mut result = Ok(());
         for (_, words) in &mut self.parts {
-            result = result.and(words.forget());
+            result = result.and(Arc::make_mut(words).forget());
         }
         result
     }
 
     fn each(&mut self, act: impl Fn(&mut Predictor)) {
-        self.parts.iter_mut().for_each(|(_, words)| act(words));
+        self.parts.iter_mut().for_each(|(_, words)| act(Arc::make_mut(words)));
     }
 }
 
@@ -208,6 +235,50 @@ fn best(mut words: Vec<(String, f32)>, limit: usize) -> Vec<String> {
 fn each_once(words: impl Iterator<Item = String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     words.filter(|word| seen.insert(word.clone())).collect()
+}
+
+/// The words to look for in handwriting after `typed` and `previous`.
+struct Handwritten<'a> {
+    vocabulary: &'a Vocabulary,
+    typed: &'a str,
+    previous: Option<&'a str>,
+}
+
+impl phrase::Words for Handwritten<'_> {
+    fn find(&self, reading: &Reading, first: bool) -> Vec<(String, f32)> {
+        let (typed, previous) = if first { (self.typed, self.previous) } else { ("", None) };
+        let joins = self.vocabulary.joins(typed);
+        let mut all = Vec::new();
+        for ((_, words), context) in self.vocabulary.parts.iter().zip(self.vocabulary.context(previous)) {
+            if !joins || words.joins(typed) {
+                all.extend(words.handwritten(reading, previous, context - words.total(), CANDIDATES));
+            }
+        }
+        let mut found = reading.choose(all, CANDIDATES);
+        self.vocabulary.correct(Guess::Writing, &mut found);
+        found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        found
+    }
+
+    fn after(&self, previous: &str, words: &[(String, f32)]) -> Vec<f32> {
+        // How likely each is in the language where it is likeliest.
+        let likeliest = |previous: Option<&str>| {
+            let mut most = vec![None; words.len()];
+            for ((_, part), context) in self.vocabulary.parts.iter().zip(self.vocabulary.context(previous)) {
+                for (most, used) in most.iter_mut().zip(part.used_after(previous, words)) {
+                    let used = used.map(|used| used - part.total() + context);
+                    *most = if used.unwrap_or(f32::MIN) > most.unwrap_or(f32::MIN) { used } else { *most };
+                }
+            }
+            most
+        };
+        let (after, alone) = (likeliest(Some(previous)), likeliest(None));
+        after
+            .into_iter()
+            .zip(alone)
+            .map(|(after, alone)| after.zip(alone).map_or(0.0, |(after, alone)| handwriting::USE * (after - alone)))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -227,12 +298,17 @@ mod tests {
             learned: learned.join(language.file("learned")),
             learned_next: learned.join(language.file("learned_next")),
             learned_swipes: learned.join(language.file("learned_swipes")),
+            learned_writing: learned.join(language.file("learned_writing")),
         });
         (language, words)
     }
 
+    fn shared((language, words): (Language, Predictor)) -> (Language, Arc<Predictor>) {
+        (language, Arc::new(words))
+    }
+
     fn vocabulary(codes: &[&str], learned: &Path) -> Vocabulary {
-        Vocabulary { parts: codes.iter().map(|code| part(code, learned)).collect(), personal: Vec::new() }
+        Vocabulary { parts: codes.iter().map(|code| part(code, learned)).map(shared).collect(), personal: Vec::new() }
     }
 
     fn both() -> Vocabulary {
@@ -265,12 +341,120 @@ mod tests {
                 learned: "/nonexistent/learned".into(),
                 learned_next: "/nonexistent/learned_next".into(),
                 learned_swipes: "/nonexistent/learned_swipes".into(),
+                learned_writing: "/nonexistent/learned_writing".into(),
             };
             (Language::of_locale(code).unwrap(), Predictor::load(paths))
         };
-        let parts = parts.iter().map(read).collect();
+        let parts = parts.iter().map(read).map(shared).collect();
         std::fs::remove_dir_all(&dir).unwrap();
         Vocabulary { parts, personal: Vec::new() }
+    }
+
+    #[test]
+    fn handwriting_is_read_in_every_language() {
+        let reader = crate::handwriting::Reader::new().unwrap();
+        let words = both();
+        for (word, strokes) in crate::handwriting::tests::samples(include_str!("../tests/ink.txt")) {
+            for previous in [None, Some("the"), Some("che")] {
+                let found = words.handwritten(&reader, &strokes, "", previous, 5).unwrap();
+                assert_eq!(found.words, [word.as_str()], "after {previous:?}");
+                // Each once, though both languages may have it.
+                assert!(found.others.iter().enumerate().all(|(i, other)| other.text != word && !found.others[..i].contains(other)));
+            }
+        }
+    }
+
+    #[test]
+    fn written_words_count_after_each_other_in_any_language() {
+        let words = both();
+        let listen = Handwritten { vocabulary: &words, typed: "", previous: None };
+        let scored = |list: &[&str]| list.iter().map(|word| (word.to_string(), 0.0)).collect::<Vec<_>>();
+        let after = |previous: &str, list: &[&str]| phrase::Words::after(&listen, previous, &scored(list));
+        for (previous, next, other) in [("thank", "you", "yon"), ("per", "favore", "favola")] {
+            let scores = after(previous, &[next, other]);
+            assert!(scores[0] > scores[1] + 0.5, "{previous}: {scores:?}");
+        }
+        // One language's word makes the other's less likely.
+        let scores = after("adesso", &["andiamo", "because"]);
+        assert!(scores[0] > scores[1], "{scores:?}");
+        // What no dictionary has doesn't say anything, on either side.
+        assert_eq!(after("the", &["zorgblat"]), [0.0]);
+        assert!(after("zorgblat", &["the", "che"]).iter().all(|score| score.abs() < 0.01));
+    }
+
+    #[test]
+    fn a_written_word_counts_by_its_share_of_its_language() {
+        // The sample is a little nearer to "mininum", which English has more
+        // of, but as a rare word.
+        let ink = crate::handwriting::tests::samples(include_str!("../tests/ink.txt"));
+        let (_, strokes) = ink.iter().find(|(word, _)| word == "minimum").unwrap();
+        let words = made_up("written", &[("en", "the 890000\nmininum 1000\n", ""), ("it", "a 60\nminimum 40\n", "")]);
+        let found = words.handwritten(&Reader::new().unwrap(), strokes, "", None, 5).unwrap();
+        assert_eq!((found.words, &found.others[0]), (vec!["minimum".into()], &phrase::Other { at: 0..1, text: "mininum".into() }));
+    }
+
+    /// The first sample of `ink`, read with these words.
+    fn reading_of(ink: &str, words: &Vocabulary) -> String {
+        let ink = crate::handwriting::tests::samples(ink);
+        words.handwritten(&Reader::new().unwrap(), &ink[0].1, "", None, 5).unwrap().words.join(" ")
+    }
+
+    /// "casa", which could be "cosa" as well.
+    const UNCLEAR: &str = include_str!("../tests/unclear.txt");
+
+    #[test]
+    fn your_own_words_are_read() {
+        let mut words = made_up("own", &[("en", "the 890000\n", "")]);
+        assert_ne!(reading_of(UNCLEAR, &words), "Casa");
+        words.set_personal(&["Casa".to_string()]);
+        assert_eq!(reading_of(UNCLEAR, &words), "Casa");
+    }
+
+    #[test]
+    fn a_wrong_reading_gives_way_and_says_nothing_about_swipes() {
+        let words = made_up("wrong", &[("en", "the 890000\ncosa 1000\ncasa 1000\n", "")]);
+        let first = reading_of(UNCLEAR, &words);
+        let other = if first == "casa" { "cosa" } else { "casa" };
+        let after = |by, times| {
+            let mut words = words.clone();
+            (0..times).for_each(|_| words.guess_kept(by, other, std::slice::from_ref(&first)));
+            reading_of(UNCLEAR, &words)
+        };
+        assert_eq!(after(Guess::Writing, 2), other);
+        assert_eq!(after(Guess::Swipe, 2), first);
+    }
+
+    #[test]
+    fn a_clone_keeps_what_it_had() {
+        let mut words = both();
+        let before = words.clone();
+        words.guess_deleted(Guess::Writing, "the");
+        words.set_personal(&["Pandolfi".to_string()]);
+        assert!(words.knows("Pandolfi") && !before.knows("Pandolfi"));
+        let known = |words: &Vocabulary| words.parts[0].1.corrections(Guess::Writing).unwrap().text();
+        assert_eq!((known(&words).as_str(), known(&before).as_str()), ("the 1\n", ""));
+    }
+
+    /// What the program makes of each sample: how many ms it took, the words,
+    /// and what else each could be. NK_INK is a file of samples, NK_LANGUAGES
+    /// such as "en it", and NK_MODEL a network other than the built-in one.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn handwriting_readings() {
+        let setting = |name| std::env::var(name).ok();
+        let ink = std::fs::read_to_string(setting("NK_INK").unwrap()).unwrap();
+        let reader = setting("NK_MODEL").map_or_else(Reader::new, |path| Reader::load(&std::fs::read(path).unwrap())).unwrap();
+        let languages = setting("NK_LANGUAGES").unwrap();
+        let words = vocabulary(&languages.split(' ').collect::<Vec<_>>(), Path::new("/nonexistent"));
+        for (_, strokes) in crate::handwriting::tests::samples(&ink) {
+            let begun = std::time::Instant::now();
+            let found = words.handwritten(&reader, &strokes, "", None, 4);
+            let took = begun.elapsed().as_secs_f32() * 1000.0;
+            let phrase = found.unwrap_or(phrase::Phrase { words: Vec::new(), others: Vec::new() });
+            let others: String =
+                phrase.others.iter().map(|phrase::Other { at, text }| format!("\t{} {} {text}", at.start, at.end)).collect();
+            println!("\nread\t{took:.1}\t{}{others}", phrase.words.join(" "));
+        }
     }
 
     /// English counts are from ten thousand times more text than Italian ones.
@@ -406,7 +590,8 @@ mod tests {
         std::fs::write(dir.join("list"), "gut 5\nservus 5\n").unwrap();
         let [germany, austria] = ["de_DE", "de_AT"].map(|code| Language::of_locale(code).unwrap());
         let dictionary = || {
-            let [learned, learned_next, learned_swipes] = ["learned", "learned_next", "learned_swipes"].map(|name| dir.join(name));
+            let [learned, learned_next, learned_swipes, learned_writing] =
+                ["learned", "learned_next", "learned_swipes", "learned_writing"].map(|name| dir.join(name));
             Predictor::dictionary(Paths {
                 words: Some(dir.join("list")),
                 hunspell: None,
@@ -414,6 +599,7 @@ mod tests {
                 learned,
                 learned_next,
                 learned_swipes,
+                learned_writing,
             })
         };
         let mut words = Vocabulary::new(germany, dictionary());
@@ -472,7 +658,7 @@ mod tests {
             first[i % 2] += usize::from(found.first().is_some_and(|found| found == meant));
             if correct && found.iter().any(|found| found == meant) {
                 let wrong: Vec<String> = found.into_iter().take(1).filter(|found| found != meant).collect();
-                words.swipe_kept(meant, &wrong);
+                words.guess_kept(Guess::Swipe, meant, &wrong);
             }
         }
         first
@@ -499,7 +685,7 @@ mod tests {
         let offered = |words: &Vocabulary, limit| words.swipe(&path, &letters, "", None, limit);
         let found = offered(&words, 3);
         for _ in 0..2 {
-            words.swipe_kept(&found[2], &found[..2]);
+            words.guess_kept(Guess::Swipe, &found[2], &found[..2]);
         }
         assert!(offered(&words, 2).contains(&found[2]));
     }
@@ -509,7 +695,7 @@ mod tests {
         let (letters, mut noise) = (qwerty(), Noise(7));
         let mut words = vocabulary(&["en"], Path::new("/nonexistent"));
         for _ in 0..2 {
-            words.swipe_kept("four", &["for".into()]);
+            words.guess_kept(Guess::Swipe, "four", &["for".into()]);
             words.learn("four");
         }
         let finds = |word: &String| word == "for";

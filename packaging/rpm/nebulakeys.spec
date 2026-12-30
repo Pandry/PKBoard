@@ -2,7 +2,7 @@ Name:           nebulakeys
 Version:        0.7.10
 Release:        1%{?dist}
 Summary:        On-screen keyboard for KDE Plasma on Wayland, for touch and mouse
-License:        MIT AND CC-BY-SA-4.0 AND CC-BY-2.0
+License:        MIT AND CC-BY-SA-4.0 AND CC-BY-4.0 AND CC-BY-2.0
 URL:            https://github.com/GraphicHealer/NebulaKeys
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 
@@ -157,7 +157,7 @@ fi
 %{_datadir}/metainfo/com.graphichealer.NebulaKeys.metainfo.xml
 %{_udevrulesdir}/70-nebulakeys-uinput.rules
 %{_libdir}/qt6/plugins/plasma/kcms/systemsettings/kcm_nebulakeys.so
-%license LICENSE
+%license LICENSE packaging/DATA-LICENSES
 %doc README.md
 
 %changelog

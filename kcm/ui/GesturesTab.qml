@@ -25,9 +25,23 @@ ColumnLayout {
         }
         FormCard.FormCheckDelegate {
             text: i18n("Type on the keys with a pen")
-            description: i18n("When off, a pen still works the strip, the grips and the menus")
+            description: i18n("When off, a pen still works the strip, the grips and the menus, and writes by hand")
             checked: kcm.settings.pen_typing === true
             onToggled: kcm.set("pen_typing", checked)
+        }
+        FormCard.FormCheckDelegate {
+            text: i18n("Write words by hand: a pen key in the top strip opens the writing area")
+            checked: kcm.settings.handwriting === true
+            onToggled: kcm.set("handwriting", checked)
+        }
+        FormCard.FormSpinBoxDelegate {
+            label: i18n("Type written words after a pause of (ms)")
+            visible: kcm.settings.handwriting === true
+            from: 500
+            to: 3000
+            stepSize: 100
+            value: kcm.settings.handwriting_pause_ms ?? 900
+            onValueModified: kcm.set("handwriting_pause_ms", value)
         }
         FormCard.FormCheckDelegate {
             text: i18n("Slide on the spacebar to move the cursor")
