@@ -6,11 +6,20 @@ use resvg::usvg;
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
 
-/// A name→rendered-pixmap cache. Lookups miss once and stay missed — a
+/// An icon ready to draw.
+#[derive(Clone)]
+pub struct Icon {
+    pub pixmap: Pixmap,
+    /// Drawn in one colour, such as Breeze's dark gray: that is only a
+    /// stand-in, and the icon belongs in the colour of the text around it.
+    pub monochrome: bool,
+}
+
+/// A name→rendered-icon cache. Lookups miss once and stay missed — a
 /// theme without an icon doesn't get re-searched every frame.
 pub struct Icons {
     theme: Option<String>,
-    cache: HashMap<(String, u32), Option<Pixmap>>,
+    cache: HashMap<(String, u32), Option<Icon>>,
     /// Color-emoji SVGs by their twemoji-style codepoint name.
     emoji: HashMap<(String, u32), Option<Pixmap>>,
     /// The panel's configured launcher icons, read once.
@@ -30,21 +39,28 @@ impl Icons {
 
     /// The named icon rastered at `px` square — the session's icon theme,
     /// falling back through the spec's hierarchy to hicolor.
-    pub fn pixmap(&mut self, name: &str, px: u32) -> Option<&Pixmap> {
+    pub fn icon(&mut self, name: &str, px: u32) -> Option<&Icon> {
         if px == 0 {
             return None;
         }
-        self.cache.entry((name.to_string(), px)).or_insert_with(|| render(name, px, self.theme.as_deref())).as_ref()
+        self.cache
+            .entry((name.to_string(), px))
+            .or_insert_with(|| {
+                let pixmap = render(name, px, self.theme.as_deref())?;
+                let monochrome = name.ends_with("-symbolic") || one_colour(&pixmap);
+                Some(Icon { pixmap, monochrome })
+            })
+            .as_ref()
     }
 
     /// The session's launcher logo for the Super key — what Kickoff's
     /// button shows, so the key reads as "the start-menu key".
-    pub fn super_logo(&mut self, px: u32) -> Option<Pixmap> {
+    pub fn super_logo(&mut self, px: u32) -> Option<Icon> {
         // The launcher applets' configured `icon=` first — a distro's or
         // user's pick — then the theme's start-here names.
         let configured = self.launcher.get_or_insert_with(launcher_icons).clone();
         for name in configured.iter().map(String::as_str).chain(["start-here-kde", "start-here", "distributor-logo", "kde", "plasma"]) {
-            if let Some(icon) = self.pixmap(name, px) {
+            if let Some(icon) = self.icon(name, px) {
                 return Some(icon.clone());
             }
         }
@@ -53,10 +69,10 @@ impl Icons {
 
     /// The first of `names` the theme carries, rastered at `px` — a media
     /// key's icon candidates tried in order.
-    pub fn any(&mut self, names: &[&str], px: u32) -> Option<&Pixmap> {
+    pub fn any(&mut self, names: &[&str], px: u32) -> Option<&Icon> {
         for name in names {
-            if self.pixmap(name, px).is_some() {
-                return self.pixmap(name, px);
+            if self.icon(name, px).is_some() {
+                return self.icon(name, px);
             }
         }
         None
@@ -173,6 +189,17 @@ fn launcher_icons() -> Vec<String> {
     icons
 }
 
+/// Whether everything solid in `pixmap` has about the same colour.
+fn one_colour(pixmap: &Pixmap) -> bool {
+    const TOLERANCE: u8 = 24;
+    // Edges fade out: their colour is too coarse to compare.
+    let mut solid = pixmap.pixels().iter().filter(|pixel| pixel.alpha() >= 200).map(|pixel| pixel.demultiply());
+    let Some(first) = solid.next() else { return false };
+    solid.all(|c| {
+        [(c.red(), first.red()), (c.green(), first.green()), (c.blue(), first.blue())].iter().all(|(a, b)| a.abs_diff(*b) <= TOLERANCE)
+    })
+}
+
 fn render(name: &str, px: u32, theme: Option<&str>) -> Option<Pixmap> {
     // A launcher icon can be a custom image path, not a theme name.
     let path = if name.contains('/') {
@@ -218,5 +245,20 @@ mod tests {
         // names to render, else it falls back to the drawn icon.
         let mut icons = super::Icons::new();
         assert!(icons.any(&["klipper-symbolic", "edit-paste-symbolic", "klipper", "edit-paste"], 24).is_some());
+    }
+
+    #[test]
+    fn one_colour_ignores_soft_edges_and_sees_a_second_colour() {
+        let mut pixmap = tiny_skia::Pixmap::new(24, 24).unwrap();
+        assert!(!super::one_colour(&pixmap));
+        let mut dot = |x: f32, (r, g, b): (u8, u8, u8)| {
+            let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+            paint.set_color_rgba8(r, g, b, 255);
+            let path = tiny_skia::PathBuilder::from_circle(x, 12.0, 4.3).unwrap();
+            pixmap.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Default::default(), None);
+            super::one_colour(&pixmap)
+        };
+        assert!(dot(6.0, (35, 38, 41)));
+        assert!(!dot(17.0, (218, 68, 83)));
     }
 }

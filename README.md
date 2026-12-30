@@ -33,7 +33,7 @@ It is a fork of [PointKeys](https://github.com/dlnkd/pointkeys) by dlnkd, with d
 - **Gestures:** swipe across the letters to type a word (off by default), slide on Space to move the text cursor, swipe left on ⌫ to delete a word, and hold an arrow to keep the cursor moving. Hold a letter for its alternates — accents, or a symbol — with a corner hint at the one you get when you just let go.
 - **Alt codes,** the Windows way: with Alt armed, tap digits — a leading `0` reads the ANSI page, a bare code the OEM page, and `+` starts a Unicode hex code. The character appears in the strip as you type the digits.
 - **Click and vibration feedback** for key presses (off by default).
-- **Themes:** dark, light, and **Match system theme**, which uses your KDE color scheme and changes with it.
+- **Themes:** eight built in, and **Match system theme**, which uses your KDE color scheme and changes with it. Any of them can take an accent color of your own.
 - **A settings page** in System Settings → Keyboard → NebulaKeys, with everything above — and a **Replay tutorial** button for the first-run tour.
 - **A tray icon** (show or hide, Settings…, About, Quit). You can also bind `--toggle`, `--show`, `--hide` and `--quit` to keyboard shortcuts.
 
@@ -43,7 +43,9 @@ The default is dark:
 
 ![NebulaKeys, default dark theme](docs/screenshot.png)
 
-Choose another under **Theme** in the settings (General tab). **Match system theme** uses your KDE color scheme and changes when you switch schemes.
+Choose another under **Theme** in the settings (General tab). **Match system theme** uses your KDE color scheme and changes when you switch schemes. The others are Light, Black (for OLED screens; set the opacity to 100% to keep the panel fully black), High contrast, Sand and Rose (light), and Forest and Dusk (dark).
+
+**Accent color**, below it, replaces the theme's own: the color of an active Shift, the selected item in menus, and the swipe trail. In the config file it is `accent = #rrggbb`, or `accent = theme`. Text on it turns black or white, whichever reads better, and a color too close to the keys to be seen is shifted until it shows.
 
 <table>
 <tr>
@@ -123,7 +125,7 @@ Choosing a language adds its words, not its keys: on a US layout, swipe `perche`
 
 Everything else — theme, opacity, docked layout, adaptive panes, the top row, symbols presets, key previews, smart typing, modifier taps, hold-alternates, gesture toggles, click sound and vibration, and the timing knobs — is in **System Settings → Keyboard → NebulaKeys**, also reachable from the tray's **Settings…**. The five tabs are General (layout and behavior), Keys, Typing, Gestures & Feedback, and Advanced.
 
-Settings are saved in `~/.config/nebulakeys/config`: position, size, mode, opacity, suggestions, learning, languages, hiding password keys, the top row, adaptive panes, smart typing, gesture toggles, theme, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
+Settings are saved in `~/.config/nebulakeys/config`: position, size, mode, opacity, suggestions, learning, languages, hiding password keys, the top row, adaptive panes, smart typing, gesture toggles, theme, accent color, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
 
 What it learns is saved in `~/.local/share/nebulakeys` (or `$XDG_DATA_HOME/nebulakeys`): words you type in `learned.txt`, and pairs of words in `learned_next.txt`. Languages other than English have their own, such as `learned.it.txt`. A word that two of your languages share is learned in both.
 
@@ -175,7 +177,7 @@ Then run `./install/install.sh` in the source folder. It builds the program firs
 
 `install.sh` copies the program and its word lists to `~/.local` (or, with `--system`, to `/usr/local`), and installs `nebulakeys.desktop`, which asks KWin for its fake-input protocol. It doesn't change your keyboard layout or how your real keyboard types.
 
-When cmake and the KDE development packages are there, it also builds the **NebulaKeys** page for System Settings → Keyboard (skip it with `--no-kcm`). For a per-user install that needs cmake, a C++ compiler, `extra-cmake-modules` and the KF6/Qt6 development packages, then a log out and back in before the page appears. The page uses the `kirigami-addons` QML module, which comes with Plasma 6; if the page shows up blank, install your distribution's `kirigami-addons` package. A `--system` install also adds the udev rule below.
+When cmake and the KDE development packages are there, it also builds the **NebulaKeys** page for System Settings → Keyboard (skip it with `--no-kcm`). For a per-user install that needs cmake, a C++ compiler, `extra-cmake-modules` and the KF6/Qt6 development packages, then a log out and back in before the page appears. The page uses the `kirigami-addons` QML module, which comes with Plasma 6; if the page shows up blank, install or update your distribution's `kirigami-addons` package: it needs version 1.15 or newer. A `--system` install also adds the udev rule below.
 
 KWin has one **virtual keyboard** slot (System Settings → Keyboard → Virtual Keyboard). On-screen keyboards use it, and so do input methods such as Fcitx5 and IBus. NebulaKeys works best in that slot, but it doesn't need it:
 
@@ -244,7 +246,7 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `src/predict.rs` | Word suggestions ranked by frequency, next-word suggestions, and learning |
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
 | `src/icons.rs` | Icon-theme lookups for key labels (the Super key's launcher logo, media-row glyphs) via `freedesktop-icons` and `resvg` |
-| `src/theme.rs` | The dark and light colors, and the Match system theme option, made from the KDE color scheme. If a scheme puts keys too close to the panel color or makes text hard to read, it adjusts them |
+| `src/theme.rs` | The built-in themes, one entry each; the accent color; and the Match system theme option, made from the KDE color scheme. If a scheme puts keys too close to the panel color or makes text hard to read, it adjusts them |
 | `src/feedback.rs` | Click sound and vibration on key press |
 | `src/keys.rs` | Sends key presses through KWin's fake-input protocol, or through `uinput.rs` if KWin doesn't offer it |
 | `src/uinput.rs` | Virtual keyboard device through `/dev/uinput`. If it can't be opened, it tries again when a key needs it |
@@ -262,7 +264,7 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `install/` | `install.sh` (installs and registers with KWin), the optional uinput udev rule, and `package.sh` (builds the release tarball) |
 | `kcm/` | The System Settings page (C++/QML, built by `install.sh` when the KDE development packages are there) |
 
-`nebulakeys --render-png FILE [dark|light|system-colors] [typed-word]` draws the keyboard with default settings to a PNG file. `docs/screenshot.png` was made with `--render-png docs/screenshot.png dark hel`, and the `docs/theme-*.png` images the same way with `light` or `system-colors` (with that color scheme active). `NK_TOUR_STEP=N` renders the tour's card N instead. The other `docs/*.png` images are screenshots of the running keyboard.
+`nebulakeys --render-png FILE [theme] [typed-word]` (themes by their config names, such as `dark` or `system-colors`; without a FILE it lists them) draws the keyboard with default settings to a PNG file. `docs/screenshot.png` was made with `--render-png docs/screenshot.png dark hel`, and the `docs/theme-*.png` images the same way with `light` or `system-colors` (with that color scheme active). `NK_TOUR_STEP=N` renders the tour's card N instead. The other `docs/*.png` images are screenshots of the running keyboard.
 
 `cargo test` types every character through real XKB layouts and checks the result: US, US-International, German (with and without dead keys), French, Swedish, Russian, and setups with more than one layout, each with Caps Lock on and off. It also checks which layouts get the extra key left of Z. Finally, it simulates clicks through `src/typing.rs` on real layouts: Shift and Shift lock, Caps Lock, Ctrl shortcuts, AltGr, Backspace, dead keys, suggestions, next words, and what gets learned.
 

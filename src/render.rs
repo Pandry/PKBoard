@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::icons::Icon;
 use fontdue::{Font, FontSettings, Metrics};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Rect, Transform};
 
@@ -125,6 +126,14 @@ impl Renderer {
     /// ahead of paint.
     pub fn blit(&self, pixmap: &mut PixmapMut, src: &Pixmap, x: f32, y: f32) {
         pixmap.draw_pixmap(x.round() as i32, y.round() as i32, src.as_ref(), &PixmapPaint::default(), Transform::default(), None);
+    }
+
+    /// An icon in the middle of (x, y, w, h), in `ink` unless it has colours
+    /// of its own.
+    #[allow(clippy::too_many_arguments)] // drawing primitives: a rect is four numbers
+    pub fn icon_centered(&self, pixmap: &mut PixmapMut, icon: &Icon, x: f32, y: f32, w: f32, h: f32, ink: Rgba) {
+        let (x, y) = (x + (w - icon.pixmap.width() as f32) / 2.0, y + (h - icon.pixmap.height() as f32) / 2.0);
+        if icon.monochrome { self.blit_tinted(pixmap, &icon.pixmap, x, y, ink) } else { self.blit(pixmap, &icon.pixmap, x, y) }
     }
 
     /// `src` drawn in `color`'s ink: its alpha channel is the coverage.

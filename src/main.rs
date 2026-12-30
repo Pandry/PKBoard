@@ -124,10 +124,11 @@ fn main() {
             // Hidden: draw the keyboard (default settings) to a PNG, e.g. for the README.
             let mut args = std::env::args().skip(2);
             let Some(path) = args.next() else {
-                eprintln!("usage: nebulakeys --render-png FILE [dark|light|system-colors] [typed-word]");
+                let themes: Vec<&str> = config::ThemeChoice::names().collect();
+                eprintln!("usage: nebulakeys --render-png FILE [{}] [typed-word]", themes.join("|"));
                 std::process::exit(2);
             };
-            let theme = args.next().and_then(|t| config::ThemeChoice::parse(&t)).unwrap_or(config::ThemeChoice::Dark);
+            let theme = args.next().and_then(|t| config::ThemeChoice::parse(&t)).unwrap_or_default();
             let word = args.next().unwrap_or_default();
             std::process::exit(if app::render_png(&path, theme, &word) { 0 } else { 1 });
         }

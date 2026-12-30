@@ -5,21 +5,25 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use crate::render::Rgba;
+use crate::theme::{BUILT_IN, Theme};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ThemeChoice {
-    Dark,
-    Light,
+    BuiltIn(&'static Theme),
     /// Use the desktop's KDE colour scheme (dark/light by preference without one).
     SystemColors,
 }
 
 impl ThemeChoice {
-    pub const ALL: [ThemeChoice; 3] = [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::SystemColors];
+    /// Every name `parse` knows.
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        BUILT_IN.iter().map(|theme| theme.name).chain([ThemeChoice::SystemColors.name()])
+    }
 
     pub fn name(self) -> &'static str {
         match self {
-            ThemeChoice::Dark => "dark",
-            ThemeChoice::Light => "light",
+            ThemeChoice::BuiltIn(theme) => theme.name,
             ThemeChoice::SystemColors => "system-colors",
         }
     }
@@ -27,11 +31,29 @@ impl ThemeChoice {
     pub fn parse(value: &str) -> Option<Self> {
         // "system" was the light/dark-following theme, removed in 0.2.7. The
         // colour scheme theme also follows the desktop, so it takes its place.
-        if value == "system" {
+        if value == "system" || value == ThemeChoice::SystemColors.name() {
             return Some(ThemeChoice::SystemColors);
         }
-        Self::ALL.into_iter().find(|t| t.name() == value)
+        BUILT_IN.iter().find(|theme| theme.name == value).map(ThemeChoice::BuiltIn)
     }
+}
+
+impl Default for ThemeChoice {
+    fn default() -> Self {
+        ThemeChoice::BuiltIn(&BUILT_IN[0])
+    }
+}
+
+/// The accent colour setting: `#rrggbb`, or None for the theme's own (written
+/// as `theme`, and what anything unreadable means).
+fn parse_accent(value: &str) -> Option<Rgba> {
+    let hex = value.strip_prefix('#').filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+    Some(Rgba(r, g, b, 255))
+}
+
+fn accent_name(accent: Option<Rgba>) -> String {
+    accent.map_or_else(|| "theme".to_string(), |Rgba(r, g, b, _)| format!("#{r:02x}{g:02x}{b:02x}"))
 }
 
 /// What a tap on a modifier does.
@@ -88,6 +110,8 @@ pub struct Config {
     /// With auto_show: only while KDE is in tablet mode.
     pub auto_show_tablet_only: bool,
     pub theme: ThemeChoice,
+    /// Replaces the theme's accent colour. None: the theme's own.
+    pub accent: Option<Rgba>,
     pub start_visible: bool,
     /// What a tap on a modifier does (see `ModifierTap`).
     pub modifier_tap: ModifierTap,
@@ -190,7 +214,8 @@ impl Default for Config {
             function_row: false,
             auto_show: true,
             auto_show_tablet_only: false,
-            theme: ThemeChoice::Dark,
+            theme: ThemeChoice::default(),
+            accent: None,
             // Shown on first run; after that, it starts as it was left.
             start_visible: true,
             modifier_tap: ModifierTap::Toggle,
@@ -331,6 +356,7 @@ impl Config {
                 "auto_show" => config.auto_show = value == "true",
                 "auto_show_tablet_only" => config.auto_show_tablet_only = value == "true",
                 "theme" => config.theme = ThemeChoice::parse(value).unwrap_or(config.theme),
+                "accent" => config.accent = parse_accent(value),
                 "start_visible" => config.start_visible = value == "true",
                 "modifier_tap" => config.modifier_tap = ModifierTap::parse(value).unwrap_or(config.modifier_tap),
                 "hold_alternates" | "hold_for_symbols" => config.hold_alternates = value == "true",
@@ -382,7 +408,7 @@ impl Config {
         }
         let _ = fs::create_dir_all(config_dir());
         let text = format!(
-            "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nlanguages = {}\nhide_password_keys = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\ntheme = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
+            "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nlanguages = {}\nhide_password_keys = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\ntheme = {}\naccent = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
 altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nswipe_typing = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nsplit_inset = {}\nsplit_lift = {}\nmode = {}\ndock_layout = {}\n",
             self.x,
             self.y,
@@ -399,6 +425,7 @@ altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval 
             self.auto_show,
             self.auto_show_tablet_only,
             self.theme.name(),
+            accent_name(self.accent),
             self.start_visible,
             self.modifier_tap.name(),
             self.hold_alternates,
@@ -445,6 +472,27 @@ altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_theme_name_parses_back() {
+        for name in ThemeChoice::names() {
+            assert_eq!(ThemeChoice::parse(name).map(ThemeChoice::name), Some(name));
+        }
+        assert_eq!(ThemeChoice::parse("system"), Some(ThemeChoice::SystemColors));
+        assert_eq!(ThemeChoice::parse("no-such-theme"), None);
+        assert_eq!(ThemeChoice::default().name(), "dark");
+    }
+
+    #[test]
+    fn accents_parse_back_and_bad_ones_mean_the_theme() {
+        assert_eq!(parse_accent("#3dAEe9"), Some(Rgba(61, 174, 233, 255)));
+        for name in ["#000000", "#ffcc00", "theme"] {
+            assert_eq!(accent_name(parse_accent(name)), name);
+        }
+        for bad in ["", "#", "red", "3daee9", "#fff", "#+12345", "#12345g", "#11223344", "#ééé"] {
+            assert_eq!(parse_accent(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn an_empty_or_relative_xdg_dir_is_ignored() {

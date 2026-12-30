@@ -1712,6 +1712,81 @@ def run_checks(binary, data):
                 (True, True),
             )
 
+    # Themes and the accent colour.
+    def pixel(t, x, y):
+        _, _, stride, pixels = t.image
+        at = y * stride + x * 4
+        return "#" + pixels[at : at + 3][::-1].hex()
+
+    def colour(t, key):
+        """The key's fill, above its label."""
+        x, y = (v // 256 for v in t.pos(key))
+        return pixel(t, x, y - 14)
+
+    def ink(t, key):
+        """The key's label colour: the pixel around its middle least like the fill."""
+        x, y = (v // 256 for v in t.pos(key))
+        fill = bytes.fromhex(colour(t, key)[1:])
+        around = {pixel(t, x + dx, y + dy) for dx in range(-14, 15) for dy in range(-6, 7)}
+        return max(around, key=lambda c: sum(abs(a - b) for a, b in zip(bytes.fromhex(c[1:]), fill)))
+
+    def set_config(t, **values):
+        config = t.home / ".config/nebulakeys/config"
+        kept = [l for l in config.read_text().splitlines() if l.split(" = ")[0] not in values]
+        config.write_text("\n".join(kept + [f"{k} = {v}" for k, v in values.items()]) + "\n")
+        t.command("--reload")
+        t.run(0.4)
+
+    with app() as t:
+        t.focus()
+        t.click("shift")
+        t.point(*t.pos("space"))
+        t.run(0.2)
+        check("The default theme's colours", (colour(t, "shift"), colour(t, "a")), ("#3d7bd9", "#2e3644"))
+        set_config(t, accent="#008855")
+        check("An accent applies on reload", (colour(t, "shift"), colour(t, "a")), ("#008855", "#2e3644"))
+        set_config(t, theme="sand")
+        check("It stays on another theme", (colour(t, "shift"), colour(t, "a")), ("#008855", "#fdf7eb"))
+        set_config(t, accent="theme")
+        check("The theme's own accent comes back", colour(t, "shift"), "#a8481e")
+        set_config(t, theme="no-such-theme", accent="#12")
+        check("Bad values mean the defaults", (colour(t, "shift"), colour(t, "a")), ("#3d7bd9", "#2e3644"))
+        set_config(t, theme="dusk", accent="#00FF88")
+        t.save()
+        saved = (t.home / ".config/nebulakeys/config").read_text().splitlines()
+        check("Theme and accent are saved", [l for l in saved if l.startswith(("theme", "accent"))], ["theme = dusk", "accent = #00ff88"])
+
+    # A lit key keeps its colour under the pointer and the finger: its label
+    # is only readable on that. A number field lights 123 by itself, and the
+    # press that pins the pad there leaves it lit.
+    lit = ("#ffff00", "#000000")
+    with app(config="accent = #ffff00\n") as t:
+        t.focus(purpose=3)
+        t.run(0.2)
+        t.point(*t.pos("numpad"))
+        t.run(0.2)
+        check("A lit 123 key keeps the accent under the pointer", (colour(t, "numpad"), ink(t, "numpad")), lit)
+        hold(t, "numpad")
+        check("... and while pressed", (colour(t, "numpad"), ink(t, "numpad")), lit)
+        release(t)
+        # The pad's symbols page has a lit key back to the pad. It shares the
+        # strip key's name, and comes last. A right press doesn't leave the page.
+        t.click("numpad-symbols")
+        t.point(*t.pos("numpad"))
+        t.run(0.2)
+        check("The open pane's key keeps the accent under the pointer", (colour(t, "numpad"), ink(t, "numpad")), lit)
+        t.send("wl_pointer", 3, 30, 30, 273, 1)
+        t.send("wl_pointer", 5)
+        t.run(0.2)
+        check("... and while pressed too", (colour(t, "numpad"), ink(t, "numpad")), lit)
+    with app(config="accent = #ffff00\n") as t:
+        t.focus()
+        t.click("shift")
+        t.click("ctrl")
+        t.point(*t.pos("space"))
+        t.run(0.2)
+        check("A bright accent changes Shift's label, not Ctrl's", (ink(t, "shift"), colour(t, "ctrl"), ink(t, "ctrl")), ("#000000", "#c22828", "#ffffff"))
+
     # Swipe typing: off unless asked for.
     with app() as t:
         t.focus()
@@ -1737,6 +1812,28 @@ def run_checks(binary, data):
             t.events.clear()
             swipe(t, "world", touch)
             check(f"A swipe after a tapped word, {source}", t.events, [("text", " world ")])
+
+    # The desktop's icons on the media row: one of a single colour gets the
+    # theme's text colour, one with colours of its own keeps them.
+    with tempfile.TemporaryDirectory(prefix="pk-test-") as share:
+        icons = Path(share) / "icons/breeze"
+        (icons / "actions/22").mkdir(parents=True)
+        (icons / "index.theme").write_text("[Icon Theme]\nName=Breeze\nDirectories=actions/22\n\n[actions/22]\nSize=22\nType=Scalable\nMinSize=8\nMaxSize=256\n")
+        for name, left, right in [
+            ("audio-volume-muted-symbolic", "#232629", "#232629"),
+            ("media-playback-start", "#232629", "#232629"),
+            ("media-skip-forward", "#da4453", "#27ae60"),
+        ]:
+            halves = f'<rect width="11" height="22" fill="{left}"/><rect x="11" width="11" height="22" fill="{right}"/>'
+            (icons / f"actions/22/{name}.svg").write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22">{halves}</svg>')
+        row = "function_row = true\nfunction_row_keys = mute playpause nextsong\n"
+        for theme, text in [("high-contrast", "#ffffff"), ("light", "#1c2129")]:
+            with app(config=f"theme = {theme}\n" + row, env={"XDG_DATA_DIRS": share}) as t:
+                t.pos("a")
+                # The row's keys have no names of their own.
+                keys = [line.split()[1:] for line in t.hits_file.read_text().splitlines() if line.startswith("key ")]
+                got = [pixel(t, int(x) - 5, int(y)) for x, y in keys]
+                check(f"Media icons fit the {theme} theme", got, [text, text, "#da4453"])
 
     swiping = "swipe_typing = true\n"
     with app(config=swiping) as t:

@@ -1406,6 +1406,7 @@ impl App {
                 // What a settings page can change; the app keeps owning
                 // position, size and start_visible while it runs.
                 self.config.theme = saved.theme;
+                self.config.accent = saved.accent;
                 self.config.suggestions = saved.suggestions;
                 self.config.learning = saved.learning;
                 self.config.languages = saved.languages;
@@ -3670,11 +3671,11 @@ impl App {
 
     fn palette(&self) -> Palette {
         let by_preference = if self.system_dark { DARK } else { LIGHT };
-        match self.config.theme {
-            ThemeChoice::Dark => DARK,
-            ThemeChoice::Light => LIGHT,
+        let palette = match self.config.theme {
+            ThemeChoice::BuiltIn(theme) => theme.palette,
             ThemeChoice::SystemColors => self.system_colors.unwrap_or(by_preference),
-        }
+        };
+        self.config.accent.map_or(palette, |accent| palette.with_accent(accent))
     }
 
     /// The buffer's pixels per logical unit (fractional when offered).
@@ -3858,7 +3859,8 @@ impl App {
             // character, or a Ctrl shortcut's name while Ctrl is armed.
             let mut corner: Option<(String, Rgba)> = None;
             // An armed or locked modifier keeps its colour while held or
-            // hovered, so a long press shows its result at once.
+            // hovered, so a long press shows its result at once. So does a
+            // lit pane key: its label is only readable on the accent.
             let mut keep_fill = false;
             // The strip's paste chip draws an icon next to its text.
             let mut chip = false;
@@ -3949,7 +3951,7 @@ impl App {
                             let active = self.typing.mods().is_active(key.code);
                             keep_fill = active;
                             if active {
-                                text_color = p.on_accent;
+                                text_color = if layout::is_shift(key.code) { p.on_accent } else { p.on_modifier };
                             }
                             // Each modifier wears its own colour so the
                             // armed group reads at a glance.
@@ -4010,6 +4012,7 @@ impl App {
                             };
                             if current {
                                 text_color = p.on_accent;
+                                keep_fill = true;
                             }
                             (if current { p.accent } else { p.key_special }, layout::pane_label(name).to_string())
                         }
@@ -4052,6 +4055,7 @@ impl App {
                     // adaptive: the key says what the board's showing.
                     let lit = self.pane_active.as_deref().is_some_and(|p| p.starts_with("numpad"));
                     text_color = if lit { p.on_accent } else { p.text_dim };
+                    keep_fill = lit;
                     (if lit { p.accent } else { p.suggestion }, "123".to_string())
                 }
                 Target::Resize => (p.suggestion, "@resize".to_string()),
@@ -4099,7 +4103,7 @@ impl App {
                     h - 2.0 * inset,
                     5.0 * f,
                     2.0 * f,
-                    p.on_accent,
+                    text_color,
                 );
             }
             if hovered && !empty_suggestion {
@@ -4108,9 +4112,7 @@ impl App {
             if label == "Super"
                 && let Some(icon) = &super_icon
             {
-                let ix = x + (w - icon.width() as f32) / 2.0;
-                let iy = y + (h - icon.height() as f32) / 2.0;
-                self.renderer.blit(pixmap, icon, ix, iy);
+                self.renderer.icon_centered(pixmap, icon, x, y, w, h, text_color);
                 continue;
             }
             // Media row keys prefer the theme's icon, label as fallback —
@@ -4127,9 +4129,7 @@ impl App {
                 };
                 let refs: Vec<&str> = names.iter().map(String::as_str).collect();
                 if let Some(icon) = self.icons.any(&refs, (h * 0.62) as u32) {
-                    let ix = x + (w - icon.width() as f32) / 2.0;
-                    let iy = y + (h - icon.height() as f32) / 2.0;
-                    self.renderer.blit(pixmap, icon, ix, iy);
+                    self.renderer.icon_centered(pixmap, icon, x, y, w, h, text_color);
                     continue;
                 }
             }
@@ -4572,11 +4572,11 @@ impl App {
                 // drawn one.
                 let ep = (r * 2.0).max(8.0) as u32;
                 if let Some(icon) = self.icons.any(&["klipper-symbolic", "edit-paste-symbolic"], ep) {
-                    let (iw, ih) = (icon.width() as f32, icon.height() as f32);
-                    self.renderer.blit_tinted(pixmap, icon, x + (w - iw) / 2.0, y + (h - ih) / 2.0, dim);
+                    let (iw, ih) = (icon.pixmap.width() as f32, icon.pixmap.height() as f32);
+                    self.renderer.blit_tinted(pixmap, &icon.pixmap, x + (w - iw) / 2.0, y + (h - ih) / 2.0, dim);
                 } else if let Some(icon) = self.icons.any(&["klipper", "edit-paste"], ep) {
-                    let (iw, ih) = (icon.width() as f32, icon.height() as f32);
-                    self.renderer.blit_tinted(pixmap, icon, x + (w - iw) / 2.0, y + (h - ih) / 2.0, dim);
+                    let (iw, ih) = (icon.pixmap.width() as f32, icon.pixmap.height() as f32);
+                    self.renderer.blit_tinted(pixmap, &icon.pixmap, x + (w - iw) / 2.0, y + (h - ih) / 2.0, dim);
                 } else {
                     let (bw, bh) = (r * 1.15, r * 1.55);
                     let (bx, by) = (cx - bw / 2.0, cy - bh / 2.0 + r * 0.12);

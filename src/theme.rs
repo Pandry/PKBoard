@@ -1,5 +1,6 @@
-//! Colour palettes: the built-in dark and light themes, and one made from the
-//! desktop's KDE colour scheme (the "Match system theme" option).
+//! Colour palettes: the built-in themes, one made from the desktop's KDE
+//! colour scheme (the "Match system theme" option), and the user's accent
+//! colour on top of any of them.
 
 use std::collections::HashMap;
 
@@ -23,8 +24,11 @@ pub struct Palette {
     pub text: Rgba,
     pub text_dim: Rgba,
     pub suggestion: Rgba,
-    /// Text on accent/command-coloured keys (active modifiers, Caps).
+    /// Text on accent-coloured keys (active Shift, the open pane).
     pub on_accent: Rgba,
+    /// Text on the other modifiers' colours. Apart from `on_accent`, so an
+    /// accent that needs black text doesn't put it on Ctrl's red too.
+    pub on_modifier: Rgba,
 }
 
 pub const DARK: Palette = Palette {
@@ -42,6 +46,7 @@ pub const DARK: Palette = Palette {
     text_dim: Rgba(150, 160, 176, 255),
     suggestion: Rgba(30, 36, 47, 255),
     on_accent: Rgba(255, 255, 255, 255),
+    on_modifier: Rgba(255, 255, 255, 255),
 };
 
 pub const LIGHT: Palette = Palette {
@@ -59,7 +64,162 @@ pub const LIGHT: Palette = Palette {
     text_dim: Rgba(98, 108, 124, 255),
     suggestion: Rgba(232, 236, 242, 255),
     on_accent: Rgba(255, 255, 255, 255),
+    on_modifier: Rgba(255, 255, 255, 255),
 };
+
+/// A built-in theme. Adding one takes an entry in `BUILT_IN`, and its name
+/// for people in the settings page's list (a test here checks for it).
+#[derive(Debug, PartialEq)]
+pub struct Theme {
+    /// As the config file and `--render-png` spell it.
+    pub name: &'static str,
+    pub palette: Palette,
+}
+
+pub static BUILT_IN: &[Theme] = &[
+    Theme { name: "dark", palette: DARK },
+    Theme { name: "light", palette: LIGHT },
+    // Pure black, so an OLED screen's pixels stay off between the keys.
+    Theme {
+        name: "black",
+        palette: Palette {
+            bg: Rgba(0, 0, 0, 255),
+            key: Rgba(30, 30, 32, 255),
+            key_special: Rgba(20, 20, 22, 255),
+            key_hover: Rgba(46, 46, 50, 255),
+            key_pressed: Rgba(70, 70, 76, 255),
+            accent: Rgba(94, 196, 204, 255),
+            command: Rgba(240, 112, 112, 255),
+            positive: Rgba(104, 204, 134, 255),
+            notice: Rgba(232, 160, 76, 255),
+            layer: Rgba(188, 144, 240, 255),
+            text: Rgba(232, 232, 234, 255),
+            text_dim: Rgba(156, 156, 162, 255),
+            suggestion: Rgba(12, 12, 14, 255),
+            on_accent: Rgba(0, 0, 0, 255),
+            on_modifier: Rgba(0, 0, 0, 255),
+        },
+    },
+    // Every text at 7:1 or more, hints and dim text included.
+    Theme {
+        name: "high-contrast",
+        palette: Palette {
+            bg: Rgba(0, 0, 0, 255),
+            key: Rgba(52, 52, 52, 255),
+            key_special: Rgba(40, 40, 40, 255),
+            key_hover: Rgba(66, 66, 66, 255),
+            key_pressed: Rgba(0, 64, 132, 255),
+            accent: Rgba(255, 221, 0, 255),
+            command: Rgba(255, 206, 206, 255),
+            positive: Rgba(130, 244, 160, 255),
+            notice: Rgba(255, 184, 92, 255),
+            layer: Rgba(224, 190, 255, 255),
+            text: Rgba(255, 255, 255, 255),
+            text_dim: Rgba(222, 222, 222, 255),
+            suggestion: Rgba(24, 24, 24, 255),
+            on_accent: Rgba(0, 0, 0, 255),
+            on_modifier: Rgba(0, 0, 0, 255),
+        },
+    },
+    // Warm and light.
+    Theme {
+        name: "sand",
+        palette: Palette {
+            bg: Rgba(222, 205, 178, 255),
+            key: Rgba(253, 247, 235, 255),
+            key_special: Rgba(242, 231, 211, 255),
+            key_hover: Rgba(247, 233, 206, 255),
+            key_pressed: Rgba(236, 208, 164, 255),
+            accent: Rgba(168, 72, 30, 255),
+            command: Rgba(172, 34, 44, 255),
+            positive: Rgba(38, 112, 58, 255),
+            notice: Rgba(138, 84, 0, 255),
+            layer: Rgba(118, 68, 150, 255),
+            text: Rgba(56, 40, 26, 255),
+            text_dim: Rgba(116, 94, 70, 255),
+            suggestion: Rgba(235, 222, 199, 255),
+            on_accent: Rgba(255, 255, 255, 255),
+            on_modifier: Rgba(255, 255, 255, 255),
+        },
+    },
+    // Pink and light.
+    Theme {
+        name: "rose",
+        palette: Palette {
+            bg: Rgba(240, 204, 214, 255),
+            key: Rgba(255, 248, 250, 255),
+            key_special: Rgba(250, 232, 237, 255),
+            key_hover: Rgba(253, 228, 236, 255),
+            key_pressed: Rgba(246, 196, 212, 255),
+            accent: Rgba(184, 40, 98, 255),
+            command: Rgba(166, 42, 20, 255),
+            positive: Rgba(20, 114, 84, 255),
+            notice: Rgba(140, 80, 10, 255),
+            layer: Rgba(108, 72, 176, 255),
+            text: Rgba(66, 24, 40, 255),
+            text_dim: Rgba(130, 82, 100, 255),
+            suggestion: Rgba(247, 222, 229, 255),
+            on_accent: Rgba(255, 255, 255, 255),
+            on_modifier: Rgba(255, 255, 255, 255),
+        },
+    },
+    // Dark green.
+    Theme {
+        name: "forest",
+        palette: Palette {
+            bg: Rgba(14, 28, 21, 255),
+            key: Rgba(36, 62, 48, 255),
+            key_special: Rgba(27, 48, 37, 255),
+            key_hover: Rgba(48, 80, 62, 255),
+            key_pressed: Rgba(66, 104, 82, 255),
+            accent: Rgba(232, 190, 84, 255),
+            command: Rgba(248, 140, 118, 255),
+            positive: Rgba(126, 220, 140, 255),
+            notice: Rgba(240, 166, 90, 255),
+            layer: Rgba(200, 166, 240, 255),
+            text: Rgba(234, 244, 234, 255),
+            text_dim: Rgba(162, 186, 168, 255),
+            suggestion: Rgba(20, 38, 29, 255),
+            on_accent: Rgba(20, 24, 12, 255),
+            on_modifier: Rgba(14, 24, 18, 255),
+        },
+    },
+    // Dark purple.
+    Theme {
+        name: "dusk",
+        palette: Palette {
+            bg: Rgba(28, 18, 44, 255),
+            key: Rgba(62, 44, 90, 255),
+            key_special: Rgba(48, 34, 72, 255),
+            key_hover: Rgba(80, 58, 114, 255),
+            key_pressed: Rgba(106, 78, 146, 255),
+            accent: Rgba(255, 142, 178, 255),
+            command: Rgba(255, 136, 124, 255),
+            positive: Rgba(122, 218, 170, 255),
+            notice: Rgba(250, 176, 96, 255),
+            layer: Rgba(196, 170, 255, 255),
+            text: Rgba(244, 236, 252, 255),
+            text_dim: Rgba(184, 168, 206, 255),
+            suggestion: Rgba(38, 25, 58, 255),
+            on_accent: Rgba(36, 14, 34, 255),
+            on_modifier: Rgba(30, 16, 42, 255),
+        },
+    },
+];
+
+/// How far an accent must stand out from the keys (contrast ratio): enough to
+/// see that Shift is on, without changing a colour that already shows.
+const ACCENT_MIN: f32 = 1.5;
+
+impl Palette {
+    /// This palette with the user's accent colour. One too close to the keys
+    /// to be seen on them moves towards the text colour until it shows.
+    pub fn with_accent(self, accent: Rgba) -> Palette {
+        let shows = |c: Rgba| [self.key, self.key_special, self.suggestion].iter().all(|&under| contrast(c, under) >= ACCENT_MIN);
+        let accent = (0..=20).map(|step| mix(accent, self.text, step as f32 / 20.0)).find(|&c| shows(c)).unwrap_or(self.text);
+        Palette { accent, on_accent: readable(self.on_accent, accent), ..self }
+    }
+}
 
 /// KDE colour scheme values as the desktop portal gives them: the key is
 /// "Group/Key" (for example "Button/BackgroundNormal"), the value "r,g,b".
@@ -111,6 +271,7 @@ pub fn from_kde(scheme: &Scheme) -> Option<Palette> {
         text_dim,
         suggestion: mix(bg, key, 0.35),
         on_accent,
+        on_modifier: on_accent,
     })
 }
 
@@ -285,6 +446,112 @@ mod tests {
         assert!(contrast(p.text_dim, p.key) >= 2.5);
         assert!(contrast(p.on_accent, p.accent) >= 4.5);
         assert!(contrast(p.on_accent, p.command) >= 3.0);
+    }
+
+    fn new_themes() -> impl Iterator<Item = &'static Theme> {
+        BUILT_IN.iter().filter(|theme| !matches!(theme.name, "dark" | "light"))
+    }
+
+    fn check(name: &str, what: &str, text: Rgba, under: Rgba, min: f32) {
+        let ratio = contrast(text, under);
+        assert!(ratio >= min, "{name}: {what} is {ratio:.2}:1, needs {min}:1");
+    }
+
+    #[test]
+    fn built_in_themes_are_readable() {
+        for Theme { name, palette: p } in BUILT_IN {
+            for (what, under) in [
+                ("text on a key", p.key),
+                ("text on a special key", p.key_special),
+                ("text on a hovered key", p.key_hover),
+                ("text on a pressed key", p.key_pressed),
+                ("text on the strip and menus", p.suggestion),
+            ] {
+                check(name, what, p.text, under, 4.5);
+            }
+            // Dim text is the layout's name, hints and headings, never the
+            // only sign of what a key does: 3:1, as WCAG asks of large text.
+            for (what, under) in [("dim text on a key", p.key), ("dim text on the strip", p.suggestion), ("dim text on the panel", p.bg)] {
+                check(name, what, p.text_dim, under, 3.0);
+            }
+            check(name, "text on the accent", p.on_accent, p.accent, 3.0);
+            assert!(contrast(p.key, p.bg) >= 1.2, "{name}: keys don't stand out from the panel");
+        }
+    }
+
+    /// Dark and light keep their first colours, whose white on the green
+    /// Super key is below this. Themes since then have no such exception.
+    #[test]
+    fn new_themes_are_readable_on_every_colour() {
+        for Theme { name, palette: p } in new_themes() {
+            check(name, "text on the accent", p.on_accent, p.accent, 4.5);
+            check(name, "dim text on a key", p.text_dim, p.key, 4.5);
+            for (what, colour) in [("Ctrl", p.command), ("Super", p.positive), ("Alt", p.notice), ("Fn", p.layer)] {
+                check(name, what, p.on_modifier, colour, 4.5);
+                assert!(contrast(colour, p.key_special) >= ACCENT_MIN, "{name}: {what} doesn't show when on");
+            }
+            // Ctrl's and Super's colours also write the corner hints.
+            check(name, "Ctrl's hints", p.command, p.key, 4.5);
+            check(name, "Super's hints", p.positive, p.key, 4.5);
+            assert_eq!(p.with_accent(p.accent), *p, "{name}: its own accent doesn't stand out");
+        }
+    }
+
+    #[test]
+    fn high_contrast_keeps_its_promise() {
+        let Theme { name, palette: p } = BUILT_IN.iter().find(|theme| theme.name == "high-contrast").unwrap();
+        // Everything written on keys: labels, dim text, Ctrl's and Super's hints.
+        for under in [p.key, p.key_special, p.key_hover, p.key_pressed] {
+            for (what, text) in [("text", p.text), ("dim text", p.text_dim), ("Ctrl's hints", p.command), ("Super's hints", p.positive)] {
+                check(name, what, text, under, 7.0);
+            }
+        }
+        for under in [p.suggestion, p.bg] {
+            check(name, "text off the keys", p.text, under, 7.0);
+            check(name, "dim text off the keys", p.text_dim, under, 7.0);
+        }
+        check(name, "text on the accent", p.on_accent, p.accent, 7.0);
+        for (what, colour) in [("Ctrl", p.command), ("Super", p.positive), ("Alt", p.notice), ("Fn", p.layer)] {
+            check(name, what, p.on_modifier, colour, 7.0);
+        }
+    }
+
+    #[test]
+    fn any_accent_is_readable_and_shows() {
+        let kde = from_kde(&breeze_dark()).unwrap();
+        for p in BUILT_IN.iter().map(|theme| theme.palette).chain([kde]) {
+            const STEPS: [u8; 5] = [0, 64, 128, 192, 255];
+            // White, black, yellow and the rest of a coarse colour cube, and
+            // the theme's own key colours, which would vanish.
+            let cube = STEPS.iter().flat_map(|&r| STEPS.iter().flat_map(move |&g| STEPS.iter().map(move |&b| Rgba(r, g, b, 255))));
+            for accent in cube.chain([p.key, p.key_special, p.suggestion]) {
+                let with = p.with_accent(accent);
+                assert!(contrast(with.on_accent, with.accent) >= 4.5, "{accent:?}");
+                for under in [p.key, p.key_special, p.suggestion] {
+                    assert!(contrast(with.accent, under) >= ACCENT_MIN, "{accent:?}");
+                }
+                // Nothing else changes.
+                assert_eq!(Palette { accent: p.accent, on_accent: p.on_accent, ..with }, p);
+            }
+        }
+    }
+
+    #[test]
+    fn a_clear_accent_is_used_as_it_is() {
+        let yellow = Rgba(255, 255, 0, 255);
+        let p = DARK.with_accent(yellow);
+        assert_eq!((p.accent, p.on_accent), (yellow, Rgba(0, 0, 0, 255)));
+        let navy = Rgba(0, 0, 128, 255);
+        let p = LIGHT.with_accent(navy);
+        assert_eq!((p.accent, p.on_accent), (navy, LIGHT.on_accent));
+    }
+
+    #[test]
+    fn the_settings_page_lists_every_theme() {
+        let page = include_str!("../kcm/ui/GeneralTab.qml");
+        for theme in BUILT_IN {
+            assert!(page.contains(&format!("value: \"{}\"", theme.name)), "{} is not in GeneralTab.qml", theme.name);
+        }
     }
 
     #[test]

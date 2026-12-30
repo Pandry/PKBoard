@@ -37,10 +37,38 @@ ColumnLayout {
         }
         FormCard.FormComboBoxDelegate {
             text: i18n("Theme:")
-            property list<string> values: ["dark", "light", "system-colors"]
-            model: [i18n("Dark"), i18n("Light"), i18n("Match system theme")]
-            currentIndex: values.indexOf(kcm.settings.theme)
-            onActivated: kcm.set("theme", values[currentIndex])
+            // The names are those of BUILT_IN in src/theme.rs.
+            readonly property var themes: [
+                { value: "dark", text: i18n("Dark") },
+                { value: "light", text: i18n("Light") },
+                { value: "black", text: i18n("Black (OLED)") },
+                { value: "high-contrast", text: i18n("High contrast") },
+                { value: "sand", text: i18n("Sand") },
+                { value: "rose", text: i18n("Rose") },
+                { value: "forest", text: i18n("Forest") },
+                { value: "dusk", text: i18n("Dusk") },
+                { value: "system-colors", text: i18n("Match system theme") }
+            ]
+            model: themes.map(theme => theme.text)
+            // As the keyboard reads it (ThemeChoice in src/config.rs): "system"
+            // is an old name, and one it doesn't know means the default, dark.
+            readonly property string current: kcm.settings.theme === "system" ? "system-colors" : kcm.settings.theme
+            currentIndex: Math.max(0, themes.findIndex(theme => theme.value === current))
+            onActivated: kcm.set("theme", themes[currentIndex].value)
+        }
+        FormCard.FormComboBoxDelegate {
+            id: accentChoice
+            // The chosen color, or "" for the theme's own: like the keyboard,
+            // which takes only #rrggbb (parse_accent in src/config.rs).
+            readonly property string custom: /^#[0-9a-f]{6}$/i.test(kcm.settings.accent) ? kcm.settings.accent : ""
+            text: i18n("Accent color:")
+            model: [i18n("The theme's own"), i18n("Custom")]
+            currentIndex: custom !== "" ? 1 : 0
+            onActivated: kcm.set("accent", currentIndex === 1 ? "#3d7bd9" : "theme")
+        }
+        AccentPicker {
+            visible: accentChoice.custom !== ""
+            accent: accentChoice.custom
         }
         FormCard.FormSliderDelegate {
             label: i18n("Opacity:")

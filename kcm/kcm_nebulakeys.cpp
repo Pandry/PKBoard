@@ -38,6 +38,7 @@ QVariantMap defaultSettings()
 {
     return {
         {QStringLiteral("theme"), QStringLiteral("dark")},
+        {QStringLiteral("accent"), QStringLiteral("theme")},
         {QStringLiteral("opacity"), 0.88},
         {QStringLiteral("suggestions"), true},
         {QStringLiteral("learning"), true},
