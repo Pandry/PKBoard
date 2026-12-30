@@ -71,6 +71,7 @@ use crate::language::{self, Language};
 use crate::language_menu::LanguageMenu;
 use crate::layout::{self, Action, Key, Kind, Rect, SUGGESTION_SLOTS, Target};
 use crate::modifiers::Latch;
+use crate::personal::{Around, Familiar, PersonalWords, Typed};
 use crate::predict::{self, Predictor};
 use crate::render::{Renderer, Rgba, rgba_to_argb};
 use crate::sink::{Notice, Sent, Sink};
@@ -79,6 +80,7 @@ use crate::theme::{DARK, LIGHT, Palette};
 use crate::themes::{CurrentTheme, Look};
 use crate::typing::{AltKind, Output, Typing, Unconfirmed};
 use crate::vocabulary::Vocabulary;
+use crate::word_menu::WordMenu;
 use crate::{Msg, ipc, kde, language_choice, plasma_keyboard, swipe, tray, word_files};
 use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
 
@@ -310,6 +312,9 @@ enum HoldKind {
     /// The spacebar: firing starts the cursor slide; released first it's
     /// a tap, so the key types on release like a modifier's.
     Cursor,
+    /// One of the user's own words in the strip's slot: firing asks whether
+    /// to remove it; a tap accepts it.
+    Suggestion(usize, String),
     /// The globe: firing opens the language menu; a tap switches layouts.
     Language,
     /// The move grip: staying inside the deadzone until the timer fires
@@ -627,6 +632,12 @@ pub struct App {
     typing: Typing,
 
     vocabulary: Vocabulary,
+    /// The words the user added.
+    personal: PersonalWords,
+    /// The word being typed, for the strip's last slot.
+    typed_word: Option<Typed>,
+    /// Asks whether to remove a word the user added.
+    word_menu: Option<WordMenu>,
     /// The languages `vocabulary` has, or will once they are loaded.
     languages: Vec<Language>,
     /// Languages whose list turned out to have no words, so far.
@@ -896,6 +907,10 @@ impl Dispatch2<ZwpInputMethodContextV1, App> for ImContextData {
             Notice::Reported => {
                 app.dirty |= was_uncertain != app.sink.text_uncertain();
                 app.confirm_learning(true);
+                // The report may be what shows the word being typed.
+                if app.typed_word != app.typed_in_strip() {
+                    app.update_suggestions();
+                }
                 // auto_caps: an empty field or a ". " before the cursor.
                 if app.sink.at_sentence_start() {
                     app.typing.sentence_start();
@@ -1025,7 +1040,7 @@ pub fn run(mode: Mode) -> End {
     };
     if keyboard {
         // Earlier versions left these readable by other users.
-        for name in ["learned.txt", "learned_next.txt", "emoji-recent.txt"] {
+        for name in ["learned.txt", "learned_next.txt", "emoji-recent.txt", "personal.txt"] {
             crate::config::make_private(&data_dir().join(name));
         }
     }
@@ -1035,6 +1050,8 @@ pub fn run(mode: Mode) -> End {
         eprintln!("nebulakeys: no words.txt found; suggestions disabled");
     }
     predictor.set_use_learned(config.learning);
+    let personal = PersonalWords::load((keyboard && !crate::config::greeter()).then(|| data_dir().join("personal.txt")));
+    predictor.set_personal(personal.words());
     // No tray on the login screen: its menu opens other programs.
     let tray = if keyboard && !crate::config::greeter() { tray::spawn(tx.clone(), &config) } else { None };
     let feedback = if keyboard {
@@ -1185,6 +1202,9 @@ pub fn run(mode: Mode) -> End {
             typing
         },
         vocabulary: Vocabulary::new(language::ENGLISH, predictor),
+        personal,
+        typed_word: None,
+        word_menu: None,
         languages: vec![language::ENGLISH],
         wordless: Vec::new(),
         language_choice: false,
@@ -1502,6 +1522,7 @@ impl App {
                     self.reset_field();
                 }
                 self.update_languages();
+                self.reload_personal();
                 if !self.config.auto_show {
                     self.auto_shown = false;
                     self.cancel_auto_hide();
@@ -1871,6 +1892,7 @@ impl App {
         }
         // A setting or a dictionary may have changed while it was hidden.
         self.update_languages();
+        self.reload_personal();
         self.watch_theme();
         self.refresh_rows();
         self.fit_to_output();
@@ -1970,6 +1992,7 @@ impl App {
         // through here too, and the lock screen can't draw the picker.
         self.mode_menu = None;
         self.language_menu = None;
+        self.word_menu = None;
         self.clip_menu = None;
         self.clip_down = None;
         // A hidden keyboard drops the tour; hiding counts as having
@@ -2117,7 +2140,11 @@ impl App {
         // A tap off the keyboard moved focus: the switcher goes too,
         // and the tour counts as seen rather than resuming mid-card.
         self.clip_down = None;
-        if self.mode_menu.take().is_some() || self.language_menu.take().is_some() || self.clip_menu.take().is_some() {
+        if self.mode_menu.take().is_some()
+            || self.language_menu.take().is_some()
+            || self.word_menu.take().is_some()
+            || self.clip_menu.take().is_some()
+        {
             self.dirty = true;
         }
         if self.tutorial.is_some() {
@@ -2444,7 +2471,93 @@ impl App {
         self.update_languages();
     }
 
+    /// The word being typed, or the one just finished with a space, and what
+    /// is around it in its field.
+    fn last_typed(&self) -> Option<(&str, Around<'_>)> {
+        let typing = self.typing.word();
+        let finished = typing.is_empty();
+        let word = if finished { self.typing.previous()? } else { typing };
+        let before = self.sink.before_word(word, if finished { " " } else { "" })?;
+        Some((word, Around { before, after: self.sink.after_cursor(), finished }))
+    }
+
+    /// What the strip shows of that word: one to add, or one the user added.
+    /// Only where words may be learned (see `recording`) and the field shows
+    /// it, so not at a prompt for a password in most terminals.
+    fn typed_in_strip(&self) -> Option<Typed> {
+        if !self.recording() || self.typing.is_password() {
+            return None;
+        }
+        let (word, around) = self.last_typed()?;
+        let familiar = if self.vocabulary.knows(word) {
+            Familiar::Known
+        } else if self.vocabulary.continues(word) {
+            Familiar::Begun
+        } else {
+            Familiar::New
+        };
+        self.personal.typed(word, self.vocabulary.joined(word), &around, familiar)
+    }
+
+    /// Add that word to the user's own.
+    fn add_typed_word(&mut self) {
+        let Some((typed, Around { before, .. })) = self.last_typed() else { return };
+        let word = typed[self.vocabulary.joined(typed).len()..].to_string();
+        if let Err(err) = self.personal.add(&word, &before) {
+            eprintln!("nebulakeys: could not save your own words: {err}");
+        }
+        self.vocabulary.set_personal(self.personal.words());
+    }
+
+    /// Take a word the user added out again, and all that was learned of it.
+    fn remove_personal(&mut self, word: &str) {
+        let removed = self.personal.remove(word);
+        self.vocabulary.set_personal(self.personal.words());
+        self.vocabulary.unlearn(word);
+        self.vocabulary.save();
+        if let Err(err) = removed.map_err(|err| err.to_string()).and(predict::unlearn_in_files(&data_dir(), word)) {
+            eprintln!("nebulakeys: could not remove a word of yours from disk: {err}");
+        }
+        self.update_suggestions();
+    }
+
+    /// The file is the user's to edit.
+    fn reload_personal(&mut self) {
+        match self.personal.reload() {
+            Ok(true) => self.vocabulary.set_personal(self.personal.words()),
+            Ok(false) => {}
+            Err(err) => eprintln!("nebulakeys: could not read your own words: {err}"),
+        }
+    }
+
+    /// The user's own word in `slot` of the strip, as it is listed.
+    fn personal_in_slot(&self, slot: usize) -> Option<String> {
+        let shown = self.visible_suggestion(slot)?;
+        self.personal.find(&shown[self.vocabulary.joined(shown).len()..]).map(str::to_string)
+    }
+
+    /// Ask whether to remove the user's own word in `slot` of the strip.
+    fn open_word_menu(&mut self, slot: usize) {
+        let Some(word) = self.personal_in_slot(slot) else { return };
+        let Some(&(rect, _)) = self.hits.iter().find(|(_, t)| *t == Target::Suggestion(slot)) else { return };
+        self.feedback.tick();
+        self.word_menu = Some(WordMenu::new(word, rect));
+        self.dirty = true;
+    }
+
+    /// Where the question about a word and its cells are, if it is open.
+    fn word_menu_place(&self) -> Option<(Rect, [Rect; 2])> {
+        let menu = self.word_menu.as_ref()?;
+        let (w, h) = self.size();
+        Some(menu.place((w as f32, h as f32)))
+    }
+
+    fn word_menu_cell(&self, pos: (f64, f64)) -> Option<usize> {
+        self.word_menu_place()?.1.iter().position(|cell| cell.contains(pos.0 as f32, pos.1 as f32))
+    }
+
     fn update_suggestions(&mut self) {
+        self.typed_word = None;
         let word = self.typing.word();
         self.suggestions = if !self.config.suggestions || self.typing.sensitive || self.locked() || self.discretion().hides_typing() {
             vec![None; SUGGESTION_SLOTS]
@@ -2453,10 +2566,16 @@ impl App {
             slots.resize(SUGGESTION_SLOTS, None);
             slots
         } else if !word.is_empty() {
-            self.vocabulary.arrange(word, self.typing.previous(), &self.suggestions)
+            self.typed_word = self.typed_in_strip();
+            // It covers the last slot of the strip: leave out what goes there.
+            let covered = usize::from(self.typed_word.is_some()) * (1 + usize::from(self.altcode_preview().is_some()));
+            let mut slots = self.vocabulary.arrange(word, self.typing.previous(), &self.suggestions[..SUGGESTION_SLOTS - covered]);
+            slots.resize(SUGGESTION_SLOTS, None);
+            slots
         } else if let Some(previous) = self.typing.previous() {
             let mut next: Vec<Option<String>> = self.vocabulary.next_words(previous, SUGGESTION_SLOTS).into_iter().map(Some).collect();
             next.resize(SUGGESTION_SLOTS, None);
+            self.typed_word = self.typed_in_strip();
             next
         } else {
             vec![None; SUGGESTION_SLOTS]
@@ -2484,15 +2603,42 @@ impl App {
         if self.sink.text_uncertain() {
             return None;
         }
-        let centre_taken = self.altcode_preview().is_some() || self.clipboard_chip().is_some();
-        let index = layout::suggestion_index(slot, self.suggestion_slots(), centre_taken)?;
-        self.suggestions.get(index)?.as_ref()
+        if let Some(typed) = self.typed_word_in(slot) {
+            return Some(&typed.word);
+        }
+        self.suggestions.get(self.suggestion_in(slot)?)?.as_ref()
     }
 
-    fn accept_suggestion(&mut self, index: usize) {
-        let Some(suggestion) = self.visible_suggestion(index).cloned() else { return };
+    fn suggestion_in(&self, slot: usize) -> Option<usize> {
+        let centre_taken = self.altcode_preview().is_some() || self.clipboard_chip().is_some();
+        layout::suggestion_index(slot, self.suggestion_slots(), centre_taken)
+    }
+
+    fn accept_suggestion(&mut self, slot: usize) {
+        let Some(suggestion) = self.visible_suggestion(slot).cloned() else { return };
+        if self.adds_word(slot) {
+            self.add_typed_word();
+            if self.typing.word().is_empty() {
+                // Finished already: nothing more to type.
+                self.feedback.tick();
+                self.update_suggestions();
+                return;
+            }
+        }
         let out = self.typing.accept(&suggestion);
         self.send(out);
+    }
+
+    /// Whether `slot` of the strip has the word being typed, to add it.
+    fn adds_word(&self, slot: usize) -> bool {
+        self.typed_word_in(slot).is_some_and(|typed| typed.new)
+    }
+
+    /// The typed word has the last slot, the furthest from the best
+    /// completion, whatever else would be there.
+    fn typed_word_in(&self, slot: usize) -> Option<&Typed> {
+        let slots = self.suggestion_slots();
+        self.typed_word.as_ref().filter(|_| slots > 1 && slot + 1 == slots && !self.sink.text_uncertain())
     }
 
     /// What a key press computes: its outputs, and the text it types, for
@@ -2807,7 +2953,7 @@ impl App {
         self.emoji_recent.insert(0, emoji.to_string());
         self.emoji_recent.truncate(EMOJI_RECENT_MAX);
         if !crate::config::greeter() {
-            let _ = crate::config::write_atomic(&crate::config::data_dir().join("emoji-recent.txt"), &self.emoji_recent.join(" "));
+            let _ = crate::config::write_atomic(&crate::config::data_dir().join("emoji-recent.txt"), self.emoji_recent.join(" "));
         }
     }
 
@@ -2872,6 +3018,7 @@ impl App {
         self.pressed = None;
         // Its globe may be gone, and an unseen menu would take a press.
         self.language_menu = None;
+        self.word_menu = None;
         // The rebuild put the mode row at index 0; `layout_hits` re-arms
         // the F-row swap if Fn is still on.
         self.fn_armed = false;
@@ -3125,6 +3272,12 @@ impl App {
                 app.open_mode_menu();
                 return TimeoutAction::Drop;
             }
+            if let Some(HoldKind::Suggestion(slot, _)) = app.hold.as_ref().map(|h| &h.kind) {
+                let slot = *slot;
+                app.hold.take();
+                app.open_word_menu(slot);
+                return TimeoutAction::Drop;
+            }
             let code = app.rows[row][index].code;
             // A tap-cycling modifier's hold is for two-thumb chords — no
             // long-press action (double-tap is caps now); the release still
@@ -3352,7 +3505,11 @@ impl App {
         // the grip, an alternates popup above its key. On the split's
         // hole-y region their cells would fall through to the window
         // behind; fold them in while one is up.
-        let overlay = self.mode_menu.is_some() || self.language_menu.is_some() || self.popup.is_some() || self.clip_menu.is_some();
+        let overlay = self.mode_menu.is_some()
+            || self.language_menu.is_some()
+            || self.word_menu.is_some()
+            || self.popup.is_some()
+            || self.clip_menu.is_some();
         if panels == self.region_panels && overlay == self.region_overlay {
             return;
         }
@@ -3372,6 +3529,7 @@ impl App {
                 for rect in [
                     self.mode_menu_rect().map(|m| m.0),
                     self.language_menu_place().map(|m| m.0),
+                    self.word_menu_place().map(|m| m.0),
                     self.popup_strip().map(|p| p.0),
                     self.clip_menu_layout().map(|m| m.0),
                     self.tutorial_layout().map(|t| t.card),
@@ -3502,6 +3660,7 @@ impl App {
         let mut out = String::new();
         for (rect, target) in self.hits.clone() {
             let name = match target {
+                Target::Suggestion(slot) if self.adds_word(slot) => Some("add".into()),
                 Target::Suggestion(slot) => layout::suggestion_index(slot, slots, centre_taken).map(|i| format!("sugg:{i}")),
                 Target::Key(r, i) => self.rows.get(r).and_then(|row| row.get(i)).cloned().map(|key| self.hit_key_name(&key)),
                 _ => Some(self.hit_target_name(target)),
@@ -3512,6 +3671,9 @@ impl App {
         }
         for (i, cell) in self.language_menu_place().map(|m| m.1).into_iter().flatten().enumerate() {
             out += &format!("lang:{i} {} {}\n", (cell.x + cell.w / 2.0) as i32, (cell.y + cell.h / 2.0) as i32);
+        }
+        for (i, cell) in self.word_menu_place().map(|m| m.1).into_iter().flatten().enumerate() {
+            out += &format!("word:{i} {} {}\n", (cell.x + cell.w / 2.0) as i32, (cell.y + cell.h / 2.0) as i32);
         }
         let _ = std::fs::write(path, out);
     }
@@ -4209,6 +4371,23 @@ impl App {
                 self.renderer.text_centered(pixmap, &label, x + iw + (w - iw) / 2.0, y + h / 2.0, w - iw - 4.0 * f, px, text_color);
                 continue;
             }
+            if let Target::Suggestion(slot) = target
+                && self.adds_word(slot)
+            {
+                // A plus on the accent, which every theme keeps apart from
+                // the strip, and then the word.
+                let px = font_px * 0.72;
+                let (side, arm) = (px * 1.1, px * 0.33);
+                let text_w = self.renderer.text_width(&label, px);
+                let (left, cy) = (x + ((w - side - 6.0 * f - text_w) / 2.0).max(4.0 * f), y + h / 2.0);
+                self.renderer.fill_round_rect(pixmap, left, cy - side / 2.0, side, side, side * 0.3, p.accent);
+                let cx = left + side / 2.0;
+                self.renderer.line(pixmap, (cx - arm, cy), (cx + arm, cy), px * 0.15, p.on_accent);
+                self.renderer.line(pixmap, (cx, cy - arm), (cx, cy + arm), px * 0.15, p.on_accent);
+                let from = left + side + 6.0 * f;
+                self.renderer.text(pixmap, &label, from, cy, x + w - 2.0 * f - from, px, text_color);
+                continue;
+            }
             let icon_drawn = self.draw_icon(pixmap, &label, x, y, w, h, f, fill, text_color);
             if !icon_drawn && !label.is_empty() {
                 // A shipped emoji SVG beats the font's missing glyph.
@@ -4323,6 +4502,10 @@ impl App {
         }
 
         if let (Some(place), Some(menu)) = (self.language_menu_place(), &self.language_menu) {
+            menu.paint(&mut self.renderer, pixmap, &p, place, f, font_px * 0.72);
+        }
+
+        if let (Some(place), Some(menu)) = (self.word_menu_place(), &self.word_menu) {
             menu.paint(&mut self.renderer, pixmap, &p, place, f, font_px * 0.72);
         }
 
@@ -4767,6 +4950,15 @@ impl App {
             self.dirty = true;
             return;
         }
+        if self.word_menu.is_some() {
+            let armed = self.word_menu_cell(self.pointer_pos);
+            self.word_menu = self.word_menu.take().filter(|_| armed.is_some());
+            if let Some(menu) = &mut self.word_menu {
+                menu.armed = armed;
+            }
+            self.dirty = true;
+            return;
+        }
         // The layout switcher is a persistent popup: pressing a cell
         // arms it (its only highlight), releasing applies; pressing
         // anywhere else dismisses — the press is consumed either way.
@@ -4956,10 +5148,14 @@ impl App {
                     self.cancel_clipboard_timer();
                     self.dirty = true;
                     self.send(vec![Output::Text(text)]);
+                } else if let Some(word) = self.personal_in_slot(i) {
+                    // The user's own: holding it asks whether to remove it.
+                    self.start_hold(0, 0, HoldKind::Suggestion(i, word));
                 } else {
                     self.accept_suggestion(i);
                 }
             }
+            Target::Suggestion(i) if button == BTN_RIGHT => self.open_word_menu(i),
             Target::Esc if button == BTN_LEFT => {
                 let out = self.typing.key(&layout::ESC, false, self.keymap.as_mut());
                 self.send(out);
@@ -5320,6 +5516,7 @@ impl App {
         self.clip_menu = None;
         self.mode_menu = None;
         self.language_menu = None;
+        self.word_menu = None;
         self.popup = None;
         self.tutorial = Some(0);
         self.tutorial_press = None;
@@ -5484,6 +5681,12 @@ impl App {
                 // The move grip's hold opened the switcher — its tap does
                 // nothing (it isn't `rows[0][0]`'s key).
                 HoldKind::Layout => {}
+                // Not if the strip changed in the meantime.
+                HoldKind::Suggestion(slot, word) => {
+                    if self.hit(self.pointer_pos) == Some(Target::Suggestion(slot)) && self.personal_in_slot(slot) == Some(word) {
+                        self.accept_suggestion(slot);
+                    }
+                }
                 // Without a second layout, the menu is all there is.
                 HoldKind::Language if on_key && self.can_switch_layout() => {
                     self.feedback.tick();
@@ -5512,6 +5715,12 @@ impl App {
             && self.language_cell(self.pointer_pos) == Some(cell)
         {
             self.pick_language(cell);
+        }
+        if let Some(cell) = self.word_menu.as_mut().and_then(|menu| menu.armed.take())
+            && self.word_menu_cell(self.pointer_pos) == Some(cell)
+            && let Some(word) = self.word_menu.take().and_then(|menu| menu.pick(cell))
+        {
+            self.remove_personal(&word);
         }
         // A pick goes out instead of the held-back press; back on the key
         // commits the press as a tap; off both is an escape — nothing.
@@ -5602,6 +5811,7 @@ impl App {
         self.popup = None;
         self.mode_menu = None;
         self.language_menu = None;
+        self.word_menu = None;
         self.clip_menu = None;
         self.clip_down = None;
         self.tutorial_press = None;
@@ -6337,7 +6547,11 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Leave { .. } => {
                     self.clip_down = None;
-                    if self.mode_menu.take().is_some() || self.language_menu.take().is_some() || self.clip_menu.take().is_some() {
+                    if self.mode_menu.take().is_some()
+                        || self.language_menu.take().is_some()
+                        || self.word_menu.take().is_some()
+                        || self.clip_menu.take().is_some()
+                    {
                         self.dirty = true;
                     }
                     if self.drag.is_none() {

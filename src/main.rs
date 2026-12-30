@@ -18,6 +18,7 @@ mod layout;
 mod login;
 mod modifiers;
 mod pen;
+mod personal;
 mod plasma_keyboard;
 mod predict;
 mod render;
@@ -32,6 +33,7 @@ mod typing;
 mod uinput;
 mod vocabulary;
 mod word_files;
+mod word_menu;
 
 pub enum Msg {
     Toggle,

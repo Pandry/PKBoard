@@ -74,7 +74,7 @@ def keymap(layout):
 class Display:
     """One private Wayland display per test. Supports only NebulaKeys' required requests."""
 
-    def __init__(self, exe, data, layout="us", config="", screen=None, env=None, dictionaries=None, plasma=None, layouts=0, panel=False):
+    def __init__(self, exe, data, layout="us", config="", screen=None, env=None, dictionaries=None, plasma=None, layouts=0, panel=False, copied=None, files=None):
         self.tmp = tempfile.TemporaryDirectory(prefix="pk-test-")
         self.home = Path(self.tmp.name)
         self.out = self.home / ".local/share/nebulakeys"
@@ -83,6 +83,13 @@ class Display:
         (self.out / "tutorial-seen").touch()
         for name in ["words.txt", "next.txt", "words.it.txt", "next.it.txt"]:
             shutil.copyfile(Path(data) / name, self.out / name)
+        # What an earlier run left, readable by all.
+        for name, text in (files or {}).items():
+            if text is None:
+                (self.out / name).mkdir()
+                continue
+            (self.out / name).write_text(text, encoding="utf-8")
+            (self.out / name).chmod(0o644)
         # Dictionaries of the computer the tests run on stay out of them.
         (self.home / "hunspell").mkdir()
         for name, text in (dictionaries or {}).items():
@@ -93,8 +100,8 @@ class Display:
         # pinned off so a sentence start can't arm Shift mid-test. A test's
         # own config line still wins: later assignments override.
         cfg.write_text("auto_caps = false\n" + config)
-        # A bus with KDE's layout switcher and screen locker, or none.
-        self.bus = fakebus.KdeBus(self.home / "no-bus", layouts) if layouts or panel else None
+        # A bus with KDE's layout switcher, screen locker and clipboard, or none.
+        self.bus = fakebus.KdeBus(self.home / "no-bus", layouts, copied) if layouts or panel or copied else None
         # KDE's own on-screen keyboard's settings, or none.
         if plasma is not None:
             self.choose_in_kde(plasma)
@@ -3166,6 +3173,249 @@ def run_checks(binary, data):
         t.focus()
         t.choose_in_kde("[General]\nenabledLocales=en_US,it_IT\n")
         check("A change on KDE's page counts at once", both(t), mixed)
+
+    # Words the user adds from the strip. "add" is the slot that offers it.
+    def personal(t):
+        path = t.out / "personal.txt"
+        return path.read_text() if path.exists() else None
+
+    def offered(t):
+        return "add" in t.hits()
+
+    for touch in SOURCES:
+        by = source_of(touch)
+        with app() as t:
+            t.focus("ask ")
+            for typed in ["Z", "Zo", "Zor", "Zorp", "Zorpi"]:
+                t.click(typed[-1].lower(), right=typed == "Z")
+                t.report("ask " + typed)
+            check(f"An unknown word is offered, and nothing kept yet, {by}", (offered(t), personal(t)), (True, None))
+            t.events.clear()
+            t.click("add", touch=touch)
+            t.report("ask Zorpi ")
+            check(f"A tap keeps the word and adds it, {by}", (t.events, personal(t)), ([("text", " ")], "Zorpi\n"))
+            check(f"The list is private, {by}", (t.out / "personal.txt").stat().st_mode & 0o777, 0o600)
+            t.events.clear()
+            t.type("zorpi", "ask Zorpi ")
+            check(f"It is no longer offered, {by}", offered(t), False)
+            t.events.clear()
+            for left in ["zorp", "zor"]:
+                t.click("bk")
+                t.report("ask Zorpi " + left)
+            t.click(0, touch=touch)
+            check(f"It completes like any word, {by}", t.events[-1], ("text", "Zorpi "))
+            t.report("ask Zorpi Zorpi ")
+            t.type("yes ", "ask Zorpi Zorpi ")
+            # Hold it in the strip to take it out again. Letting go, or a
+            # press where it was held, removes nothing.
+            t.type("zor", "ask Zorpi Zorpi yes ")
+            t.events.clear()
+            t.click(0, hold=0.65, touch=touch)
+            check(f"Holding it asks, and types nothing, {by}", ("word:1" in t.hits(), t.events), (True, []))
+            t.click(0, touch=touch)
+            t.run(0.1)
+            check(f"Elsewhere is no, {by}", ("word:1" in t.hits(), t.events, personal(t)), (False, [], "Zorpi\n"))
+            t.click(0, hold=0.65, touch=touch)
+            t.click("word:0", touch=touch)
+            check(f"Keep keeps it, {by}", ("word:1" in t.hits(), personal(t)), (False, "Zorpi\n"))
+            if touch:
+                t.click(0, hold=0.65, touch=True)
+            else:
+                t.click(0, right=True)
+            t.click("word:1", touch=touch)
+            t.run(0.1)
+            check(f"Remove removes it, {by}", ("word:1" in t.hits(), personal(t)), (False, ""))
+            learned = t.save()
+            check(f"And what was learned of it, {by}", "Zorpi" in str(learned), False)
+
+    with app(config=swiping) as t:
+        t.focus("ask ")
+        t.type("zorpi", "ask ")
+        t.click("add")
+        t.report("ask zorpi ")
+        t.events.clear()
+        swipe(t, "zorpi")
+        check("An added word can be swiped", texts(t), ["zorpi "])
+        t.report("ask zorpi zorpi ")
+        t.click(".")
+        t.report("ask zorpi zorpi.")
+        check("Its use is learned", "zorpi 2" in t.save().get("learned.txt", []), True)
+        # Edited by hand while the keyboard was hidden.
+        (t.out / "personal.txt").write_text("# mine\nzorpi\nquuxy")
+        t.command("--forget")
+        t.command("--show")
+        t.run(0.4)
+        t.entered = False
+        t.events.clear()
+        t.focus()
+        t.type("quu")
+        t.click(0)
+        check("A word added by hand counts", t.events[-1], ("text", "xy "))
+        t.run(0.1)
+        check("Forgetting what was learned keeps your words", personal(t), "# mine\nzorpi\nquuxy")
+
+    # Where a language's word counts, and where a password could be.
+    with app() as t:
+        t.focus()
+        t.type("zorp")
+        check("A field that shows its text gets the offer", offered(t), True)
+        t.click("numpad")
+        check("Not the number pad's only slot", offered(t), False)
+        t.click("numpad")
+        t.click("add")
+        check("At a sentence start the capital isn't kept", personal(t), "zorp\n")
+    for title, setup in [("a password field", {"purpose": 8}), ("a field that never shows its text", {"purpose": 0})]:
+        with app() as t:
+            t.focus(**setup)
+            for i, letter in enumerate("zorp"):
+                t.click(letter)
+                if setup["purpose"]:
+                    t.report("zorp"[: i + 1])
+            check(f"Nothing is offered in {title}", offered(t), False)
+    for off in ["suggestions", "learning"]:
+        with app(config=f"{off} = false\n") as t:
+            t.focus()
+            t.type("zorp")
+            check(f"Nothing is offered with {off} off", offered(t), False)
+    with app(env={"NK_GREETER": "1"}) as t:
+        t.focus()
+        t.type("zorp")
+        check("Nothing is offered on the login screen", (offered(t), personal(t)), (False, None))
+    # A folder can't be read as a file, and trying is logged.
+    tried = []
+    for env in [{}, {"NK_GREETER": "1"}]:
+        with app(env=env, files={"personal.txt": None}) as t:
+            t.focus()
+            tried.append("could not read your own words" in (t.home / "status").read_text())
+    check("The login screen doesn't read the user's words", tried, [True, False])
+    with app() as t:
+        t.focus()
+        t.type_late("zorpi")
+        check("A field that reports a key late gets the offer", offered(t), True)
+    # A terminal may report what is on its prompt, but not a password: sudo
+    # doesn't show it.
+    with app() as t:
+        t.focus("password: ")
+        for letter in "zorp":
+            t.click(letter)
+            t.report("password: ")
+        check("Nor what the field doesn't show", offered(t), False)
+    # Ordinary words are unknown too, until their last letter.
+    with app() as t:
+        t.focus()
+        shown, text = [], ""
+        for word in "i think we should probably meet tomorrow because the weather looks better".split():
+            for typed in [word[: i + 1] for i in range(len(word))] + [word + " "]:
+                t.click(typed[-1])
+                t.report(text + typed)
+                if offered(t):
+                    shown.append(typed)
+            text += word + " "
+        check("Nothing is offered while writing what is known", shown, [])
+    # "tomo" can still become "tomorrow", until a space ends it.
+    for touch in [False, True]:
+        by = "touch" if touch else "mouse"
+        with app() as t:
+            t.focus("ask ")
+            t.type("tomo", "ask ")
+            begun = offered(t)
+            t.type(" ", "ask tomo")
+            t.events.clear()
+            check(f"A word that begins another is offered once it is finished, {by}", (begun, offered(t)), (False, True))
+            t.click("add", touch=touch)
+            check(f"... and added without typing more, {by}", (t.events, personal(t), offered(t)), ([], "tomo\n", False))
+    # The best completion's place stays its own, and a typo's is another.
+    with app() as t:
+        t.focus("ask ")
+        t.type("weath", "ask ")
+        best = t.pos(0)
+        t.type("w", "ask weath")
+        t.point(*best)
+        t.press_again()
+        left, _ = t.pos("add")
+        check("The offer is far from the best completion", (offered(t), personal(t), left - best[0] > 100 * 256), (True, None, True))
+    places = []
+    for learning in ["true", "false"]:
+        with app(config=f"learning = {learning}\n", files={"personal.txt": "zorpone\nzorpo\n"}) as t:
+            private = (t.out / "personal.txt").stat().st_mode & 0o777
+            t.focus("ask ")
+            t.click("z", right=True)
+            t.report("ask Z")
+            t.type("orpo", "ask Z")
+            places.append((offered(t), t.pos(0)))
+    check("The list is private from the start", private, 0o600)
+    check("An offer moves no other word", (places[0][0], places[1][0], places[0][1] == places[1][1]), (True, False, True))
+    with app(copied="something") as t:
+        t.focus("ask ")
+        t.type("zorp", "ask ")
+        t.run(0.3)
+        t.click("add")
+        check("A word can be added next to the paste chip", personal(t), "zorp\n")
+    with app() as t:
+        t.focus("ask world", pos=4)
+        for typed in ["z", "zo", "zor", "zorp"]:
+            t.click(typed[-1])
+            t.report(f"ask {typed}world", pos=4 + len(typed))
+        check("Nothing is offered right before other letters", offered(t), False)
+        t.focus("ask  world", pos=4)
+        for typed in ["z", "zo", "zor", "zorp"]:
+            t.click(typed[-1])
+            t.report(f"ask {typed} world", pos=4 + len(typed))
+        check("But before a space", offered(t), True)
+    # A line that can't be read costs neither itself nor the others.
+    with app() as t:
+        path = t.out / "personal.txt"
+        path.write_bytes(b"zanziba\nNicol\xf2\n")
+        t.save()
+        t.command("--show")
+        t.run(0.4)
+        t.entered = False
+        t.focus("ask ")
+        t.type("zanzib", "ask ")
+        t.click(0)
+        completed = t.events[-1]
+        t.report("ask zanziba ")
+        t.type("zorp", "ask zanziba ")
+        t.click("add")
+        check("A line in another encoding is kept", (completed, path.read_bytes()), (("text", "a "), b"zanziba\nNicol\xf2\nzorp\n"))
+    # Taken out of what was learned in every language, in use or not. Only by
+    # a press and release on Remove, and not if the question was gone.
+    old = {"personal.txt": "zorpone\n", "learned.de.txt": "zorpone 4\nhaus 2\n", "learned_next.de.txt": "zorpone haus 2\n"}
+    with app(files=old) as t:
+        t.focus("ask ")
+        t.type("zorp", "ask ")
+        t.events.clear()
+        hold(t, 0)
+        t.point(*t.pos("space"))
+        release(t)
+        check("Letting go elsewhere takes no word", t.events, [])
+        t.click(0, hold=0.65)
+        asked = "word:1" in t.hits()
+        t.command("--hide")
+        t.command("--show")
+        t.run(0.4)
+        check("The question doesn't outlast the keyboard", (asked, "word:1" in t.hits()), (True, False))
+        t.entered = False
+        t.focus("ask ")
+        t.type("zorp", "ask ")
+        t.click(0, right=True)
+        # What the mouse has pressed there isn't let go by a pen.
+        hold(t, "word:1")
+        t.pen_move(*t.pos("a"))
+        release(t)
+        t.pen_away()
+        t.run(0.1)
+        check("A pen nearby removes no word", personal(t), old["personal.txt"])
+        if "word:1" not in t.hits():
+            t.click(0, right=True)
+        t.click("word:1")
+        t.run(0.1)
+        left = [(t.out / name).read_text() for name in old]
+        check("Removing a word forgets it in every language", left, ["", "haus 2\n", ""])
+    with app() as t:
+        t.focus("see nebulakeys.")
+        t.type("zorp", "see nebulakeys.")
+        check("Nor the end of an address", offered(t), False)
 
     # Purpose 8 is a password.
     for purpose, kept in [(8, False), (0, True)]:

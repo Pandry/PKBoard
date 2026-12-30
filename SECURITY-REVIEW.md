@@ -124,7 +124,7 @@ The pinned hashes don't update themselves. Renew them now and then, or pinned im
 
 - Custom commands, links and apps can't be started from the lock or login screen.
 - The clipboard paste button never shows the copied text.
-- Words are only learned from fields known not to be passwords, and only if they are in the dictionary.
+- Words are only learned from fields known not to be passwords, and only if they are in the dictionary or the user added them with a tap. The strip offers that, and so shows what is typed, only in the same fields. Terminals built on xterm.js (VS Code's and others) type into a hidden text field that can't be told from an ordinary one: a password typed there may show in the strip, and dictionary words in it may be learned. The README says so.
 - The debug log hides what was typed.
 
 ## Checks

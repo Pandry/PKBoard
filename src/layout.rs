@@ -207,8 +207,22 @@ const EMPTY_SLOT_W: f32 = 0.75;
 
 /// Suggestion slot widths for a `span` of key units, from each slot's
 /// wanted `width` (0 for empty): the empties hold `EMPTY_SLOT_W` and
-/// the rest split what's left proportionally to their content.
+/// the rest split what's left proportionally to their content. The last of
+/// several always has the same share: a word to add comes and goes there, and
+/// must neither move the others nor spread to where one of them was.
 fn slot_widths(span: f32, width: &[f32]) -> Vec<f32> {
+    if let [others @ .., _] = width
+        && !others.is_empty()
+    {
+        let last = span / width.len() as f32;
+        let mut widths = sized_to_content(span - last, others);
+        widths.push(last);
+        return widths;
+    }
+    sized_to_content(span, width)
+}
+
+fn sized_to_content(span: f32, width: &[f32]) -> Vec<f32> {
     let (filled, empty): (f32, usize) = width.iter().fold((0.0, 0), |(f, e), &w| if w > 0.0 { (f + w, e) } else { (f, e + 1) });
     if filled <= 0.0 {
         return vec![span / width.len().max(1) as f32; width.len()];
@@ -1269,14 +1283,12 @@ mod tests {
     #[test]
     fn suggestion_slots_size_to_content() {
         // Empty slots hold a control's width; the ones with text split
-        // the rest of the span proportionally to it.
-        let sugg = [0.0, 2.0, 5.0, 0.0, 1.0];
+        // the rest of the span proportionally to it, but for the last.
         let span = 10.0;
-        let ws = super::slot_widths(span, &sugg);
-        assert_eq!(ws[0], super::EMPTY_SLOT_W);
-        assert_eq!(ws[3], super::EMPTY_SLOT_W);
-        let filled: f32 = [ws[1], ws[2], ws[4]].iter().sum();
-        assert!((filled - (span - 2.0 * super::EMPTY_SLOT_W)).abs() < 1e-4);
+        let ws = super::slot_widths(span, &[0.0, 2.0, 5.0, 0.0, 1.0]);
+        assert_eq!(ws, super::slot_widths(span, &[0.0, 2.0, 5.0, 0.0, 0.0]));
+        assert_eq!((ws[0], ws[3], ws[4]), (super::EMPTY_SLOT_W, super::EMPTY_SLOT_W, 2.0));
+        assert!((ws.iter().sum::<f32>() - span).abs() < 1e-4);
         assert!((ws[1] * 2.5 - ws[2]).abs() < 1e-4, "proportional: {ws:?}");
         // Nothing with text: equal shares, as before.
         let ws = super::slot_widths(span, &[0.0; 5]);

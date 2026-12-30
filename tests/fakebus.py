@@ -1,5 +1,5 @@
-"""A D-Bus session bus with two services: KDE's keyboard layouts and its
-screen locker.
+"""A D-Bus session bus with three services: KDE's keyboard layouts, its
+screen locker and its clipboard.
 
 Just enough of the protocol for what the keyboard asks them, so the smoke
 test needs neither dbus-daemon nor a D-Bus library. Every other service is
@@ -64,14 +64,15 @@ def parse(data):
 
 class KdeBus:
     """Listens on `path` until closed. `group` is the layout in use, of
-    `count`; without any, only the screen locker is there."""
+    `count`. Without any, or without `copied` text, that service is missing;
+    the screen locker is always there."""
 
     LOCKER = "org.freedesktop.ScreenSaver"
 
-    def __init__(self, path, count):
-        self.group, self.count, self.calls = 0, count, []
+    def __init__(self, path, count, copied=None):
+        self.group, self.count, self.calls, self.copied = 0, count, [], copied
         self.locked = False
-        self.names = [self.LOCKER, *(["org.kde.keyboard"] if count else [])]
+        self.names = [self.LOCKER, *(["org.kde.keyboard"] if count else []), *(["org.kde.klipper"] if copied else [])]
         self.connections, self.sending = [], threading.Lock()
         self.listener = socket.socket(socket.AF_UNIX)
         self.listener.bind(str(path))
@@ -156,6 +157,8 @@ class KdeBus:
             elif method == "switchToNextLayout":
                 self.group = (self.group + 1) % self.count
                 reply = ("", b"")
+            elif method == "getClipboardContents":
+                reply = ("s", string(self.copied))
             elif method == "GetActive":
                 reply = ("b", struct.pack("<I", self.locked))
         to = [(5, "u", serial), (7, "s", OWNER if ours else "org.freedesktop.DBus")]

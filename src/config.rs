@@ -271,12 +271,12 @@ pub fn system_data_dirs() -> [PathBuf; 2] {
 /// Write via a temporary file and rename, so a crash or kill mid-write never
 /// leaves a truncated file behind. Only the user can read it: learned words
 /// say something about what was typed.
-pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+pub fn write_atomic(path: &std::path::Path, text: impl AsRef<[u8]>) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     // A leftover one could have wider permissions.
     let _ = fs::remove_file(&tmp);
     let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-    file.write_all(text.as_bytes())?;
+    file.write_all(text.as_ref())?;
     drop(file);
     fs::rename(&tmp, path)
 }

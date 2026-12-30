@@ -22,11 +22,13 @@ const UNKNOWN: f32 = -16.0;
 pub struct Vocabulary {
     /// The order only settles draws.
     parts: Vec<(Language, Predictor)>,
+    /// The user's own words, which every language gets.
+    personal: Vec<String>,
 }
 
 impl Vocabulary {
     pub fn new(language: Language, words: Predictor) -> Self {
-        Vocabulary { parts: vec![(language, words)] }
+        Vocabulary { parts: vec![(language, words)], personal: Vec::new() }
     }
 
     pub fn has(&self, language: Language) -> bool {
@@ -41,6 +43,7 @@ impl Vocabulary {
         if !self.has(language) {
             self.save();
             dictionary.load_learned();
+            dictionary.set_personal(&self.personal);
             self.parts.push((language, dictionary));
         }
     }
@@ -56,6 +59,28 @@ impl Vocabulary {
             self.parts.retain(|(language, _)| place(*language).is_some());
             self.parts.sort_by_key(|(language, _)| place(*language));
         }
+    }
+
+    /// The user's own words from now on.
+    pub fn set_personal(&mut self, words: &[String]) {
+        self.personal = words.to_vec();
+        self.each(|part| part.set_personal(words));
+    }
+
+    /// Whether a language has `word`, or the user added it.
+    pub fn knows(&self, word: &str) -> bool {
+        self.parts.iter().any(|(_, words)| words.knows(word))
+    }
+
+    /// Whether `typed` can still become a word of one of the languages.
+    pub fn continues(&self, typed: &str) -> bool {
+        self.parts.iter().any(|(_, words)| words.continues(typed))
+    }
+
+    /// What stands before the word itself in `typed`: "l'" in "l'acqua".
+    pub fn joined<'a>(&self, typed: &'a str) -> &'a str {
+        let end = typed.rfind('\'').map_or(0, |at| at + 1);
+        if self.joins(&typed[..end]) { &typed[..end] } else { "" }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -130,6 +155,11 @@ impl Vocabulary {
         self.each(|words| words.learn_pair(previous, word));
     }
 
+    /// Forget that `word` was ever used.
+    pub fn unlearn(&mut self, word: &str) {
+        self.each(|words| words.unlearn(word));
+    }
+
     pub fn set_use_learned(&mut self, on: bool) {
         self.each(|words| words.set_use_learned(on));
     }
@@ -187,7 +217,7 @@ mod tests {
     }
 
     fn vocabulary(codes: &[&str], learned: &Path) -> Vocabulary {
-        Vocabulary { parts: codes.iter().map(|code| part(code, learned)).collect() }
+        Vocabulary { parts: codes.iter().map(|code| part(code, learned)).collect(), personal: Vec::new() }
     }
 
     fn both() -> Vocabulary {
@@ -224,7 +254,7 @@ mod tests {
         };
         let parts = parts.iter().map(read).collect();
         std::fs::remove_dir_all(&dir).unwrap();
-        Vocabulary { parts }
+        Vocabulary { parts, personal: Vec::new() }
     }
 
     /// English counts are from ten thousand times more text than Italian ones.
@@ -326,6 +356,31 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(learned, ["come 1\nworld 1\n", "acqua 1\ncome 1\n", "", "come stai 1\n"]);
         assert_eq!((forgot, left.as_str()), (Ok(()), ""));
+    }
+
+    #[test]
+    fn your_own_words_are_in_every_language() {
+        let none = Path::new("/nonexistent");
+        let mut words = vocabulary(&["en"], none);
+        assert!(words.knows("dont") && !words.knows("Pandolfi") && !words.knows("buongiorno"));
+        words.set_personal(&["Pandolfi".to_string()]);
+        let (it, italian) = part("it", none);
+        // One that is loaded later gets them too.
+        words.add(it, italian);
+        assert!(words.parts.iter().all(|(_, words)| words.knows("pandolfi")) && words.knows("buongiorno"));
+        assert_eq!(strip(&words, "pando", None)[0], "Pandolfi");
+        // Offered once, though both have it.
+        assert_eq!(strip(&words, "pando", None).iter().filter(|word| *word == "Pandolfi").count(), 1);
+        for before in ["hello", "ciao"] {
+            for _ in 0..30 {
+                words.learn_pair(before, "Pandolfi");
+            }
+            assert_eq!(words.next_words(before, 1), ["Pandolfi"]);
+        }
+        let letters = qwerty();
+        let path = draw(&letters, "pandolfi", 0.0, &mut Noise(7));
+        assert_eq!(words.swipe(&path, &letters, "", None, 1), ["Pandolfi"]);
+        assert_eq!((words.joined("l'acqua"), words.joined("don't"), words.joined("acqua")), ("l'", "", ""));
     }
 
     #[test]

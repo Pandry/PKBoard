@@ -30,7 +30,7 @@ Item {
     Kirigami.PromptDialog {
         id: forgetDialog
         title: i18n("Forget learned words")
-        subtitle: i18n("Clear the words and word pairs NebulaKeys learned from your typing? Suggestions go back to the built-in dictionary.")
+        subtitle: i18n("Clear the words and word pairs NebulaKeys learned from your typing? Suggestions go back to the built-in dictionary. The words you added yourself stay: hold one in the strip to remove it.")
         standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
         onAccepted: kcm.forgetLearned()
     }
@@ -53,6 +53,7 @@ Item {
         }
         FormCard.FormCheckDelegate {
             text: i18n("Learn from my typing")
+            description: i18n("Also offers to add the words it doesn't know: tap one marked + in the strip.")
             enabled: kcm.settings.suggestions === true
             checked: kcm.settings.learning === true
             onToggled: kcm.set("learning", checked)

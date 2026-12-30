@@ -25,7 +25,8 @@ It is a fork of [PointKeys](https://github.com/dlnkd/pointkeys) by dlnkd, with d
 - **Word suggestions,** ranked by how common the word is and by what you type. They fill the strip from the middle out, and a suggestion keeps its place while you keep typing, so it doesn't move away from the pointer.
 - **Next-word suggestions.** After a word and a space, it shows words that often come next, such as "to", "many" and "much" after "how". It also learns which words you type after which. If none of them is the word you want, start typing it: completions that often follow the previous word come first.
 - **Your languages, several at once.** Suggestions and swipe typing use all your languages together, so you can write Italian and English without switching (see [Your languages](#your-languages)). English and Italian have a word list of their own. Other languages use the Hunspell dictionary your distribution installs (such as `hunspell-de` or `hunspell-fr`), which doesn't say how common a word is, so suggestions start out rougher and get better as you type.
-- Only dictionary words are learned, and only in text fields that tell NebulaKeys what kind of field they are and what text is in them, once that text shows the word. So nothing is learned in a password field, or in a terminal, where a password at a `sudo` or `ssh` prompt looks like any other text. That needs NebulaKeys to be KWin's virtual keyboard: without it, nothing is learned. Nothing is learned on the lock screen either, or with **Suggest words as I type** off. Turn off **Learn from my typing** in the settings (Typing tab) for suggestions from the built-in dictionary only: nothing new is learned, and what was learned is kept but not used. **Forget learned words** clears it.
+- **Your own words.** Type a word NebulaKeys doesn't know and tap it at the right of the strip: from then on it is suggested, swiped and learned like any other, in all your languages (see [Your own words](#your-own-words)).
+- Only words from the dictionary, and the ones you added, are learned, and only in text fields that tell NebulaKeys what kind of field they are and what text is in them, once that text shows the word. So nothing is learned in a password field, or in a terminal such as Konsole, where a password at a `sudo` or `ssh` prompt looks like any other text. **Terminals inside other apps can be an exception:** those of VS Code and other apps built on xterm.js type into a hidden text field, which looks like an ordinary one. Turn off learning before you type a password there. That needs NebulaKeys to be KWin's virtual keyboard: without it, nothing is learned. Nothing is learned on the lock screen either, or with **Suggest words as I type** off. Turn off **Learn from my typing** in the settings (Typing tab) for suggestions from the built-in dictionary and your own words only: nothing new is learned or offered, and what was learned is kept but not used. **Forget learned words** clears it, but not the words you added yourself.
 - **Smart typing:** the first letter of a sentence is capitalized for you, and a double space types `.` and starts the next word with a capital.
 - **Emoji picker** — tap ☺ in the strip. The categories are on the left, and your recently used come first.
 - **Clipboard:** tap 📋 in the strip for a picker of your recent copies — tap one to paste it. Hold 📋 to open the System Clipboard. After you copy, the strip also shows a chip with the text for a minute; tap it to paste.
@@ -131,6 +132,20 @@ There are two separate things: the **languages** whose words are suggested and s
 
 Choosing a language adds its words, not its keys: on a US layout, swipe `perche` for "perché", or hold a letter for its accents. The 🌐 key isn't on the lock screen or the login screen.
 
+### Your own words
+
+When you type a word that none of your languages has, such as a name, the rightmost place in the strip shows it with a **+**: from the third letter, once no word it knows starts like that, or else after the space that ends it. So "Pandolfi" is offered while you type it, and "tomo", which could still become "tomorrow", after the space.
+
+| To do this | Do this |
+|---|---|
+| Add the word | Tap it. It stays as you typed it, with a space after it, and is saved. Nothing is saved without that tap. |
+| Take one out again | **Hold** it in the strip (or right-click it), then tap **Remove**. That also forgets every use of it. |
+| Edit them all | They are in `~/.local/share/nebulakeys/personal.txt`, one per line, for all your languages together. Changes count the next time the keyboard opens. Lines that aren't words, such as `# names`, are ignored and kept. The file can be a link to one elsewhere. |
+
+- **What can be added:** 2 to 24 letters, with apostrophes between them. Not what has digits or symbols in it, nor a part of an address or a path. With a hyphen, as in "Jean-Luc", each part is a word of its own, and an article before it ("l'") is left out. A word that only lacks its accents ("perche") isn't offered: tap "perché" instead.
+- **Capitals:** "Pandolfi" keeps its capital, except at the start of a sentence, where every word has one. If you added it there, it is offered again when you write it with a capital in the middle of a sentence. More than five letters all in capitals are saved in lowercase.
+- **Passwords:** the strip shows what you type only where words can be learned: never in a password field, on the lock or login screen, with suggestions or **Learn from my typing** off, or in a field that doesn't show NebulaKeys its text, such as Konsole. A terminal inside another app, such as VS Code's, can look like an ordinary text field: there a password you type at a `sudo` prompt **may show in the strip**. Only a tap adds it to your words, but any dictionary word in it can be learned, so turn learning off first.
+
 ### Panes and the clipboard
 
 | To do this | Do this |
@@ -170,7 +185,7 @@ Everything else — theme, opacity, docked layout, adaptive panes, the top row, 
 
 Settings are saved in `~/.config/nebulakeys/config`: position, size, mode, opacity, suggestions, learning, languages, hiding password keys, the top row, adaptive panes, smart typing, gesture toggles, theme, accent color, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
 
-What it learns is saved in `~/.local/share/nebulakeys` (or `$XDG_DATA_HOME/nebulakeys`): words you type in `learned.txt`, and pairs of words in `learned_next.txt`. Languages other than English have their own, such as `learned.it.txt`. A word that two of your languages share is learned in both.
+What it learns is saved in `~/.local/share/nebulakeys` (or `$XDG_DATA_HOME/nebulakeys`): words you type in `learned.txt`, and pairs of words in `learned_next.txt`. Languages other than English have their own, such as `learned.it.txt`. A word that two of your languages share is learned in both. The words you added yourself are in `personal.txt`.
 
 If a monitor change leaves the keyboard off the screen, it moves back onto the screen, and gets smaller if needed.
 
@@ -278,6 +293,8 @@ Your settings, themes and learned words are kept. To remove them too, delete `~/
 | `src/language_menu.rs` | The menu that chooses languages on the keyboard |
 | `src/word_files.rs` | Finds and loads each language's word lists |
 | `src/vocabulary.rs` | The words of all languages in use as one list, ranked together |
+| `src/personal.rs` | The words you added: what can be added, and their file |
+| `src/word_menu.rs` | The question before one of them is removed |
 | `src/hunspell.rs` | Reads the words of an installed Hunspell dictionary |
 | `src/pen.rs` | What a pen does, worked out from what the compositor reports about it, and what it may press |
 | `src/app/pen_input.rs` | Asks Wayland for pens, and passes what they do to the handlers in `app.rs` |

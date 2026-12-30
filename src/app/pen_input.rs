@@ -96,6 +96,7 @@ impl App {
             || self.tutorial_press.is_some()
             || self.mode_menu.as_ref().is_some_and(|menu| menu.selected.is_some())
             || self.language_menu.as_ref().is_some_and(|menu| menu.armed.is_some())
+            || self.word_menu.as_ref().is_some_and(|menu| menu.armed.is_some())
     }
 
     /// End the pen's press without the click a release would make.

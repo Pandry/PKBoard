@@ -710,9 +710,27 @@ impl Focus {
             || (reported && field_shows(before, before, words))
     }
 
+    /// See `Sink::before_word`.
+    fn before_word(&self, word: &str, space: &str) -> Option<String> {
+        let mut text = self.expected_before()?;
+        let start = text.strip_suffix(space)?.strip_suffix(word)?.len();
+        text.pop()?;
+        if text.len() <= start || !self.before_cursor()?.starts_with(&text) {
+            return None;
+        }
+        text.truncate(start);
+        Some(text)
+    }
+
     fn before_cursor(&self) -> Option<&str> {
         self.text.as_deref().and_then(|t| t.get(..self.cursor))
     }
+}
+
+/// Whether a sentence starts after `before`: it is empty, ends in a newline,
+/// or ends in a sentence mark and a space.
+pub fn starts_sentence(before: &str) -> bool {
+    before.is_empty() || before.ends_with('\n') || before.ends_with(". ") || before.ends_with("! ") || before.ends_with("? ")
 }
 
 /// Whether a field shows `words` (a word, or the word before it and the
@@ -773,13 +791,13 @@ impl Sink {
     /// field hasn't shown its text.
     pub fn at_sentence_start(&self) -> bool {
         let Some(text) = &self.focus.text else { return false };
-        let before = text.get(..self.focus.cursor.min(text.len())).unwrap_or("");
-        before.is_empty() || before.ends_with('\n') || before.ends_with(". ") || before.ends_with("! ") || before.ends_with("? ")
+        starts_sentence(text.get(..self.focus.cursor.min(text.len())).unwrap_or(""))
     }
 
     /// Whether what is typed in the focused field may be learned: the field
     /// said what kind it is, so a password field would have said so, and it
-    /// reports its text, which a terminal never does. Without KWin's virtual
+    /// reports its text, which Konsole never does (xterm.js, the terminal of
+    /// VS Code, can: nothing sets its hidden text field apart). Without KWin's virtual
     /// keyboard slot no field does either.
     pub fn field_learnable(&self) -> bool {
         self.context.is_some() && self.focus.content.is_some() && self.focus.shows_text
@@ -818,6 +836,19 @@ impl Sink {
     /// `reported`: the field just reported its text (see `Focus::shows_words`).
     pub fn shows_words(&self, words: &[&str], reported: bool) -> bool {
         self.context.is_some() && self.focus.shows_words(words, reported)
+    }
+
+    /// The field's text before `word`, the last thing typed but for `space`,
+    /// if the field shows it: all but the last character, whose report may be
+    /// on its way. A terminal behind a field that seemed to have focus never
+    /// does.
+    pub fn before_word(&self, word: &str, space: &str) -> Option<String> {
+        self.focus.before_word(word, space)
+    }
+
+    /// The text after the cursor, as far as the field reported it.
+    pub fn after_cursor(&self) -> &str {
+        self.focus.text.as_deref().and_then(|text| text.get(self.focus.cursor.max(self.focus.anchor)..)).unwrap_or("")
     }
 
     /// A text field got focus.

@@ -3,8 +3,9 @@
 //! While you type the word after a finished one, completions that are likely
 //! next words come first.
 //!
-//! Only words already in the dictionary are learned, so nothing you type
-//! outside it (names, passwords, ...) is ever written to disk.
+//! Only words already in the dictionary, or added to it by you (see
+//! `personal`), are learned, so nothing else you type (a password, say) is
+//! ever written to disk.
 //!
 //! Each language has its own files. One without a word list of ours uses the
 //! installed Hunspell dictionary: that doesn't say how common a word is, so
@@ -30,12 +31,14 @@ struct Word {
     /// Display form, e.g. "don't", "I'm", "John".
     form: Box<str>,
     base: f32,
+    /// Added by the user (see `personal`).
+    personal: bool,
 }
 
 impl Word {
     fn new(form: &str, base: f32) -> Self {
         let key = unaccented(form);
-        Word { key: (key != form).then(|| key.into()), form: form.into(), base }
+        Word { key: (key != form).then(|| key.into()), form: form.into(), base, personal: false }
     }
 
     fn key(&self) -> &str {
@@ -52,7 +55,7 @@ struct Next {
 
 /// The share of all words that one of an unranked dictionary is taken to have
 /// next to another language's, as a logarithm: about what the words people
-/// type have. Its real share is unknown.
+/// type have. Its real share is unknown. The same goes for a word you added.
 const UNRANKED_SHARE: f32 = -8.0;
 
 /// A completion, and what to rank it by.
@@ -156,6 +159,31 @@ impl Predictor {
         predictor
     }
 
+    /// Have `words` besides the dictionary's, instead of the ones from the
+    /// last call. One that is in the dictionary already stays as it is there.
+    pub fn set_personal(&mut self, words: &[String]) {
+        if words.is_empty() && !self.words.iter().any(|word| word.personal) {
+            return;
+        }
+        let base = self.total + UNRANKED_SHARE;
+        let missing = |word: &&String| self.find(word).is_none_or(|i| self.words[i].personal);
+        let new: Vec<Word> = words.iter().filter(missing).map(|word| Word { personal: true, ..Word::new(word, base) }).collect();
+        // `next` goes by the places of the dictionary's words.
+        let mut placed: Vec<(Option<u32>, Word)> = (0..).map(Some).zip(std::mem::take(&mut self.words)).collect();
+        placed.retain(|(_, word)| !word.personal);
+        placed.extend(new.into_iter().map(|word| (None, word)));
+        placed.sort_by(|a, b| a.1.key().cmp(b.1.key()));
+        let moved: HashMap<u32, u32> = placed.iter().zip(0..).filter_map(|((old, _), new)| Some(((*old)?, new))).collect();
+        self.words = placed.into_iter().map(|(_, word)| word).collect();
+        let next = std::mem::take(&mut self.next).into_iter();
+        self.next = next
+            .filter_map(|(first, list)| {
+                let list = list.into_iter().filter_map(|next| Some(Next { word: *moved.get(&next.word)?, ..next }));
+                Some((*moved.get(&first)?, list.collect()))
+            })
+            .collect();
+    }
+
     /// Read `learned.txt` and `learned_next.txt`.
     pub fn load_learned(&mut self) {
         self.learned = fs::read_to_string(&self.paths.learned)
@@ -180,6 +208,21 @@ impl Predictor {
     /// Whether `typed` joins the next word without a space: "l'".
     pub fn joins(&self, typed: &str) -> bool {
         typed.ends_with('\'') && self.joining.contains(&typed.to_lowercase())
+    }
+
+    /// Whether the word is in the dictionary, or is one of its words with the
+    /// accents and apostrophes left out: "dont", "perche".
+    pub fn knows(&self, word: &str) -> bool {
+        let (_, word) = self.split_joining(word);
+        self.find(word).is_some() || (word.to_lowercase() == unaccented(word) && self.find_key(word).is_some())
+    }
+
+    /// Whether a word goes on from `typed`, with or without its accents.
+    pub fn continues(&self, typed: &str) -> bool {
+        let (_, typed) = self.split_joining(typed);
+        let key = unaccented(typed);
+        let i = self.words.partition_point(|w| w.key() < key.as_str());
+        self.words.get(i).is_some_and(|w| w.key().starts_with(&key))
     }
 
     /// "l'acqua" -> "l'" and "acqua". Most words have nothing before them.
@@ -376,6 +419,14 @@ impl Predictor {
         }
     }
 
+    /// Forget that `word` was ever used, as you no longer want it listed.
+    pub fn unlearn(&mut self, word: &str) {
+        self.learned.remove(word);
+        self.learned_next.remove(word);
+        self.learned_next.values_mut().for_each(|next| _ = next.remove(word));
+        self.dirty = true;
+    }
+
     /// Forget every learned word and pair, and write the empty lists now, so
     /// nothing learned survives on disk or in a later save.
     ///
@@ -422,6 +473,21 @@ pub fn learned_files(dir: &std::path::Path) -> Vec<PathBuf> {
         name.ends_with(".txt") && (name.starts_with("learned.") || name.starts_with("learned_next."))
     };
     fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).filter(learned).collect()
+}
+
+/// Take `word` out of the learned files in `dir`: the languages that aren't
+/// in use may have it too. The error names the file.
+pub fn unlearn_in_files(dir: &std::path::Path, word: &str) -> Result<(), String> {
+    for path in learned_files(dir) {
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        // "word count" or "previous word count".
+        let has = |line: &str| line.rsplit_once(' ').is_some_and(|(words, _)| words.split(' ').any(|found| found == word));
+        if text.lines().any(has) {
+            let left: String = text.split_inclusive('\n').filter(|line| !has(line.trim_end())).collect();
+            crate::config::write_atomic(&path, &left).map_err(|err| format!("{}: {err}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Delete the learned words and pairs in `dir`. The error names the file.
@@ -660,6 +726,43 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(saved, "schule 1\n");
         assert_eq!(left, ["words.xx.txt", "xx.aff", "xx.dic"]);
+    }
+
+    #[test]
+    fn a_word_you_added_is_like_any_other() {
+        let dir = std::env::temp_dir().join(format!("nebulakeys-added-{}", std::process::id()));
+        let mut p = italian(&dir);
+        let next = |p: &Predictor| (p.next_words("grazie", 5), p.next_words("po'", 5), p.suggest("a", Some("grazie"), 5));
+        let before = next(&p);
+        assert!(!p.knows("Pandolfi") && !p.knows("grokkare"));
+        p.set_personal(&["Pandolfi", "grokkare", "acqua"].map(String::from));
+        // The words around them keep their next words.
+        assert_eq!(next(&p), before);
+        for word in ["pandolfi", "l'acqua", "dell'Pandolfi", "perche", "perché"] {
+            assert!(p.knows(word), "{word}");
+        }
+        assert!(!p.knows("pèrche"));
+        assert_eq!(p.suggest("pandol", None, 1), ["Pandolfi"]);
+        p.learn("Pandolfi");
+        for _ in 0..30 {
+            p.learn_pair("grazie", "pandolfi");
+        }
+        p.learn_pair("Pandolfi", "grokkare");
+        assert_eq!((p.next_words("grazie", 1), p.next_words("pandolfi", 1)), (vec!["Pandolfi".into()], vec!["grokkare".into()]));
+        p.save();
+        // Another language's file, which isn't loaded.
+        fs::write(dir.join("learned.txt"), "Pandolfi 2\nhello 1\n").unwrap();
+        // Taken out again: no trace of it.
+        p.set_personal(&["grokkare".to_string()]);
+        p.unlearn("Pandolfi");
+        p.save();
+        unlearn_in_files(&dir, "Pandolfi").unwrap();
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+        let left = [read("learned.txt"), read("learned.it.txt"), read("learned_next.it.txt")];
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(left, ["hello 1\n", "", ""]);
+        assert!(!p.knows("Pandolfi") && p.knows("grokkare"));
+        assert_eq!(next(&p), before);
     }
 
     #[test]
