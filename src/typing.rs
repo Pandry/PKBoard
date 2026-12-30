@@ -26,9 +26,21 @@ pub enum Output {
     Learn(String),
     /// Remember that the second word was typed right after the first.
     LearnPair(String, String),
+    /// Remember that a swiped `word` stayed, after it was picked over `wrong`.
+    /// The field shows it as `shown`: "l'acqua".
+    SwipeKept { shown: String, word: String, wrong: Vec<String> },
+    /// Remember that a swiped word was deleted right away.
+    SwipeDeleted(String),
     /// A media row entry that isn't a key: run a command, open a URL,
     /// launch an app. The app runs it; the field sees nothing.
     Action(Action),
+}
+
+impl Output {
+    /// Something to remember, and nothing to send.
+    pub fn is_learning(&self) -> bool {
+        matches!(self, Output::Learn(_) | Output::LearnPair(..) | Output::SwipeKept { .. } | Output::SwipeDeleted(_))
+    }
 }
 
 #[derive(Default)]
@@ -64,6 +76,11 @@ pub struct Typing {
     restorable: Option<Undo>,
     /// The last thing typed was a swiped word, until the next key.
     swiped: Option<Swiped>,
+    /// The words swiped and deleted here, in lowercase: another try at the
+    /// same place means none of them. Until the next key that isn't a swipe.
+    rejected: Vec<String>,
+    /// `rejected` before the last key, for a press that became a swipe.
+    rejected_before: Vec<String>,
     /// `last_char` before the last key, for a press that became a swipe.
     char_before: Option<char>,
     /// The last key undid a digit or symbol (see `Undo`).
@@ -123,6 +140,8 @@ struct Swiped {
     before: Option<String>,
     /// What else the swipe could mean, best first.
     others: Vec<String>,
+    /// The words that this one was picked over.
+    wrong: Vec<String>,
 }
 
 /// What an Alt + digits run builds: the OEM page (CP437) by default,
@@ -345,6 +364,7 @@ impl Typing {
         // Do not flush undo's previous word into the new state.
         self.restorable = None;
         self.swiped = None;
+        self.rejected.clear();
         self.last_char = None;
         self.last_space = None;
         self.period_undo = false;
@@ -434,14 +454,38 @@ impl Typing {
     /// Give up the chance to undo: the held-back learning goes out.
     fn flush_undo(&mut self) -> Vec<Output> {
         let mut out = self.restorable.take().map(|undo| undo.learn).unwrap_or_default();
-        if let Some(Swiped { word, joined, before, .. }) = self.swiped.take()
+        if self.swiped.is_some() {
+            // This try stayed.
+            self.rejected.clear();
+            self.rejected_before.clear();
+        }
+        if let Some(Swiped { word, joined, before, wrong, .. }) = self.swiped.take()
             && !self.sensitive
         {
-            let word = joined + &word;
-            out.extend(before.map(|before| Output::LearnPair(before, word.clone())));
-            out.push(Output::Learn(word));
+            let shown = joined + &word;
+            out.extend(before.map(|before| Output::LearnPair(before, shown.clone())));
+            out.push(Output::Learn(shown.clone()));
+            out.push(Output::SwipeKept { shown, word, wrong });
         }
         out
+    }
+
+    /// Whether the field shows the word just swiped right before the cursor.
+    fn shows_swiped(&self) -> bool {
+        let Some(swiped) = &self.swiped else { return false };
+        self.field_before.as_ref().and_then(|before| before.strip_suffix(' ')).is_some_and(|before| before.ends_with(&swiped.word))
+    }
+
+    /// The word just swiped is being deleted: go back to before it, and note
+    /// it as wrong, with those it was picked over.
+    fn reject_swiped(&mut self) -> Vec<Output> {
+        let Some(mut swiped) = self.swiped.take() else { return Vec::new() };
+        self.previous = swiped.before;
+        self.word = swiped.joined;
+        swiped.wrong.push(swiped.word);
+        self.rejected.append(&mut self.rejected_before);
+        self.rejected.extend(swiped.wrong.iter().map(|word| word.to_lowercase()));
+        if self.sensitive { Vec::new() } else { swiped.wrong.into_iter().map(Output::SwipeDeleted).collect() }
     }
 
     /// The other words the last swipe could mean, until the next key.
@@ -455,6 +499,7 @@ impl Typing {
             self.word.truncate(self.word.len() - typed.len());
         }
         self.last_char = self.char_before;
+        self.rejected = std::mem::take(&mut self.rejected_before);
     }
 
     /// A swipe that started as a press typing `typed` (see `unpress`) and
@@ -479,25 +524,28 @@ impl Typing {
         if others.is_empty() {
             return Vec::new();
         }
+        // Deleted here a moment ago: last, but still there to pick.
+        others.sort_by_key(|word| self.rejected.contains(&word.to_lowercase()));
         let word = others.remove(0);
         let before = self.field_before.as_deref().map_or(self.last_char, |text| text.chars().last());
         if joins {
             let mut out = self.flush_undo();
             out.push(Output::Text(format!("{word} ")));
             let joined = std::mem::take(&mut self.word);
-            self.swiped_word(joined, word, others);
+            self.swiped_word(joined, word, others, Vec::new());
             return out;
         }
         let joined = !self.word.is_empty() || before.is_some_and(|c| c.is_alphanumeric() || ".,!?;:)\"”".contains(c));
         // A word typed by tapping ends here, as if by a space.
         let mut out = if self.word.is_empty() { self.flush_undo() } else { self.finish_word(true, true) };
         out.push(Output::Text(format!("{}{word} ", if joined { " " } else { "" })));
-        self.swiped_word(String::new(), word, others);
+        self.swiped_word(String::new(), word, others, Vec::new());
         out
     }
 
-    /// `word` and a space went out for a swipe that could also mean `others`.
-    fn swiped_word(&mut self, joined: String, word: String, others: Vec<String>) {
+    /// `word` and a space went out for a swipe that could also mean `others`,
+    /// after `wrong` did.
+    fn swiped_word(&mut self, joined: String, word: String, others: Vec<String>, wrong: Vec<String>) {
         self.last_char = Some(' ');
         self.last_space = word.chars().last().map(|c| (c, Instant::now()));
         self.auto_space = true;
@@ -505,7 +553,7 @@ impl Typing {
         if !self.sensitive {
             self.previous = Some(format!("{joined}{word}"));
         }
-        self.swiped = Some(Swiped { word, joined, before, others });
+        self.swiped = Some(Swiped { word, joined, before, others, wrong });
         self.clear_mods();
     }
 
@@ -583,6 +631,11 @@ impl Typing {
         let period_undo = std::mem::take(&mut self.period_undo);
         // Likewise, only the very next key can undo a digit or symbol.
         self.undid = false;
+        // A key that types nothing, such as Shift for the next try, doesn't
+        // end it.
+        if !matches!(key.kind, Kind::Modifier(_) | Kind::Symbols | Kind::Language | Kind::Pane(_)) {
+            self.rejected_before = std::mem::take(&mut self.rejected);
+        }
         let undo = self.restorable.take();
         self.char_before = self.last_char;
         if let Some(swiped) = &self.swiped
@@ -590,16 +643,14 @@ impl Typing {
         {
             // Delete a wrong word whole, but only where the field shows it is
             // still what comes before the cursor.
-            let text = format!("{} ", swiped.word);
-            if key.code == layout::KEY_BACKSPACE && self.field_before.as_ref().is_some_and(|before| before.ends_with(&text)) {
-                if let Some(swiped) = self.swiped.take() {
-                    self.previous = swiped.before;
-                    self.word = swiped.joined;
-                }
+            if key.code == layout::KEY_BACKSPACE && self.shows_swiped() {
+                let count = swiped.word.chars().count() + 1;
+                let mut out = vec![Output::Key { code: key.code, held: Vec::new() }; count];
+                out.extend(self.reject_swiped());
                 self.last_char = None;
                 self.last_space = None;
                 self.clear_mods();
-                return text.chars().map(|_| Output::Key { code: key.code, held: Vec::new() }).collect();
+                return out;
             }
             // The space is already there. Another one makes a period.
             if key.kind == Kind::Space && auto_space {
@@ -812,6 +863,8 @@ impl Typing {
 
     /// A word delete from a backspace swipe (Ctrl+Backspace): the word in
     /// the field is gone, so the word and the space before it are forgotten.
+    /// `rejected` stays: the press it began with may have deleted a wrong
+    /// swipe, and another try still means another word.
     pub fn word_delete(&mut self) -> Vec<Output> {
         self.restorable = None;
         self.swiped = None;
@@ -847,10 +900,15 @@ impl Typing {
             let mut others = swiped.others;
             others.retain(|other| other != suggestion);
             others.insert(0, swiped.word.clone());
+            let mut wrong = swiped.wrong;
+            wrong.push(swiped.word.clone());
+            // Picked again after all.
+            wrong.retain(|word| word != suggestion);
             self.previous = swiped.before;
-            self.swiped_word(swiped.joined, suggestion.to_string(), others);
+            self.swiped_word(swiped.joined, suggestion.to_string(), others, wrong);
             return vec![Output::Replace { delete: format!("{} ", swiped.word), text: format!("{suggestion} ") }];
         }
+        self.rejected.clear();
         let mut out = self.flush_undo();
         let typed = std::mem::take(&mut self.word);
         out.push(match suggestion.strip_prefix(typed.as_str()) {
@@ -869,7 +927,7 @@ impl Typing {
     }
 }
 
-/// Finished words (`Output::Learn`, `Output::LearnPair`) waiting for their
+/// Finished words (`Output::Learn` and the like) waiting for their
 /// field to show them. A word is learned only once the field shows it right
 /// before the cursor, so a field that never does, such as a terminal behind
 /// a field that seemed to have focus, learns nothing.
@@ -892,6 +950,7 @@ impl Unconfirmed {
         let (shown, waiting) = std::mem::take(&mut self.0).into_iter().partition(|learning| match learning {
             Output::Learn(word) => shows(&[word]),
             Output::LearnPair(previous, word) => shows(&[previous, word]),
+            Output::SwipeKept { shown, .. } => shows(&[shown]),
             _ => false,
         });
         self.0 = waiting;
@@ -903,10 +962,10 @@ impl Unconfirmed {
     }
 }
 
-/// The word an `Output::Learn` or `Output::LearnPair` is for.
+/// The word that learning is for, as the field shows it.
 fn learned_word(output: &Output) -> &str {
     match output {
-        Output::Learn(word) | Output::LearnPair(_, word) => word,
+        Output::Learn(word) | Output::LearnPair(_, word) | Output::SwipeKept { shown: word, .. } => word,
         _ => "",
     }
 }
@@ -1863,6 +1922,10 @@ mod tests {
     }
 
     /// Press a key and swipe on from it: the press is taken back.
+    fn kept(word: &str, wrong: &[&str]) -> Output {
+        Output::SwipeKept { shown: word.into(), word: word.into(), wrong: wrong.iter().map(|w| w.to_string()).collect() }
+    }
+
     fn swipe(t: &mut Test, code: u16, words: &[&str]) -> Vec<Output> {
         let out = t.click(code);
         let Some(Output::Text(typed)) = out.last().cloned() else { panic!("{out:?}") };
@@ -1884,12 +1947,21 @@ mod tests {
         assert_eq!(t.typing.previous(), Some("l'hotel"));
         // Deleting it leaves the article.
         t.typing.set_field_before(Some("l'hotel ".into()));
-        assert_eq!(t.click(KEY_BACKSPACE).len(), 6);
+        let out = t.click(KEY_BACKSPACE);
+        assert_eq!(out.iter().filter(|o| !o.is_learning()).count(), 6);
+        assert_eq!(out[6..], [Output::SwipeDeleted("hotel".into())]);
         assert_eq!(t.typing.word(), "l'");
         // Learned as the field shows it.
         t.typing.set_field_before(None);
         assert_eq!(swipe(&mut t, H, &["hotel"]), [text("hotel ")]);
-        assert_eq!(swipe(&mut t, H, &["home"]), [Output::Learn("l'hotel".into()), text("home ")]);
+        assert_eq!(
+            swipe(&mut t, H, &["home"]),
+            [
+                Output::Learn("l'hotel".into()),
+                Output::SwipeKept { shown: "l'hotel".into(), word: "hotel".into(), wrong: Vec::new() },
+                text("home ")
+            ]
+        );
     }
 
     #[test]
@@ -1897,7 +1969,7 @@ mod tests {
         let mut t = Test::new("us");
         assert_eq!(swipe(&mut t, H, &["hello", "hero"]), [text("hello ")]);
         assert_eq!(t.typing.swiped_others().unwrap(), ["hero"]);
-        assert_eq!(swipe(&mut t, H, &["home"]), [Output::Learn("hello".into()), text("home ")]);
+        assert_eq!(swipe(&mut t, H, &["home"]), [Output::Learn("hello".into()), kept("hello", &[]), text("home ")]);
         // Punctuation takes the space, and ends the pair.
         let out = t.click(52);
         assert_eq!(
@@ -1905,6 +1977,7 @@ mod tests {
             [
                 Output::LearnPair("hello".into(), "home".into()),
                 Output::Learn("home".into()),
+                kept("home", &[]),
                 Output::Replace { delete: " ".into(), text: ".".into() }
             ]
         );
@@ -1929,7 +2002,64 @@ mod tests {
         swipe(&mut t, H, &["hello", "hero", "halo"]);
         assert_eq!(t.typing.accept("halo"), [Output::Replace { delete: "hello ".into(), text: "halo ".into() }]);
         assert_eq!(t.typing.swiped_others().unwrap(), ["hello", "hero"]);
-        assert_eq!(swipe(&mut t, H, &["home"]), [Output::Learn("halo".into()), text("home ")]);
+        assert_eq!(swipe(&mut t, H, &["home"]), [Output::Learn("halo".into()), kept("halo", &["hello"]), text("home ")]);
+        // Back to the first word: it was right after all.
+        let mut t = Test::new("us");
+        swipe(&mut t, H, &["hello", "hero", "halo"]);
+        t.typing.accept("hero");
+        t.typing.accept("hello");
+        assert_eq!(swipe(&mut t, H, &["home"]), [Output::Learn("hello".into()), kept("hello", &["hero"]), text("home ")]);
+    }
+
+    #[test]
+    fn another_try_means_none_of_the_words_deleted_there() {
+        let mut t = Test::new("us");
+        let words = ["hello", "hero", "halo"];
+        let deleted = |word: &str| Output::SwipeDeleted(word.into());
+        let reject = |t: &mut Test, word: &str| {
+            t.typing.set_field_before(Some(format!("oh {word} ")));
+            let mut out = t.click(KEY_BACKSPACE);
+            out.retain(Output::is_learning);
+            t.typing.set_field_before(Some("oh ".into()));
+            out
+        };
+        assert_eq!(swipe(&mut t, H, &words), [text("hello ")]);
+        assert_eq!(reject(&mut t, "hello"), [deleted("hello")]);
+        assert_eq!(swipe(&mut t, H, &words), [text("hero ")]);
+        assert_eq!(t.typing.swiped_others().unwrap(), ["halo", "hello"]);
+        assert_eq!(reject(&mut t, "hero"), [deleted("hero")]);
+        assert_eq!(swipe(&mut t, H, &words), [text("halo ")]);
+        // Kept, so it is over: the next word is another one.
+        assert_eq!(swipe(&mut t, H, &words).last().unwrap(), &text("hello "));
+        // A pick deleted too: neither was meant, and nothing is learned.
+        t.typing.accept("hero");
+        assert_eq!(reject(&mut t, "hero"), [deleted("hello"), deleted("hero")]);
+        assert_eq!(swipe(&mut t, H, &words), [text("halo ")]);
+        reject(&mut t, "halo");
+        // With nothing else left, the best one is as good as any.
+        assert_eq!(swipe(&mut t, H, &words), [text("hello ")]);
+    }
+
+    #[test]
+    fn a_deleted_word_is_back_after_anything_else() {
+        let other = |act: fn(&mut Test)| {
+            let mut t = Test::new("us");
+            swipe(&mut t, H, &["hello", "hero"]);
+            t.typing.set_field_before(Some("hello ".into()));
+            t.click(KEY_BACKSPACE);
+            t.typing.set_field_before(Some(String::new()));
+            act(&mut t);
+            swipe(&mut t, H, &["hello", "hero"]).pop().unwrap()
+        };
+        assert_eq!(other(|_| {}), text("hero "));
+        assert_eq!(other(|t| _ = t.click(KEY_BACKSPACE)), text("hello "));
+        assert_eq!(other(|t| _ = t.typing.field_reset(None)), text("hello "));
+        assert_eq!(other(|t| _ = t.typing.accept("so")), text("hello "));
+        // But not after a key that types nothing, or a slide on Backspace.
+        assert_eq!(other(|t| _ = t.click(MOD_SHIFT_L)), text("hero "));
+        assert_eq!(other(|t| _ = t.typing.word_delete()), text("hero "));
+        // Nor is a try that stayed forgotten later.
+        assert_eq!(other(|t| _ = swipe(t, H, &["hello", "hero"])), text("hello "));
     }
 
     #[test]
@@ -1940,7 +2070,7 @@ mod tests {
             swipe(&mut t, H, &["hey"]);
             t.typing.set_field_before(field.map(String::from));
             let mut out = t.click(layout::KEY_BACKSPACE);
-            out.retain(|o| !matches!(o, Output::Learn(_)));
+            out.retain(|o| !o.is_learning());
             assert_eq!(out, vec![back.clone(); times]);
             t.typing.set_field_before(None);
             assert_eq!(t.click(layout::KEY_BACKSPACE), std::slice::from_ref(&back));
@@ -1952,7 +2082,7 @@ mod tests {
         let mut t = Test::new("us");
         t.typing.set_double_space(true);
         swipe(&mut t, H, &["hey"]);
-        assert_eq!(t.click(57), [Output::Learn("hey".into())]);
+        assert_eq!(t.click(57), [Output::Learn("hey".into()), kept("hey", &[])]);
         assert_eq!(t.click(57), [Output::Replace { delete: " ".into(), text: ". ".into() }]);
     }
 

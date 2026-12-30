@@ -30,7 +30,7 @@ Item {
     Kirigami.PromptDialog {
         id: forgetDialog
         title: i18n("Forget learned words")
-        subtitle: i18n("Clear the words and word pairs NebulaKeys learned from your typing? Suggestions go back to the built-in dictionary. The words you added yourself stay: hold one in the strip to remove it.")
+        subtitle: i18n("Clear the words and word pairs NebulaKeys learned from your typing, and which swipes you corrected? Suggestions and swipes go back to the built-in dictionary. The words you added yourself stay: hold one in the strip to remove it.")
         standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
         onAccepted: kcm.forgetLearned()
     }

@@ -899,9 +899,9 @@ impl Sink {
         Notice::Nothing
     }
 
-    /// Send `output`. `Output::Learn` and `Output::LearnPair` are not for the sink and are ignored.
+    /// Send `output`. What is to be learned is not for the sink and is ignored.
     pub fn send(&mut self, output: Output, keymap: Option<&mut SystemKeymap>) -> Sent {
-        if matches!(output, Output::Learn(_) | Output::LearnPair(..)) {
+        if output.is_learning() {
             return Sent::Done;
         }
         // Decided before this output is counted as sent.
@@ -937,8 +937,8 @@ impl Sink {
                     self.type_keys(&text, keymap);
                 }
             },
-            // The app runs these itself; the field sees nothing.
-            Output::Learn(_) | Output::LearnPair(..) | Output::Action(_) => {}
+            // The app does the rest itself; the field sees nothing.
+            _ => {}
         }
         Sent::Done
     }

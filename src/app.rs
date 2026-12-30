@@ -2295,11 +2295,18 @@ impl App {
         }
         for output in outputs {
             match output {
-                Output::Learn(_) | Output::LearnPair(..) => {
+                Output::Learn(_) | Output::LearnPair(..) | Output::SwipeKept { .. } => {
                     if self.recording() {
                         self.unconfirmed.hold(output);
                         // Before anything sent after it.
                         self.confirm_learning(false);
+                    }
+                }
+                // The field showed the word, or it would not be gone.
+                Output::SwipeDeleted(word) => {
+                    if self.recording() {
+                        self.vocabulary.swipe_deleted(&word);
+                        self.schedule_learned_save();
                     }
                 }
                 // A media row action: it runs here, the field sees nothing.
@@ -2359,6 +2366,7 @@ impl App {
             match learning {
                 Output::Learn(word) => self.vocabulary.learn(&word),
                 Output::LearnPair(previous, word) => self.vocabulary.learn_pair(&previous, &word),
+                Output::SwipeKept { word, wrong, .. } => self.vocabulary.swipe_kept(&word, &wrong),
                 _ => continue,
             }
             self.schedule_learned_save();

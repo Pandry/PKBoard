@@ -163,7 +163,7 @@ When you type a word that none of your languages has, such as a name, the rightm
 |---|---|
 | Move the text cursor | Hold Space and slide left or right. The slide speeds up as it gets longer. |
 | Delete a word | Hold ⌫ and slide left — each full slide deletes a word. |
-| Swipe a word | Turn on swipe typing (Gestures tab), then slide from letter to letter and lift. The word goes in with a space after it. If it's the wrong one, tap another in the strip, or press ⌫ once to delete it whole in apps that show NebulaKeys their text. The words are in [your languages](#your-languages). Not on the split layout or in password fields. |
+| Swipe a word | Turn on swipe typing (Gestures tab), then slide from letter to letter and lift. The word goes in with a space after it. If it's the wrong one, tap another in the strip, or press ⌫ once to delete it whole in apps that show NebulaKeys their text. Swipe again after ⌫ and you get the next best word instead. NebulaKeys also remembers both: a word you replace gives way to the one you picked wherever a swipe could mean either, and one you delete moves down a little. Keeping it when it is right takes that back. The words are in [your languages](#your-languages). Not on the split layout or in password fields. |
 | Move the cursor | Tap an arrow key, or hold it to keep moving. With Shift it selects, with Ctrl it goes by words. The speed is the key repeat setting (Advanced tab). |
 | Send Home, End, PgUp or PgDn | Tap `fn`, then an arrow key. A setting (Gestures tab) makes holding an arrow do this instead of repeating. |
 | Type punctuation fast | Hold `.` and slide to `,` `;` `:` `!` `?` `'` `…`; letting go on the key types the period. |
@@ -185,7 +185,7 @@ Everything else — theme, opacity, docked layout, adaptive panes, the top row, 
 
 Settings are saved in `~/.config/nebulakeys/config`: position, size, mode, opacity, suggestions, learning, languages, hiding password keys, the top row, adaptive panes, smart typing, gesture toggles, theme, accent color, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
 
-What it learns is saved in `~/.local/share/nebulakeys` (or `$XDG_DATA_HOME/nebulakeys`): words you type in `learned.txt`, and pairs of words in `learned_next.txt`. Languages other than English have their own, such as `learned.it.txt`. A word that two of your languages share is learned in both. The words you added yourself are in `personal.txt`.
+What it learns is saved in `~/.local/share/nebulakeys` (or `$XDG_DATA_HOME/nebulakeys`): words you type in `learned.txt`, pairs of words in `learned_next.txt`, and swipes that got it wrong in `learned_swipes.txt`. Languages other than English have their own, such as `learned.it.txt`. A word that two of your languages share is learned in both. The words you added yourself are in `personal.txt`.
 
 If a monitor change leaves the keyboard off the screen, it moves back onto the screen, and gets smaller if needed.
 
@@ -305,6 +305,7 @@ Your settings, themes and learned words are kept. To remove them too, delete `~/
 | `src/keymap.rs` | The current XKB keymap: key labels, which keystrokes type a character, dead keys, and whether the layout needs the extra key left of Z |
 | `src/layout.rs` | The key grid: the top row and the other rows, with the extra key and AltGr when needed; 15 units wide. Also where each key, suggestion and grip is on the panel, the suggestion strip's centre-out sizing, and the sizes for resizing |
 | `src/modifiers.rs` | Armed and locked modifiers (changed by long-press or right-click) |
+| `src/corrections.rs` | What swipes got wrong, and how much that counts |
 | `src/predict.rs` | Word suggestions ranked by frequency, next-word suggestions, and learning |
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
 | `src/icons.rs` | Icon-theme lookups for key labels (the Super key's launcher logo, media-row glyphs) via `freedesktop-icons` and `resvg` |

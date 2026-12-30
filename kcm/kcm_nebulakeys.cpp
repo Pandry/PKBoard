@@ -553,7 +553,7 @@ void NebulaKeysModule::forgetLearned()
         : QDir::homePath() + QStringLiteral("/.local/share");
     // Every language's: learned.txt, learned.it.txt, learned_next.txt...
     QDir dir(base + QStringLiteral("/nebulakeys"));
-    const QStringList files = dir.entryList({QStringLiteral("learned.*txt"), QStringLiteral("learned_next.*txt")}, QDir::Files | QDir::Hidden);
+    const QStringList files = dir.entryList({QStringLiteral("learned.*txt"), QStringLiteral("learned_next.*txt"), QStringLiteral("learned_swipes.*txt")}, QDir::Files | QDir::Hidden);
     for (const QString &file : files) {
         dir.remove(file);
     }

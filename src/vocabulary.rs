@@ -9,6 +9,7 @@
 //! A word that several languages have is offered once, at its best rank, and
 //! learned in each of them: guessing whose it was could be wrong.
 
+use crate::corrections::{self, Corrections};
 use crate::language::Language;
 use crate::predict::{Completion, Predictor, keep_slots};
 use crate::swipe;
@@ -132,9 +133,12 @@ impl Vocabulary {
         for ((_, words), context) in self.parts.iter().zip(self.context(previous)) {
             if !joins || words.joins(typed) {
                 let shift = context - words.total();
-                all.extend(words.swipe(path, letters, previous, limit).into_iter().map(|(word, score)| (word, score + shift)));
+                // More than asked for: corrections can move one up.
+                all.extend(words.swipe(path, letters, previous, 2 * limit).into_iter().map(|(word, score)| (word, score + shift)));
             }
         }
+        let known: Vec<&Corrections> = self.parts.iter().filter_map(|(_, words)| words.corrections()).collect();
+        corrections::weigh(&mut all, &known);
         best(all, limit)
     }
 
@@ -153,6 +157,16 @@ impl Vocabulary {
 
     pub fn learn_pair(&mut self, previous: &str, word: &str) {
         self.each(|words| words.learn_pair(previous, word));
+    }
+
+    /// See `Predictor::swipe_deleted`.
+    pub fn swipe_deleted(&mut self, word: &str) {
+        self.each(|words| words.swipe_deleted(word));
+    }
+
+    /// See `Predictor::swipe_kept`.
+    pub fn swipe_kept(&mut self, word: &str, wrong: &[String]) {
+        self.each(|words| words.swipe_kept(word, wrong));
     }
 
     /// Forget that `word` was ever used.
@@ -212,6 +226,7 @@ mod tests {
             next: Some(data.join(language.file("next"))),
             learned: learned.join(language.file("learned")),
             learned_next: learned.join(language.file("learned_next")),
+            learned_swipes: learned.join(language.file("learned_swipes")),
         });
         (language, words)
     }
@@ -249,6 +264,7 @@ mod tests {
                 next: file(format!("{code}.next"), next),
                 learned: "/nonexistent/learned".into(),
                 learned_next: "/nonexistent/learned_next".into(),
+                learned_swipes: "/nonexistent/learned_swipes".into(),
             };
             (Language::of_locale(code).unwrap(), Predictor::load(paths))
         };
@@ -390,8 +406,15 @@ mod tests {
         std::fs::write(dir.join("list"), "gut 5\nservus 5\n").unwrap();
         let [germany, austria] = ["de_DE", "de_AT"].map(|code| Language::of_locale(code).unwrap());
         let dictionary = || {
-            let [learned, learned_next] = ["learned", "learned_next"].map(|name| dir.join(name));
-            Predictor::dictionary(Paths { words: Some(dir.join("list")), hunspell: None, next: None, learned, learned_next })
+            let [learned, learned_next, learned_swipes] = ["learned", "learned_next", "learned_swipes"].map(|name| dir.join(name));
+            Predictor::dictionary(Paths {
+                words: Some(dir.join("list")),
+                hunspell: None,
+                next: None,
+                learned,
+                learned_next,
+                learned_swipes,
+            })
         };
         let mut words = Vocabulary::new(germany, dictionary());
         let loaded = dictionary();
@@ -437,5 +460,61 @@ mod tests {
             let (first, shown) = (first as f32 / total as f32, shown as f32 / total as f32);
             assert!(first > 0.7 && shown > 0.9, "{code}: first {first}, among five {shown}");
         }
+    }
+
+    /// How often each word comes first in `tries` sloppy swipes of it, taking
+    /// turns. `correct`: the user picks the right one whenever it doesn't.
+    fn first_of_two(words: &mut Vocabulary, pair: [&str; 2], tries: usize, correct: bool) -> [usize; 2] {
+        let (letters, mut noise, mut first) = (qwerty(), Noise(7), [0; 2]);
+        for i in 0..2 * tries {
+            let meant = pair[i % 2];
+            let found = words.swipe(&draw(&letters, meant, 0.25, &mut noise), &letters, "", None, 6);
+            first[i % 2] += usize::from(found.first().is_some_and(|found| found == meant));
+            if correct && found.iter().any(|found| found == meant) {
+                let wrong: Vec<String> = found.into_iter().take(1).filter(|found| found != meant).collect();
+                words.swipe_kept(meant, &wrong);
+            }
+        }
+        first
+    }
+
+    #[test]
+    fn corrections_keep_both_of_two_similar_words() {
+        for pair in [["hell", "hello"], ["for", "four"], ["on", "ion"], ["if", "of"]] {
+            let mut words = vocabulary(&["en"], Path::new("/nonexistent"));
+            let before = first_of_two(&mut words, pair, 100, false);
+            let after = first_of_two(&mut words, pair, 100, true);
+            assert!(
+                (0..2).all(|i| after[i] + 5 >= before[i]) && after.iter().sum::<usize>() > before.iter().sum(),
+                "{pair:?} {before:?} {after:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_correction_brings_back_a_word_that_was_not_offered() {
+        let (letters, mut noise) = (qwerty(), Noise(7));
+        let mut words = vocabulary(&["en"], Path::new("/nonexistent"));
+        let path = draw(&letters, "hello", 0.25, &mut noise);
+        let offered = |words: &Vocabulary, limit| words.swipe(&path, &letters, "", None, limit);
+        let found = offered(&words, 3);
+        for _ in 0..2 {
+            words.swipe_kept(&found[2], &found[..2]);
+        }
+        assert!(offered(&words, 2).contains(&found[2]));
+    }
+
+    #[test]
+    fn two_picks_take_no_common_word_away() {
+        let (letters, mut noise) = (qwerty(), Noise(7));
+        let mut words = vocabulary(&["en"], Path::new("/nonexistent"));
+        for _ in 0..2 {
+            words.swipe_kept("four", &["for".into()]);
+            words.learn("four");
+        }
+        let finds = |word: &String| word == "for";
+        let found =
+            (0..100).filter(|_| words.swipe(&draw(&letters, "for", 0.25, &mut noise), &letters, "", None, 6).first().is_some_and(finds));
+        assert!(found.count() > 50);
     }
 }

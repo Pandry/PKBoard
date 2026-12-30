@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
+use crate::corrections::Corrections;
 use crate::language::{lower, unaccented};
 use crate::{hunspell, swipe};
 
@@ -86,6 +87,8 @@ pub struct Paths {
     pub learned: PathBuf,
     /// Word pairs you used (`learned_next.txt`).
     pub learned_next: PathBuf,
+    /// What swipes got wrong (`learned_swipes.txt`).
+    pub learned_swipes: PathBuf,
 }
 
 pub struct Predictor {
@@ -102,6 +105,9 @@ pub struct Predictor {
     learned: HashMap<String, u32>,
     /// Word -> words you typed after it -> count, in dictionary spelling.
     learned_next: HashMap<String, HashMap<String, u32>>,
+    /// What swipes got wrong. A replaced word is in the files of the
+    /// languages that have it, whatever the language of the one meant.
+    corrections: Corrections,
     /// Rank with what was learned (off: the built-in dictionary alone).
     use_learned: bool,
     paths: Paths,
@@ -126,6 +132,7 @@ impl Predictor {
             next: HashMap::new(),
             learned: HashMap::new(),
             learned_next: HashMap::new(),
+            corrections: Corrections::default(),
             use_learned: true,
             paths,
             dirty: false,
@@ -184,7 +191,7 @@ impl Predictor {
             .collect();
     }
 
-    /// Read `learned.txt` and `learned_next.txt`.
+    /// Read `learned.txt`, `learned_next.txt` and `learned_swipes.txt`.
     pub fn load_learned(&mut self) {
         self.learned = fs::read_to_string(&self.paths.learned)
             .unwrap_or_default()
@@ -194,6 +201,7 @@ impl Predictor {
                 Some((word.to_string(), count.trim().parse().ok()?))
             })
             .collect();
+        self.corrections = Corrections::parse(&fs::read_to_string(&self.paths.learned_swipes).unwrap_or_default());
         self.learned_next.clear();
         for line in fs::read_to_string(&self.paths.learned_next).unwrap_or_default().lines() {
             let mut fields = line.split(' ');
@@ -419,11 +427,36 @@ impl Predictor {
         }
     }
 
+    /// What swipes got wrong, unless what was learned doesn't count.
+    pub fn corrections(&self) -> Option<&Corrections> {
+        self.use_learned.then_some(&self.corrections)
+    }
+
+    /// A swiped word was deleted right away.
+    pub fn swipe_deleted(&mut self, word: &str) {
+        if self.find(word).is_some() {
+            self.corrections.deleted(word);
+            self.dirty = true;
+        }
+    }
+
+    /// A swiped word stayed, picked instead of `wrong` if there are any.
+    pub fn swipe_kept(&mut self, word: &str, wrong: &[String]) {
+        self.dirty |= self.corrections.kept(word);
+        for wrong in wrong {
+            if self.find(wrong).is_some() {
+                self.corrections.replaced(wrong, word);
+                self.dirty = true;
+            }
+        }
+    }
+
     /// Forget that `word` was ever used, as you no longer want it listed.
     pub fn unlearn(&mut self, word: &str) {
         self.learned.remove(word);
         self.learned_next.remove(word);
         self.learned_next.values_mut().for_each(|next| _ = next.remove(word));
+        self.corrections.remove(word);
         self.dirty = true;
     }
 
@@ -435,6 +468,7 @@ impl Predictor {
     pub fn forget(&mut self) -> Result<(), String> {
         self.learned.clear();
         self.learned_next.clear();
+        self.corrections.clear();
         self.dirty = true;
         self.write()?;
         self.dirty = false;
@@ -458,7 +492,8 @@ impl Predictor {
             self.learned_next.iter().flat_map(|(a, next)| next.iter().map(move |(b, c)| (a, b, c))).collect();
         pairs.sort();
         let pairs: String = pairs.iter().map(|(a, b, c)| format!("{a} {b} {c}\n")).collect();
-        for (path, text) in [(&self.paths.learned, words), (&self.paths.learned_next, pairs)] {
+        let swipes = self.corrections.text();
+        for (path, text) in [(&self.paths.learned, words), (&self.paths.learned_next, pairs), (&self.paths.learned_swipes, swipes)] {
             crate::config::write_atomic(path, &text).map_err(|err| format!("{}: {err}", path.display()))?;
         }
         Ok(())
@@ -466,11 +501,11 @@ impl Predictor {
 }
 
 /// The learned words and pairs in `dir`, of every language: `learned.txt`,
-/// `learned.it.txt`, `learned_next.txt`...
+/// `learned.it.txt`, `learned_next.txt`, `learned_swipes.txt`...
 pub fn learned_files(dir: &std::path::Path) -> Vec<PathBuf> {
     let learned = |path: &PathBuf| {
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
-        name.ends_with(".txt") && (name.starts_with("learned.") || name.starts_with("learned_next."))
+        name.ends_with(".txt") && ["learned.", "learned_next.", "learned_swipes."].iter().any(|start| name.starts_with(start))
     };
     fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).filter(learned).collect()
 }
@@ -480,8 +515,9 @@ pub fn learned_files(dir: &std::path::Path) -> Vec<PathBuf> {
 pub fn unlearn_in_files(dir: &std::path::Path, word: &str) -> Result<(), String> {
     for path in learned_files(dir) {
         let text = fs::read_to_string(&path).unwrap_or_default();
-        // "word count" or "previous word count".
-        let has = |line: &str| line.rsplit_once(' ').is_some_and(|(words, _)| words.split(' ').any(|found| found == word));
+        // One or two words and a count, in lowercase for swipes.
+        let same = |found: &str| found == word || found == word.to_lowercase();
+        let has = |line: &str| line.rsplit_once(' ').is_some_and(|(words, _)| words.split(' ').any(same));
         if text.lines().any(has) {
             let left: String = text.split_inclusive('\n').filter(|line| !has(line.trim_end())).collect();
             crate::config::write_atomic(&path, &left).map_err(|err| format!("{}: {err}", path.display()))?;
@@ -560,6 +596,7 @@ mod tests {
             next: Some(data.join("next.txt")),
             learned: PathBuf::from("/nonexistent/learned.txt"),
             learned_next: PathBuf::from("/nonexistent/learned_next.txt"),
+            learned_swipes: PathBuf::from("/nonexistent/learned_swipes.txt"),
         })
     }
 
@@ -573,6 +610,7 @@ mod tests {
             next: Some(data.join("next.txt")),
             learned: PathBuf::from("/dev/null/learned.txt"),
             learned_next: PathBuf::from("/dev/null/learned_next.txt"),
+            learned_swipes: PathBuf::from("/dev/null/learned_swipes.txt"),
         });
         p.learn("hello");
         p.learn_pair("hello", "world");
@@ -589,6 +627,7 @@ mod tests {
             next: Some(data.join("next.txt")),
             learned: dir.join("learned.txt"),
             learned_next: dir.join("learned_next.txt"),
+            learned_swipes: dir.join("learned_swipes.txt"),
         });
         p.learn("hello");
         assert_eq!(p.forget(), Ok(()));
@@ -656,6 +695,7 @@ mod tests {
             next: Some(data.join("next.it.txt")),
             learned: dir.join("learned.it.txt"),
             learned_next: dir.join("learned_next.it.txt"),
+            learned_swipes: dir.join("learned_swipes.it.txt"),
         })
     }
 
@@ -709,6 +749,7 @@ mod tests {
             next: None,
             learned: dir.join("learned.xx.txt"),
             learned_next: dir.join("learned_next.xx.txt"),
+            learned_swipes: dir.join("learned_swipes.xx.txt"),
         });
         assert_eq!(p.suggest("sch", None, 9), ["schal", "schön", "schule", "schönen", "schuleen"]);
         assert_eq!(p.suggest("d'schu", None, 1), ["d'schule"]);

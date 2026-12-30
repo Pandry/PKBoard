@@ -2512,6 +2512,10 @@ def run_checks(binary, data):
                 check(f"Media icons fit the {theme} theme", got, [text, text, "#da4453"])
 
     swiping = "swipe_typing = true\n"
+
+    def texts(t):
+        return [e[1] for e in t.events if e[0] == "text"]
+
     with app(config=swiping) as t:
         t.focus()
         swipe(t, "hello")
@@ -2533,6 +2537,104 @@ def run_checks(binary, data):
         t.focus(purpose=8)
         swipe(t, "hello")
         check("No swiping in a password field", t.events, [])
+
+    # Wrong swipes. "third" is what the strip offers first instead.
+    for touch in [False, True]:
+        by = "touch" if touch else "mouse"
+        with app(config=swiping) as t:
+            t.focus("so ")
+            swipe(t, "hello", touch)
+            t.report("so hello ")
+            t.click("bk", touch=touch)
+            t.report("so ")
+            t.events.clear()
+            swipe(t, "hello", touch)
+            second = texts(t)[-1]
+            check(f"Another try gives another word, {by}", second != "hello ", True)
+            t.report("so " + second)
+            t.click("bk", touch=touch)
+            t.report("so ")
+            swipe(t, "hello", touch)
+            third = texts(t)[-1]
+            check(f"A third one neither, {by}", third not in ("hello ", second), True)
+            t.report("so " + third)
+            swipe(t, "hello", touch)
+            check(f"Elsewhere it is the word it was, {by}", texts(t)[-1], "hello ")
+            t.report("so " + third + "hello ")
+            t.click(".", touch=touch)
+            t.report("so " + third + "hello.")
+            learned = t.save()
+            check(f"One deletion is noted, and taken back by keeping the word, {by}", learned["learned_swipes.txt"], [f"{second.strip().lower()} 1"])
+            check(f"A deleted swipe isn't learned, {by}", any(second.strip() in line.split() for line in learned["learned.txt"] + learned["learned_next.txt"]), False)
+        with app(config=swiping) as t:
+            t.focus("so ")
+            picked = None
+            text = "so "
+            for go in range(5):
+                t.events.clear()
+                swipe(t, "hello", touch)
+                word = texts(t)[-1]
+                if word != "hello ":
+                    break
+                t.report(text + word)
+                t.events.clear()
+                t.click(0, touch=touch)
+                picked = texts(t)[-1]
+                text += picked
+                t.report(text)
+            check(f"The word picked instead comes first after some picks, {by}", (go in (2, 3, 4), word), (True, picked))
+            t.report(text + word)
+            t.click(".", touch=touch)
+            t.report(text + word.strip() + ".")
+            saved = t.save()
+            check(f"Remembered as one over the other, {by}", saved["learned_swipes.txt"][0].split()[:2], ["hello", picked.strip().lower()])
+            check(f"Only the picked word is learned, {by}", [l.split()[0] for l in saved["learned.txt"]], [picked.strip()])
+            mode = (t.out / "learned_swipes.txt").stat().st_mode & 0o777
+            t.command("--forget")
+            t.run(0.2)
+            check(f"Private, and forgotten with the rest, {by}", (mode, (t.out / "learned_swipes.txt").exists()), (0o600, False))
+    with app(config=swiping + "learning = false\n") as t:
+        t.focus("so ")
+        swipe(t, "hello")
+        t.report("so hello ")
+        t.click(2)
+        t.report("so " + texts(t)[-1])
+        t.click("bk")
+        t.report("so ")
+        check("With learning off, wrong swipes aren't kept", t.save(), {})
+    # What a swipe gives where "to" was often wrong.
+    firsts = []
+    for learning in ["true", "false"]:
+        with app(config=swiping + f"learning = {learning}\n", files={"learned_swipes.txt": "to 4\nto too 2\n"}) as t:
+            t.focus("so ")
+            swipe(t, "to")
+            firsts.append(texts(t)[-1])
+    check("With learning off, earlier ones don't count", firsts, ["too ", "to "])
+    with app(config=swiping) as t:
+        t.focus("so ")
+        swipe(t, "hello")
+        t.report("so hello ")
+        t.click(1)
+        # The field never shows the picked word.
+        t.click(".")
+        check("A pick the field doesn't show isn't kept", (len(texts(t)), t.save().get("learned_swipes.txt")), (3, None))
+    for touch in [False, True]:
+        by = "touch" if touch else "mouse"
+        with app(config=swiping) as t:
+            t.focus("so ")
+            swipe(t, "hello", touch)
+            t.report("so hello ")
+            x, y = t.pos("bk")
+            hold(t, "bk", touch)
+            move_to(t, touch, x - 90 * 256, y)
+            t.run(0.1)
+            release(t, touch)
+            t.report("")
+            t.click("shift", touch=touch)
+            t.events.clear()
+            swipe(t, "hello", touch)
+            check(f"Sliding on Backspace, then Shift, still means another word, {by}", texts(t)[-1].lower() != "hello ", True)
+            check(f"... and the wrong one is noted, {by}", t.save()["learned_swipes.txt"], ["hello 1"])
 
     # Typed passwords can be kept off the screen: no frame may tell one key
     # from another, while it is hovered, tapped or let go, or held if it has
@@ -2884,9 +2986,6 @@ def run_checks(binary, data):
                 )
 
     # The layout chooses the language. Its words load in the background.
-    def texts(t):
-        return [e[1] for e in t.events if e[0] == "text"]
-
     with app(layout="it", config=swiping) as t:
         t.focus()
         t.run(0.5)
