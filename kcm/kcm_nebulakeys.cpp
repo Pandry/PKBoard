@@ -41,6 +41,7 @@ QVariantMap defaultSettings()
         {QStringLiteral("opacity"), 0.88},
         {QStringLiteral("suggestions"), true},
         {QStringLiteral("learning"), true},
+        {QStringLiteral("hide_password_keys"), true},
         {QStringLiteral("function_row"), false},
         {QStringLiteral("function_row_mode"), QStringLiteral("media")},
         {QStringLiteral("function_row_keys"),

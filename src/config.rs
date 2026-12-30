@@ -80,6 +80,8 @@ pub struct Config {
     /// The languages to suggest and swipe words in, such as `it,en`. `auto`
     /// goes by the desktop's settings (see `language_choice`).
     pub languages: String,
+    /// Don't show which key is pressed while a password is typed.
+    pub hide_password_keys: bool,
     pub function_row: bool,
     /// Show when a text field gets focus, and hide again when it loses it.
     pub auto_show: bool,
@@ -184,6 +186,7 @@ impl Default for Config {
             suggestions: true,
             learning: true,
             languages: crate::language_choice::AUTOMATIC.to_string(),
+            hide_password_keys: true,
             function_row: false,
             auto_show: true,
             auto_show_tablet_only: false,
@@ -296,8 +299,9 @@ pub fn make_private(path: &std::path::Path) {
 impl Config {
     fn path() -> PathBuf {
         // The greeter has no per-user config: it reads admin defaults.
+        // `NK_GREETER_CONFIG` names a file to use instead, for tests.
         if greeter() {
-            return PathBuf::from("/etc/nebulakeys/config");
+            return std::env::var_os("NK_GREETER_CONFIG").map_or_else(|| PathBuf::from("/etc/nebulakeys/config"), PathBuf::from);
         }
         config_dir().join("config")
     }
@@ -322,6 +326,7 @@ impl Config {
                 "suggestions" => config.suggestions = value == "true",
                 "learning" => config.learning = value == "true",
                 "languages" => config.languages = value.to_string(),
+                "hide_password_keys" => config.hide_password_keys = value == "true",
                 "function_row" => config.function_row = value == "true",
                 "auto_show" => config.auto_show = value == "true",
                 "auto_show_tablet_only" => config.auto_show_tablet_only = value == "true",
@@ -377,7 +382,7 @@ impl Config {
         }
         let _ = fs::create_dir_all(config_dir());
         let text = format!(
-            "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nlanguages = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\ntheme = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
+            "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nlanguages = {}\nhide_password_keys = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\ntheme = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
 altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nswipe_typing = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nsplit_inset = {}\nsplit_lift = {}\nmode = {}\ndock_layout = {}\n",
             self.x,
             self.y,
@@ -389,6 +394,7 @@ altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval 
             self.suggestions,
             self.learning,
             self.languages,
+            self.hide_password_keys,
             self.function_row,
             self.auto_show,
             self.auto_show_tablet_only,

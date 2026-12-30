@@ -58,6 +58,7 @@ use wayland_protocols::xdg::activation::v1::client::{
 };
 
 use crate::config::{Config, ModifierTap, ThemeChoice, data_dir};
+use crate::discretion::Discretion;
 use crate::feedback::Feedback;
 use crate::icons::Icons;
 use crate::keymap::SystemKeymap;
@@ -71,7 +72,7 @@ use crate::render::{Renderer, Rgba, rgba_to_argb};
 use crate::sink::{Notice, Sent, Sink};
 use crate::split::{Place, Room};
 use crate::theme::{DARK, LIGHT, Palette};
-use crate::typing::{Output, Typing, Unconfirmed};
+use crate::typing::{AltKind, Output, Typing, Unconfirmed};
 use crate::vocabulary::Vocabulary;
 use crate::{Msg, ipc, kde, language_choice, plasma_keyboard, swipe, tray, word_files};
 use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
@@ -477,6 +478,8 @@ pub struct App {
     mouse_pos: (f64, f64),
     hover: Option<Target>,
     pressed: Option<Target>,
+    /// `pressed` types a character and began while typing was hidden.
+    press_hidden: bool,
     drag: Option<Drag>,
     /// The output changed during a drag: fit the panel to it afterwards.
     fit_pending: bool,
@@ -803,7 +806,7 @@ impl Dispatch2<ZwpInputMethodV1, App> for ImData {
             zwp_input_method_v1::Event::Activate { id } => {
                 app.stop_repeat_of_old_field();
                 app.sink.activate(id);
-                app.typing.set_sensitive(false);
+                app.set_sensitive(false);
                 app.field_purpose = 0;
                 app.adaptive_off = false;
                 app.reset_field();
@@ -853,7 +856,7 @@ impl Dispatch2<ZwpInputMethodContextV1, App> for ImContextData {
                 if sensitive != app.typing.sensitive {
                     app.stop_repeat_of_old_field();
                 }
-                app.typing.set_sensitive(sensitive);
+                app.set_sensitive(sensitive);
                 // Every content_type event lands here — the field's kind
                 // may have an adaptive pane for it.
                 let purpose = app.sink.content_purpose().unwrap_or(0);
@@ -1073,6 +1076,7 @@ pub fn run(mode: Mode) -> bool {
         mouse_pos: (0.0, 0.0),
         hover: None,
         pressed: None,
+        press_hidden: false,
         drag: None,
         fit_pending: false,
         repeat: None,
@@ -1405,6 +1409,7 @@ impl App {
                 self.config.suggestions = saved.suggestions;
                 self.config.learning = saved.learning;
                 self.config.languages = saved.languages;
+                self.config.hide_password_keys = saved.hide_password_keys;
                 self.config.function_row = saved.function_row;
                 self.config.auto_show = saved.auto_show;
                 self.config.auto_show_tablet_only = saved.auto_show_tablet_only;
@@ -2123,6 +2128,11 @@ impl App {
         (at.elapsed() < CLIPBOARD_TTL && !self.locked() && self.suggestions.iter().all(Option::is_none)).then_some(text.as_str())
     }
 
+    /// A running altcode, for the strip to preview.
+    fn altcode_preview(&self) -> Option<(u32, AltKind, char)> {
+        self.typing.alt_code().filter(|_| !self.discretion().hides_typing())
+    }
+
     fn cancel_auto_hide(&mut self) {
         if let Some(token) = self.auto_hide.take() {
             self.loop_handle.remove(token);
@@ -2141,6 +2151,30 @@ impl App {
                 });
             });
         }
+    }
+
+    /// What may be shown of the keys being pressed, here and now.
+    fn discretion(&self) -> Discretion {
+        Discretion::new(self.config.hide_password_keys, self.typing.is_password(), self.press_hidden)
+    }
+
+    /// Whether pressing `target` types a character.
+    fn types_character(&self, target: Target) -> bool {
+        match target {
+            Target::Key(row, index) => self.rows.get(row).and_then(|row| row.get(index)).is_some_and(|key| key.kind.types_character()),
+            Target::EmojiCell(..) => true,
+            _ => false,
+        }
+    }
+
+    /// The focused field is, or isn't, a password.
+    fn set_sensitive(&mut self, sensitive: bool) {
+        if self.discretion().hides_typing() {
+            // The mouse still rests on the password's last key. It lights up
+            // again once the mouse moves.
+            self.hover = None;
+        }
+        self.typing.set_sensitive(sensitive);
     }
 
     /// The focused field changed under us: drop the word and any pending dead key.
@@ -2176,8 +2210,8 @@ impl App {
             self.feedback.tick();
         }
         // An emoji typed on the emoji pane tops the 🕘 recents.
-        // Not one that is part of a password.
-        if self.pane_active.as_deref() == Some("emoji") && !self.typing.sensitive && !self.locked() {
+        // Not one that is part of a password, nor any on the login screen.
+        if self.pane_active.as_deref() == Some("emoji") && !self.typing.is_password() {
             for output in &outputs {
                 if let Output::Text(text) = output {
                     self.record_emoji(text);
@@ -2364,7 +2398,7 @@ impl App {
 
     fn update_suggestions(&mut self) {
         let word = self.typing.word();
-        self.suggestions = if !self.config.suggestions || self.typing.sensitive || self.locked() {
+        self.suggestions = if !self.config.suggestions || self.typing.sensitive || self.locked() || self.discretion().hides_typing() {
             vec![None; SUGGESTION_SLOTS]
         } else if let Some(others) = self.typing.swiped_others().filter(|others| !others.is_empty()) {
             let mut slots: Vec<Option<String>> = others.iter().take(SUGGESTION_SLOTS).cloned().map(Some).collect();
@@ -2402,7 +2436,7 @@ impl App {
         if self.sink.text_uncertain() {
             return None;
         }
-        let centre_taken = self.typing.alt_code().is_some() || self.clipboard_chip().is_some();
+        let centre_taken = self.altcode_preview().is_some() || self.clipboard_chip().is_some();
         let index = layout::suggestion_index(slot, self.suggestion_slots(), centre_taken)?;
         self.suggestions.get(index)?.as_ref()
     }
@@ -2417,12 +2451,18 @@ impl App {
     /// an alternates popup to hold back. The undo-slot bookkeeping runs
     /// here, with the compute.
     fn compute_key(&mut self, row: usize, index: usize, right_click: bool) -> (Vec<Output>, Option<String>) {
+        let hiding = self.discretion().hides_typing();
         let key = &self.rows[row][index];
         let shown = self.suggestions.clone();
         // The field's text where it can be read, for double-space and
         // sentence checks that outlast our own bookkeeping.
         self.typing.set_field_before(self.sink.before_cursor());
+        // Leaving the symbols would tell that Space was typed.
+        let stay_on_symbols = hiding && self.typing.symbols() && key.kind == Kind::Space;
         let out = self.typing.key(key, right_click, self.keymap.as_mut());
+        if stay_on_symbols {
+            self.typing.set_symbols(true);
+        }
         // A Symbols press or a Space/Enter off the pane flips the layer.
         self.sync_layout();
         let typed = out.iter().find_map(|o| match o {
@@ -2454,14 +2494,11 @@ impl App {
     }
 
     /// A key's code for the debug log: a typing key's code says what was
-    /// typed, so content keys (Char and Text) show a placeholder; all
+    /// typed, so content keys show a placeholder; all
     /// non-typing keys — modifiers, nav, fn/media keys, pane switches —
     /// log their real code.
     fn log_code(key: &Key) -> String {
-        match &key.kind {
-            Kind::Char | Kind::Text(_) => "<content>".to_string(),
-            _ => key.code.to_string(),
-        }
+        if key.kind.types_character() { "<content>".to_string() } else { key.code.to_string() }
     }
 
     /// The symbols preset's pane name: `default` ships as `symbols.txt`.
@@ -2620,6 +2657,7 @@ impl App {
         let unit_h = win.h * f / EMOJI_VIS;
         let cell_w = win.w * f / layout::EMOJI_COLS as f32;
         let scroll = self.emoji_scroll as f32;
+        let discretion = self.discretion();
         // The first grid row reaching below the scroll line.
         let mut gr = self.emoji_offsets.partition_point(|&o| o <= scroll).saturating_sub(1);
         let mut y = (self.emoji_offsets[gr] - scroll) * unit_h;
@@ -2644,7 +2682,9 @@ impl App {
                     for (i, key) in row.iter().enumerate() {
                         let x = i as f32 * cell_w;
                         let cell = Target::EmojiCell(gr, i);
-                        if matches!(key.kind, Kind::Text(_)) && (self.pressed == Some(cell) || self.hover == Some(cell)) {
+                        let lit = (self.pressed == Some(cell) && discretion.shows_press(true))
+                            || (self.hover == Some(cell) && discretion.shows_hover(true));
+                        if matches!(key.kind, Kind::Text(_)) && lit {
                             self.renderer.fill_round_rect(&mut sub, x + f, y + f, cell_w - 2.0 * f, rh - 2.0 * f, rh / 2.0, p.key_special);
                         }
                         if let Kind::Text(t) = &key.kind {
@@ -3355,10 +3395,10 @@ impl App {
         let mut sugg_px = Vec::with_capacity(self.suggestion_slots());
         for i in 0..self.suggestion_slots() {
             let text = if i == chip
-                && let Some((code, kind, c)) = self.typing.alt_code()
+                && let Some((code, kind, c)) = self.altcode_preview()
             {
                 match kind {
-                    crate::typing::AltKind::Hex => format!("U+{code:04X} → {c}"),
+                    AltKind::Hex => format!("U+{code:04X} → {c}"),
                     _ => format!("{code} → {c}"),
                 }
             } else if i == chip && self.clipboard_chip().is_some() {
@@ -3409,7 +3449,7 @@ impl App {
     /// vocabulary: the keymap's label for characters, `sugg:N` for the
     /// slot showing suggestion N, and the strip targets by name.
     fn dump_hits(&mut self, path: &std::path::Path) {
-        let centre_taken = self.typing.alt_code().is_some() || self.clipboard_chip().is_some();
+        let centre_taken = self.altcode_preview().is_some() || self.clipboard_chip().is_some();
         let slots = self.suggestion_slots();
         let mut out = String::new();
         for (rect, target) in self.hits.clone() {
@@ -3805,10 +3845,12 @@ impl App {
         let caps = self.typing.caps();
         let layout_name = self.keymap.as_ref().map(|km| km.layout_name()).unwrap_or_default();
 
+        let discretion = self.discretion();
         for &(rect, target) in &self.hits.clone() {
             let (x, y, w, h) = (rect.x * f, rect.y * f, rect.w * f, rect.h * f);
-            let hovered = self.hover == Some(target);
-            let pressed = self.pressed == Some(target) && self.swipe.is_none();
+            let types = self.types_character(target);
+            let hovered = self.hover == Some(target) && discretion.shows_hover(types);
+            let pressed = self.pressed == Some(target) && self.swipe.is_none() && discretion.shows_press(types);
             let mut text_color = p.text;
             let mut small = false;
             let mut locked_outline = false;
@@ -3977,10 +4019,10 @@ impl App {
                     small = true;
                     // A running altcode previews its char in the strip.
                     let label = if i == self.chip_slot()
-                        && let Some((code, kind, c)) = self.typing.alt_code()
+                        && let Some((code, kind, c)) = self.altcode_preview()
                     {
                         match kind {
-                            crate::typing::AltKind::Hex => format!("U+{code:04X} → {c}"),
+                            AltKind::Hex => format!("U+{code:04X} → {c}"),
                             _ => format!("{code} → {c}"),
                         }
                     } else if i == self.chip_slot() && self.clipboard_chip().is_some() {
@@ -4136,6 +4178,8 @@ impl App {
                 self.renderer.fill_round_rect(pixmap, (win.x + win.w) * f - 3.0 * f, y, 3.0 * f, bar_h, 1.5 * f, p.text_dim);
             }
         }
+
+        self.paint_hidden_press(pixmap, f, p.accent);
 
         // The key-press preview bubble: floats above the key, its bottom
         // edge overlapping the key's top. It can't leave the surface, so
@@ -4330,6 +4374,22 @@ impl App {
                 self.renderer.fill_round_rect(pixmap, bx, by, bw, bh, 6.0 * f, if armed { p.key_hover } else { p.key_special });
                 self.renderer.text_centered(pixmap, label, bx + bw / 2.0, by + bh / 2.0, bw - 8.0 * f, font_px * TOUR_BODY, p.text);
             }
+        }
+    }
+
+    /// A press that may not be shown still needs a sign that it registered: a
+    /// line around the keys, the same whichever key it is.
+    fn paint_hidden_press(&mut self, pixmap: &mut PixmapMut, f: f32, color: Rgba) {
+        if !self.pressed.is_some_and(|target| !self.discretion().shows_press(self.types_character(target))) {
+            return;
+        }
+        let (_, h) = self.size();
+        let panels = match self.split_panels() {
+            Some(halves) => halves.map(|(start, end)| (start, end - start)).to_vec(),
+            None => vec![self.key_area()],
+        };
+        for (x, w) in panels {
+            self.renderer.stroke_round_rect(pixmap, (x + 1.5) * f, 1.5 * f, (w - 3.0) * f, (h as f32 - 3.0) * f, 11.0 * f, 2.0 * f, color);
         }
     }
 
@@ -4658,6 +4718,11 @@ impl App {
             return;
         }
         self.pressed = Some(target);
+        self.press_hidden = self.types_character(target) && self.discretion().hides_typing();
+        if self.press_hidden {
+            // Right away for every key: a dead key would stay silent.
+            self.feedback.tick();
+        }
         self.press_at = self.pointer_pos;
         self.dirty = true;
         match target {
@@ -4737,8 +4802,10 @@ impl App {
                     return;
                 }
                 // spacebar_cursor: holding it slides the text cursor, so its
-                // space is typed only if the press ends as a tap.
-                if !right && kind == Kind::Space && self.config.spacebar_cursor {
+                // space is typed only if the press ends as a tap. Hidden, it uses
+                // up an armed Shift when pressed, or that would tell it apart.
+                let told_apart = self.press_hidden && self.typing.mods().has_one_shot();
+                if !right && kind == Kind::Space && self.config.spacebar_cursor && !told_apart {
                     self.start_hold(r, i, HoldKind::Cursor);
                     return;
                 }
@@ -4813,7 +4880,7 @@ impl App {
                 }
             }
             Target::Suggestion(i) if button == BTN_LEFT => {
-                if i == self.chip_slot() && self.typing.alt_code().is_none() && self.clipboard_chip().is_some() {
+                if i == self.chip_slot() && self.altcode_preview().is_none() && self.clipboard_chip().is_some() {
                     // The chip pastes, then goes away — GBoard's cue.
                     let text = self.clipboard.take().map(|(text, _)| text).unwrap_or_default();
                     self.cancel_clipboard_timer();
@@ -5354,7 +5421,9 @@ impl App {
                 }
                 HoldKind::Language if on_key => self.open_language_menu(),
                 _ if on_key => {
-                    self.perform_key(hold.row, hold.index, false);
+                    let (out, _) = self.compute_key(hold.row, hold.index, false);
+                    // A hidden space already clicked when it was pressed.
+                    if self.press_hidden { self.send_quiet(out) } else { self.send(out) }
                 }
                 _ => {}
             }

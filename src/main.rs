@@ -3,6 +3,7 @@
 mod altcodes;
 mod app;
 mod config;
+mod discretion;
 mod feedback;
 mod hunspell;
 mod icons;

@@ -94,6 +94,7 @@ Choosing a language adds its words, not its keys: on a US layout, swipe `perche`
 | Paste something you copied | Tap 📋 in the strip for a picker of recent copies, and tap one to paste it. **Hold** 📋 to open the System Clipboard instead. Right after you copy, the strip's centre slot shows the text for a minute — tap it to paste it right away. |
 | Type numbers | Tap `123` in the strip to pin the number pad; tap `123` or `abc` again to let go. Number fields get the pad automatically. |
 | Type symbols | Tap `?123` (left of A). Which pane it opens — default, programming or shell commands — is a setting (Keys tab). |
+| Hide a password while typing it | This is on by default; **Hide which keys I press** in the settings (Typing tab) turns it off. In password fields, on the lock screen and on the login screen no character key lights up when you tap it, and Space doesn't leave the symbols (tap `ABC` for that); a line around the keyboard shows that a press registered. Holding a key that has accents or symbols to choose from still opens them above it, so keep to taps if someone is watching. After Alt, digits can still be told from other keys, because Alt stays lit while an altcode is typed. Shift, ⌫ and Enter look as usual. The login screen reads its own settings: to turn it off there, put `hide_password_keys = false` in `/etc/nebulakeys/config`. |
 | Use the top row | It's a media-keys row by default — edit the keys in the settings (Keys tab) or switch it to F1–F12 there. Turn the row off to give the letters the room back. |
 
 ### Gestures
@@ -122,7 +123,7 @@ Choosing a language adds its words, not its keys: on a US layout, swipe `perche`
 
 Everything else — theme, opacity, docked layout, adaptive panes, the top row, symbols presets, key previews, smart typing, modifier taps, hold-alternates, gesture toggles, click sound and vibration, and the timing knobs — is in **System Settings → Keyboard → NebulaKeys**, also reachable from the tray's **Settings…**. The five tabs are General (layout and behavior), Keys, Typing, Gestures & Feedback, and Advanced.
 
-Settings are saved in `~/.config/nebulakeys/config`: position, size, mode, opacity, suggestions, learning, languages, the top row, adaptive panes, smart typing, gesture toggles, theme, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
+Settings are saved in `~/.config/nebulakeys/config`: position, size, mode, opacity, suggestions, learning, languages, hiding password keys, the top row, adaptive panes, smart typing, gesture toggles, theme, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
 
 What it learns is saved in `~/.local/share/nebulakeys` (or `$XDG_DATA_HOME/nebulakeys`): words you type in `learned.txt`, and pairs of words in `learned_next.txt`. Languages other than English have their own, such as `learned.it.txt`. A word that two of your languages share is learned in both.
 
@@ -234,6 +235,7 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `src/vocabulary.rs` | The words of all languages in use as one list, ranked together |
 | `src/hunspell.rs` | Reads the words of an installed Hunspell dictionary |
 | `src/swipe.rs` | Swipe typing: finds the words a finger's path over the letters fits best |
+| `src/discretion.rs` | What may be shown of a press while a password is typed |
 | `src/typing.rs` | Decides what a click types: modifiers, Caps Lock, the current and previous word, accepted suggestions, alt codes, and what gets learned. It has no Wayland code, so it can be tested directly |
 | `src/altcodes.rs` | The Alt + digits character tables: the ANSI page (Windows-1252), the OEM page (CP437), and Unicode past 255 |
 | `src/keymap.rs` | The current XKB keymap: key labels, which keystrokes type a character, dead keys, and whether the layout needs the extra key left of Z |

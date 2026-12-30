@@ -34,6 +34,13 @@ pub enum Kind {
     Action(Action),
 }
 
+impl Kind {
+    /// Whether the key types a character, as opposed to doing something.
+    pub fn types_character(&self) -> bool {
+        matches!(self, Kind::Char | Kind::Space | Kind::Text(_))
+    }
+}
+
 /// A media row entry's action — `cmd:`, `url:` and `app:` entries in
 /// `function_row_keys`, and `key:name|icon` when it overrides the icon.
 #[derive(Clone, Debug, PartialEq, Eq)]

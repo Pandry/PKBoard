@@ -17,6 +17,7 @@ numbers the shipped dictionary: update them when either changes.
 import argparse
 import array
 import ctypes as ct
+import hashlib
 import os
 import select
 import shutil
@@ -157,6 +158,7 @@ class Display:
         self.entered = False
         self.image = None
         self.commits = 0
+        self.shots = []
         self.margin = None
         self.regions = {}
         self.region = None
@@ -326,6 +328,10 @@ class Display:
                     self.commits += 1
                     fd, off, w, h, stride = self.buffers[self.attached]
                     self.image = (w, h, stride, os.pread(fd, h * stride, off))
+                    # The frames in order, without repeats.
+                    shot = hashlib.sha256(self.image[3]).hexdigest()
+                    if self.shots[-1:] != [shot]:
+                        self.shots.append(shot)
                     self.send(self.attached, 0)
                     self.attached = None
                 for callback in self.frames:
@@ -610,6 +616,24 @@ def drag_grip(t, how, *steps):
         at = step
     release(t, touch=how == "touch")
     t.run(0.15)
+
+
+def shots(t, key, touch=False, seconds=0.0, away=None):
+    """Every frame drawn from before `key` is pressed until after it is let go,
+    starting with the mouse on ×, or at `away`."""
+    t.point(*([n * 256 for n in away] if away else t.pos("hide")))
+    t.run(0.1)
+    t.shots = t.shots[-1:]
+    if not touch:
+        # Apart from the press, or the two may share a frame.
+        t.point(*t.pos(key))
+        t.run(0.1)
+    for step in (hold, lambda t, _, touch: release(t, touch)):
+        commits = t.commits
+        step(t, key, touch)
+        t.settle(commits)
+        t.run(seconds)
+    return list(t.shots)
 
 
 def refocus(t):
@@ -1736,6 +1760,260 @@ def run_checks(binary, data):
         t.focus(purpose=8)
         swipe(t, "hello")
         check("No swiping in a password field", t.events, [])
+
+    # Typed passwords can be kept off the screen: no frame may tell one key
+    # from another, while it is hovered, tapped or let go, or held if it has
+    # no choices to open. Space is one of those.
+    hiding = "hide_password_keys = true\n"
+    showing = "hide_password_keys = false\n"
+    for touch in [False, True]:
+        source = "touch" if touch else "mouse"
+        for title, config, purpose, hidden_keys in [
+            ("hidden in a password field", hiding, 8, True),
+            ("shown in a normal field", hiding, 0, False),
+            ("shown with the option off", showing, 8, False),
+        ]:
+            with app(config=config) as t:
+                t.focus(purpose=purpose)
+                a, p = shots(t, "a", touch), shots(t, "p", touch)
+                check(f"Letters are {title}, {source}", a == p, hidden_keys)
+                if hidden_keys:
+                    if not touch:
+                        t.point(*t.pos("a"))
+                    t.run(0.2)
+                    before = t.image[3]
+                    hold(t, "a", touch)
+                    during = t.image[3]
+                    release(t, touch)
+                    check(f"A hidden press still shows that it registered, {source}", before != during, True)
+                    for key in ["k", "space"]:
+                        check(f"Holding {key} is {title}, {source}", shots(t, key, touch, 0.6), a)
+                    shifted = []
+                    for key in ["a", "space"]:
+                        t.click("shift", touch=touch)
+                        shifted.append(shots(t, key, touch))
+                    check(f"Shift and {key} is {title}, {source}", shifted[0], shifted[1])
+                    # The held space was a cursor slide that went nowhere.
+                    typed = [("text", text) for text in "apakA "]
+                    check(f"Hidden keys type as before, {source}", t.events, typed)
+                t.click("numpad", touch=touch)
+                one, five = shots(t, "1", touch), shots(t, "5", touch)
+                check(f"The number pad is {title}, {source}", one == five, hidden_keys)
+    with app(config=hiding + "auto_caps = true\n") as t:
+        t.focus(purpose=8)
+        spaces = [t.type(text, echo=False) or shots(t, "space") for text in ("a", ".")]
+        check("Capitals don't tell what a hidden key typed", spaces[0], spaces[1])
+        t.focus()
+        t.click("b")
+        check("The next field gets its capital", t.events.pop(), ("text", "B"))
+        t.focus(purpose=8)
+        t.click("?123")
+        at, space = shots(t, "@"), shots(t, "space")
+        check("Space on the symbols is hidden", at, space)
+        t.click("emoji")
+        x, y = t.pos("key")
+        cells = []
+        for dx in (20, 120):
+            t.point(*t.pos("hide"))
+            t.run(0.1)
+            t.shots = t.shots[-1:]
+            t.point(x - dx * 256, y - 20 * 256)
+            t.run(0.1)
+            t.press_again()
+            t.point(*t.pos("hide"))
+            t.run(0.1)
+            cells.append(list(t.shots))
+        check("Emoji are hidden", (cells[0], len(t.events)), (cells[1], 8))
+    # Hiding is the default: a config without the line, or none at all.
+    login = {"NK_GREETER": "1", "NK_GREETER_CONFIG": "/dev/null"}
+    for title, purpose, place, hidden_keys in [
+        ("a password field", 8, {}, True),
+        ("the login screen", 0, {"env": login}, True),
+        ("the lock screen", 0, {"panel": True, "screen": (1280, 800)}, True),
+        ("a normal field", 0, {}, False),
+    ]:
+        with app(**place) as t:
+            if t.bus:
+                t.lock()
+            t.focus(purpose=purpose)
+            for touch in [False, True]:
+                a, p = (shots(t, key, touch, away=(3, 3)) for key in ["a", "p"])
+                by = "touch" if touch else "mouse"
+                check(f"A fresh config hides keys in {title}: {hidden_keys}, {by}", a == p, hidden_keys)
+    # Holding Space still slides the cursor, and nobody sees that it was Space.
+    with app(config=hiding) as t:
+        t.focus(purpose=8)
+        frames = []
+        for key in ["k", "space"]:
+            x, y = t.pos(key)
+            t.point(x, y)
+            t.run(0.1)
+            t.shots = t.shots[-1:]
+            hold(t, key)
+            t.run(0.6)
+            for step in (20, 60, 100):
+                t.point(x + step * 256, y)
+                t.run(0.05)
+            release(t)
+            t.run(0.1)
+            frames.append(list(t.shots))
+        check("A hidden Space slides the cursor", (frames[0] == frames[1], {e[:2] for e in t.events}), (True, {("key", 106)}))
+    # The outline goes around each half, wherever they were moved.
+    with app(config=hiding + "split = true\nsplit_inset = 300\nsplit_lift = 200\n", screen=(1920, 1080)) as t:
+        t.focus(purpose=8)
+        t.point(*t.pos("a"))
+        t.run(0.1)
+        rows = []
+        for step in (lambda: None, lambda: hold(t, "a")):
+            step()
+            t.run(0.1)
+            _, _, stride, pixels = t.image
+            rows.append(pixels[2 * stride : 3 * stride])
+        release(t)
+        lit = [x for x in range(1920) if rows[0][x * 4 : x * 4 + 4] != rows[1][x * 4 : x * 4 + 4]]
+        left, right = [x for x in lit if x < 960], [x for x in lit if x >= 960]
+        ends = [abs(left[0] - 300) < 15, abs(right[-1] - 1620) < 15, right[0] - left[-1] > 24] if left and right else lit
+        check("A hidden press outlines both moved halves", ends, [True, True, True])
+    # The screens that ask for a password, in a field that doesn't say so.
+    # Without the option they show the keys, which proves that it is read.
+    for title, place in [("login", {}), ("lock", {"panel": True, "screen": (1280, 800)})]:
+        for config, hidden_keys in [(hiding, True), (showing, False)]:
+            with tempfile.NamedTemporaryFile("w") as file:
+                file.write("auto_caps = false\n" + config)
+                file.flush()
+                env = {"NK_GREETER": "1", "NK_GREETER_CONFIG": file.name} if title == "login" else {}
+                with app(config=config, env=env, **place) as t:
+                    if t.bus:
+                        t.lock()
+                    t.focus()
+                    for touch in [False, True]:
+                        frames = [shots(t, key, touch, 0.6, away=(3, 3)) for key in ["k", "p", "space"]]
+                        check(
+                            f"The {title} screen, keys hidden: {hidden_keys}, {'touch' if touch else 'mouse'}",
+                            all(shot == frames[0] for shot in frames),
+                            hidden_keys,
+                        )
+    with app(env={"NK_GREETER": "1", "NK_GREETER_CONFIG": "/dev/null"}) as t:
+        t.focus()
+        # Without its pictures the pane is blank.
+        (t.out / "emoji").symlink_to(Path(__file__).resolve().parent.parent / "assets/emoji")
+        panes = []
+        for _ in range(2):
+            t.click("emoji")
+            t.run(0.1)
+            panes.append(t.image[3])
+            x, y = t.pos("key")
+            t.point(x - 20 * 256, y - 20 * 256)
+            t.press_again()
+            t.click("emoji")
+        check("No emoji recents on the login screen", (panes[0] == panes[1], len(t.events)), (True, 2))
+    # Holding a key that has choices opens them, hidden or not: whoever holds
+    # it asks to see them. Closed again, they leave nothing behind.
+    for title, purpose, greeter, place in [
+        ("a password field", 8, False, {}),
+        ("the login screen", 0, True, {}),
+        ("the lock screen", 0, False, {"panel": True, "screen": (1280, 800)}),
+    ]:
+        for touch in [False, True]:
+            with tempfile.NamedTemporaryFile("w") as file:
+                file.write("auto_caps = false\n" + hiding)
+                file.flush()
+                env = {"NK_GREETER": "1", "NK_GREETER_CONFIG": file.name} if greeter else {}
+                with app(config=hiding, env=env, **place) as t:
+                    if t.bus:
+                        t.lock()
+                    t.focus(purpose=purpose)
+                    results = []
+                    for end in ["pick", "key"] + ["cancel"] * touch:
+                        t.point(3 * 256, 3 * 256)
+                        t.run(0.1)
+                        rest = t.image[3]
+                        x, y = t.pos("e")
+                        hold(t, "e", touch)
+                        tapped = t.image[3]
+                        t.run(0.6)
+                        opened = t.image[3] != tapped
+                        if end == "cancel":
+                            t.send("wl_touch", 4)
+                        elif end == "pick" and touch:
+                            t.send("wl_touch", 2, 60, 2, x, y - 45 * 256)
+                            t.send("wl_touch", 3)
+                        elif end == "pick":
+                            t.point(x, y - 45 * 256)
+                        if end != "cancel":
+                            t.run(0.1)
+                            release(t, touch)
+                        t.run(0.2)
+                        results.append((opened, t.image[3] == rest))
+                    typed = [text for _, text in t.events]
+                    by = "touch" if touch else "mouse"
+                    check(f"A long press opens the choices in {title}, {by}", results, [(True, True)] * len(results))
+                    check(
+                        f"Choices picked or not in {title}, {by}",
+                        (len(typed), typed[:1] != ["e"], typed[1:]),
+                        (2, True, ["e"]),
+                    )
+    # Each hidden key clicks once, when pressed: a dead key, and a space, too.
+    with app(layout="de", config=hiding + "key_sound = true\n") as t:
+        t.focus(purpose=8)
+        clicks = []
+        for key in ["a", "´", "e", "space"]:
+            before = len(t.ran())
+            hold(t, key)
+            t.run(0.3)
+            pressed = len(t.ran())
+            release(t)
+            t.run(0.3)
+            clicks.append((pressed - before, len(t.ran()) - pressed))
+        check("Hidden keys all click alike", clicks, [(1, 0)] * 4)
+        # A letter waits for its release, a dead key doesn't. Nobody may see it.
+        for touch in [False, True]:
+            letter, dead = shots(t, "k", touch, 0.6), shots(t, "´", touch, 0.6)
+            check(f"A dead key looks like a letter, {'touch' if touch else 'mouse'}", letter, dead)
+    # Turning the option on takes effect at once, even for a held key.
+    held = []
+    for key in ["k", "p"]:
+        with app(config=showing) as t:
+            t.focus(purpose=8)
+            hold(t, key)
+            t.run(0.6)
+            config = t.home / ".config/nebulakeys/config"
+            config.write_text("auto_caps = false\n" + hiding)
+            t.command("--reload")
+            t.run(0.4)
+            held.append(t.image[3])
+            release(t)
+            t.run(0.1)
+            check(f"Hidden after a reload, {key}", shots(t, "a"), shots(t, "p"))
+    check("Turning the option on hides a held key", held[0] == held[1], True)
+    # Alt + digits: the strip previews the code, unless it is hidden.
+    for config, same in [(hiding, True), (showing, False)]:
+        with app(config=config) as t:
+            t.focus(purpose=8)
+            t.click("alt")
+            t.click("6")
+            before = shots(t, "5")
+            after = shots(t, "9")
+            check(f"An altcode is hidden: {same}", before == after, same)
+    # Focus moves while a key is held: the preview goes, and nothing of a
+    # password's last key shows up in the next field.
+    for touch in [False, True]:
+        source = "touch" if touch else "mouse"
+        for title, purposes in [("into", (0, 8)), ("out of", (8, 0)), ("between", (8, 8))]:
+            left = []
+            for key in ["a", "p"]:
+                with app(config=hiding) as t:
+                    t.focus(purpose=purposes[0])
+                    hold(t, key, touch)
+                    t.shots = []
+                    t.focus(purpose=purposes[1])
+                    t.run(0.2)
+                    held = t.shots[-1:] if purposes[0] == 0 else list(t.shots)
+                    release(t, touch)
+                    t.run(0.1)
+                    left.append((held, t.shots[-1], t.events))
+            check(f"Moving {title} a password field with a key held, {source}", (left[0], left[0][2]), (left[1], []))
+
     with app(config=swiping) as t:
         t.focus()
         x, y = t.pos("numpad")

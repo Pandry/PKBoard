@@ -69,6 +69,20 @@ Item {
     }
 
     FormCard.FormHeader {
+        title: i18n("Passwords")
+    }
+    FormCard.FormCard {
+        Layout.fillWidth: true
+
+        FormCard.FormCheckDelegate {
+            text: i18n("Hide which keys I press")
+            description: i18n("In password fields and on the lock screen. Holding a key still opens its choices.")
+            checked: kcm.settings.hide_password_keys === true
+            onToggled: kcm.set("hide_password_keys", checked)
+        }
+    }
+
+    FormCard.FormHeader {
         title: i18n("Smart typing")
     }
     FormCard.FormCard {
