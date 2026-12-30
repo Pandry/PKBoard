@@ -4,7 +4,7 @@
 //! The greeter's compositor is started by a systemd *user* unit for the
 //! `plasmalogin` account, with KWin's `--inputmethod` argument naming the
 //! on-screen keyboard (plasma-keyboard out of the box). Enabling
-//! NebulaKeys there is one drop-in that swaps that argument; removing it
+//! PKBoard there is one drop-in that swaps that argument; removing it
 //! returns the packaged default.
 
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 const UNIT: &str = "plasma-login-kwin_wayland.service";
 
 /// Our drop-in's basename inside the unit's `.d` directory.
-const DROPIN: &str = "nebulakeys.conf";
+const DROPIN: &str = "pkboard.conf";
 
 /// The shipped unit file: only a system with plasmalogin has it.
 fn unit_path() -> PathBuf {
@@ -29,7 +29,7 @@ pub fn dropin_path() -> PathBuf {
 pub enum Status {
     /// The drop-in is in place.
     Enabled,
-    /// plasmalogin exists and NebulaKeys is system-installed; off.
+    /// plasmalogin exists and PKBoard is system-installed; off.
     Disabled,
     /// Compatible, but the greeter can't exec a per-user binary.
     NeedsSystemInstall,
@@ -52,10 +52,10 @@ pub fn status() -> Status {
     if !unit_path().exists() {
         return Status::Unsupported;
     }
-    let system_installed = ["/usr/bin/nebulakeys", "/usr/local/bin/nebulakeys"].iter().any(|path| std::path::Path::new(path).exists());
+    let system_installed = ["/usr/bin/pkboard", "/usr/local/bin/pkboard"].iter().any(|path| std::path::Path::new(path).exists());
     if !system_installed {
         return Status::NeedsSystemInstall;
     }
-    let ours = std::fs::read_to_string(dropin_path()).is_ok_and(|text| text.contains("nebulakeys"));
+    let ours = std::fs::read_to_string(dropin_path()).is_ok_and(|text| text.contains("pkboard"));
     if ours { Status::Enabled } else { Status::Disabled }
 }

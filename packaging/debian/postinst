@@ -4,7 +4,7 @@
 # the packaged default.
 set -e
 if [ "$1" = "configure" ] && [ -z "$2" ]; then
-    /usr/libexec/nebulakeys-login-screen on 2>/dev/null || true
+    /usr/libexec/pkboard-login-screen on 2>/dev/null || true
 fi
 #DEBHELPER#
 exit 0

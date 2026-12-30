@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=NebulaKeys
+Name=PKBoard
 Comment=On-screen keyboard for mouse and touch
-Exec=/usr/bin/nebulakeys --show
+Exec=/usr/bin/pkboard --show
 Icon=input-keyboard-virtual
 Categories=Utility;Accessibility;
 X-KDE-Wayland-VirtualKeyboard=true

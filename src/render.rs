@@ -72,7 +72,7 @@ impl Renderer {
     pub fn new() -> Self {
         let font = find_font();
         if font.is_none() {
-            eprintln!("nebulakeys: no font found; labels will be missing");
+            eprintln!("pkboard: no font found; labels will be missing");
         }
         Renderer { font, emoji: find_emoji_font(), glyphs: HashMap::new(), glyph_bytes: 0 }
     }

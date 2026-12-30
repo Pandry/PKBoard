@@ -1,9 +1,9 @@
-Name:           nebulakeys
+Name:           pkboard
 Version:        0.7.10
 Release:        1%{?dist}
 Summary:        On-screen keyboard for KDE Plasma on Wayland, for touch and mouse
 License:        MIT AND CC-BY-SA-4.0 AND CC-BY-4.0 AND CC-BY-2.0
-URL:            https://github.com/GraphicHealer/NebulaKeys
+URL:            https://github.com/Pandry/PKBoard
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 
 BuildRequires:  cargo
@@ -19,7 +19,7 @@ BuildRequires:  kf6-kcoreaddons-devel
 BuildRequires:  kf6-kconfig-devel
 BuildRequires:  kf6-ki18n-devel
 
-# NebulaKeys only runs under KDE: hard-require the desktop itself.
+# PKBoard only runs under KDE: hard-require the desktop itself.
 Requires:       plasma-workspace
 Requires:       kwin
 Requires:       libxkbcommon
@@ -28,6 +28,10 @@ Requires:       fontconfig
 # The settings page and its helpers live in the same package.
 Requires:       qt6-qtbase
 Requires:       kf6-kcmutils
+# PKBoard was NebulaKeys before.
+Provides:       nebulakeys = %{version}-%{release}
+Obsoletes:      nebulakeys <= %{version}-%{release}
+Conflicts:      nebulakeys
 
 %description
 A small, fast on-screen keyboard for KDE Plasma on Wayland — built for
@@ -59,9 +63,9 @@ install -Dm0644 assets/emoji/NOTICE.txt %{buildroot}%{_datadir}/%{name}/emoji/NO
 install -Dm0644 /dev/stdin %{buildroot}%{_datadir}/applications/%{name}.desktop <<'DESKTOP'
 [Desktop Entry]
 Type=Application
-Name=NebulaKeys
+Name=PKBoard
 Comment=On-screen keyboard for mouse and touch
-Exec=%{_bindir}/nebulakeys --show
+Exec=%{_bindir}/pkboard --show
 Icon=input-keyboard-virtual
 Categories=Utility;Accessibility;
 X-KDE-Wayland-VirtualKeyboard=true
@@ -72,11 +76,11 @@ pushd kcm
 DESTDIR=%{buildroot} %cmake_install
 popd
 # The login-screen helper, its polkit action and the drop-in template.
-install -Dm0755 install/nebulakeys-login-screen %{buildroot}%{_libexecdir}/nebulakeys-login-screen
-install -Dm0644 install/com.graphichealer.NebulaKeys.policy %{buildroot}%{_datadir}/polkit-1/actions/com.graphichealer.NebulaKeys.policy
-install -Dm0644 install/plasma-login-nebulakeys.conf %{buildroot}%{_datadir}/%{name}/plasma-login-nebulakeys.conf
-install -Dm0644 install/70-nebulakeys-uinput.rules %{buildroot}%{_udevrulesdir}/70-nebulakeys-uinput.rules
-install -Dm0644 packaging/nebulakeys.metainfo.xml %{buildroot}%{_metainfodir}/com.graphichealer.NebulaKeys.metainfo.xml
+install -Dm0755 install/pkboard-login-screen %{buildroot}%{_libexecdir}/pkboard-login-screen
+install -Dm0644 install/io.github.pandry.PKBoard.policy %{buildroot}%{_datadir}/polkit-1/actions/io.github.pandry.PKBoard.policy
+install -Dm0644 install/plasma-login-pkboard.conf %{buildroot}%{_datadir}/%{name}/plasma-login-pkboard.conf
+install -Dm0644 install/70-pkboard-uinput.rules %{buildroot}%{_udevrulesdir}/70-pkboard-uinput.rules
+install -Dm0644 packaging/pkboard.metainfo.xml %{buildroot}%{_metainfodir}/io.github.pandry.PKBoard.metainfo.xml
 
 %check
 export CARGO_TARGET_DIR=target
@@ -84,25 +88,25 @@ cargo test --release --locked
 
 %post
 # First install only (an upgrade must not undo a deliberate disable):
-# the greeter gets NebulaKeys out of the box. The helper keeps the old
+# the greeter gets PKBoard out of the box. The helper keeps the old
 # --inputmethod so %preun restores the packaged default.
 if [ "$1" = "1" ]; then
-    %{_libexecdir}/nebulakeys-login-screen on 2>/dev/null || true
+    %{_libexecdir}/pkboard-login-screen on 2>/dev/null || true
 fi
 
 %preun
 if [ "$1" = "0" ]; then
     # The login-screen drop-in is written at install/runtime — remove
     # it so the greeter never execs a binary that is gone.
-    rm -f /etc/systemd/user/plasma-login-kwin_wayland.service.d/nebulakeys.conf /var/lib/nebulakeys/login-screen
-    rmdir --ignore-fail-on-non-empty /etc/systemd/user/plasma-login-kwin_wayland.service.d /var/lib/nebulakeys 2>/dev/null || true
+    rm -f /etc/systemd/user/plasma-login-kwin_wayland.service.d/pkboard.conf /var/lib/pkboard/login-screen
+    rmdir --ignore-fail-on-non-empty /etc/systemd/user/plasma-login-kwin_wayland.service.d /var/lib/pkboard 2>/dev/null || true
     # Take our entry out of the virtual-keyboard slot in any home
     # still pointing at it — before killing daemons, since KWin
     # respawns the keyboard from a stale slot and would restart the
     # removed binary.
     for file in /home/*/.config/kwinrc; do
         [ -f "$file" ] || continue
-        grep -q '^InputMethod.*nebulakeys\.desktop' "$file" || continue
+        grep -q '^InputMethod.*pkboard\.desktop' "$file" || continue
         user="$(stat -c %U "$file")"
         # Delete the user's entry rather than write the resolved
         # default: an explicit user value masks the distro default
@@ -127,7 +131,7 @@ if [ "$1" = "0" ]; then
     # a crash; five in twenty seconds blacklists the IM until a
     # different selection is made.
     for i in $(seq 1 4); do
-        pgrep -x nebulakeys >/dev/null || break
+        pgrep -x pkboard >/dev/null || break
         sleep 0.5
     done
     # Anything still running is an unmanaged stray (autostart or a
@@ -136,8 +140,8 @@ if [ "$1" = "0" ]; then
     # left.
     quiet=0
     for i in $(seq 1 20); do
-        if pgrep -x nebulakeys >/dev/null; then
-            pkill -x nebulakeys
+        if pgrep -x pkboard >/dev/null; then
+            pkill -x pkboard
             quiet=0
         else
             quiet=$((quiet+1))
@@ -149,17 +153,19 @@ fi
 
 %files
 %{_bindir}/%{name}
-%{_libexecdir}/nebulakeys-login-screen
+%{_libexecdir}/pkboard-login-screen
 %{_datadir}/%{name}/
 %{_datadir}/applications/%{name}.desktop
-%{_datadir}/applications/kcm_nebulakeys.desktop
-%{_datadir}/polkit-1/actions/com.graphichealer.NebulaKeys.policy
-%{_datadir}/metainfo/com.graphichealer.NebulaKeys.metainfo.xml
-%{_udevrulesdir}/70-nebulakeys-uinput.rules
-%{_libdir}/qt6/plugins/plasma/kcms/systemsettings/kcm_nebulakeys.so
+%{_datadir}/applications/kcm_pkboard.desktop
+%{_datadir}/polkit-1/actions/io.github.pandry.PKBoard.policy
+%{_datadir}/metainfo/io.github.pandry.PKBoard.metainfo.xml
+%{_udevrulesdir}/70-pkboard-uinput.rules
+%{_libdir}/qt6/plugins/plasma/kcms/systemsettings/kcm_pkboard.so
 %license LICENSE packaging/DATA-LICENSES
 %doc README.md
 
 %changelog
+* Wed Dec 30 2026 Pandry
+- Fork of NebulaKeys, renamed to PKBoard. Replaces the nebulakeys package.
 * Wed Dec 24 2025 GraphicHealer
 - First packaged release.

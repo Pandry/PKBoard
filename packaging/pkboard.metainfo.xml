@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>com.graphichealer.NebulaKeys</id>
-  <name>NebulaKeys</name>
+  <id>io.github.pandry.PKBoard</id>
+  <name>PKBoard</name>
   <summary>On-screen keyboard for KDE Plasma on Wayland, for touch and mouse</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <description>
     <p>
-      NebulaKeys is a small, fast on-screen keyboard for KDE Plasma on
+      PKBoard is a small, fast on-screen keyboard for KDE Plasma on
       Wayland, built for touch screens — split the board and type with
       two thumbs — and works just as well with a mouse. It registers as
       KWin's virtual keyboard, opens when a text field is touched, and
@@ -22,27 +22,27 @@
       <li>Dock button, lock-screen keyboard, and a settings page in System Settings</li>
     </ul>
   </description>
-  <launchable type="desktop-id">nebulakeys.desktop</launchable>
+  <launchable type="desktop-id">pkboard.desktop</launchable>
   <categories>
     <category>Utility</category>
     <category>Accessibility</category>
   </categories>
-  <url type="homepage">https://graphichealer.com/NebulaKeys/</url>
-  <url type="bugtracker">https://github.com/GraphicHealer/NebulaKeys/issues</url>
+  <url type="homepage">https://github.com/Pandry/PKBoard</url>
+  <url type="bugtracker">https://github.com/Pandry/PKBoard/issues</url>
   <provides>
-    <binary>nebulakeys</binary>
+    <binary>pkboard</binary>
   </provides>
   <screenshots>
     <screenshot type="default">
-      <image>https://graphichealer.com/NebulaKeys/screenshot.png</image>
+      <image>https://raw.githubusercontent.com/Pandry/PKBoard/main/docs/screenshot.png</image>
       <caption>The floating keyboard with suggestions</caption>
     </screenshot>
     <screenshot>
-      <image>https://graphichealer.com/NebulaKeys/numpad.png</image>
+      <image>https://raw.githubusercontent.com/Pandry/PKBoard/main/docs/numpad.png</image>
       <caption>The adaptive numpad pane</caption>
     </screenshot>
     <screenshot>
-      <image>https://graphichealer.com/NebulaKeys/emoji.png</image>
+      <image>https://raw.githubusercontent.com/Pandry/PKBoard/main/docs/emoji.png</image>
       <caption>The emoji picker</caption>
     </screenshot>
   </screenshots>

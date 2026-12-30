@@ -166,7 +166,7 @@ fn feedbackd() {
         let conn = zbus::blocking::Connection::session()?;
         let proxy = zbus::blocking::Proxy::new(&conn, "org.sigxcpu.Feedback", "/org/sigxcpu/Feedback", "org.sigxcpu.Feedback")?;
         let hints = std::collections::HashMap::<String, zbus::zvariant::Value>::new();
-        proxy.call::<_, _, ()>("TriggerFeedback", &("io.nebulakeys", "key-pressed", hints, 500i32))?;
+        proxy.call::<_, _, ()>("TriggerFeedback", &("io.github.pandry.PKBoard", "key-pressed", hints, 500i32))?;
         Ok(())
     })();
 }

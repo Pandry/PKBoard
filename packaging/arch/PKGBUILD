@@ -1,22 +1,28 @@
-# Maintainer: GraphicHealer
+# Maintainer: Pandry
+# Contributor: GraphicHealer (NebulaKeys author)
 # Contributor: dlnkd <git at dlnkd dot com> (original PointKeys author)
-# NebulaKeys: a fork of PointKeys (https://github.com/dlnkd/pointkeys)
-pkgname=nebulakeys
+# PKBoard: a fork of NebulaKeys (https://github.com/GraphicHealer/NebulaKeys),
+# itself a fork of PointKeys (https://github.com/dlnkd/pointkeys)
+pkgname=pkboard
 pkgver=0.7.10
 pkgrel=1
 pkgdesc='Small, fast on-screen keyboard for KDE Plasma on Wayland, for mouse and touch'
 arch=('x86_64' 'aarch64')
-url='https://github.com/GraphicHealer/NebulaKeys'
+url='https://github.com/Pandry/PKBoard'
 license=('MIT' 'CC-BY-SA-4.0' 'CC-BY-4.0' 'LicenseRef-CC-BY-2.0-FR')
 depends=('plasma-workspace' 'kwin' 'libxkbcommon' 'fontconfig' 'libgcc' 'glibc'
          'qt6-base' 'qt6-declarative' 'kcmutils')
 optdepends=('kdialog: the About and Forget learned words dialogs')
 makedepends=('cargo' 'cmake' 'extra-cmake-modules')
 checkdepends=('breeze-icons')
+provides=("nebulakeys=$pkgver")
+conflicts=('nebulakeys')
+replaces=('nebulakeys')
 options=('!debug')
-install=nebulakeys.install
+install=pkboard.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('d51c459370115a8939dc093127b103ab85eab785675d73287e6c33621d520304')
+# No checksum: the tarball's is only known once the release is tagged.
+sha256sums=('SKIP')
 
 prepare() {
   cd "$pkgname-$pkgver"
@@ -41,23 +47,23 @@ check() {
 
 package() {
   cd "$pkgname-$pkgver"
-  install -Dm0755 target/release/nebulakeys "$pkgdir/usr/bin/nebulakeys"
-  install -Dm0644 data/words.txt "$pkgdir/usr/share/nebulakeys/words.txt"
-  install -Dm0644 data/words.it.txt "$pkgdir/usr/share/nebulakeys/words.it.txt"
-  install -Dm0644 data/next.txt "$pkgdir/usr/share/nebulakeys/next.txt"
-  install -Dm0644 data/next.it.txt "$pkgdir/usr/share/nebulakeys/next.it.txt"
-  install -Dm0644 assets/emoji/*.svg -t "$pkgdir/usr/share/nebulakeys/emoji/"
-  install -Dm0644 assets/emoji/NOTICE.txt "$pkgdir/usr/share/nebulakeys/emoji/NOTICE.txt"
-  install -Dm0644 packaging/nebulakeys.desktop "$pkgdir/usr/share/applications/nebulakeys.desktop"
-  install -Dm0755 install/nebulakeys-login-screen "$pkgdir/usr/libexec/nebulakeys-login-screen"
-  install -Dm0644 install/com.graphichealer.NebulaKeys.policy \
-    "$pkgdir/usr/share/polkit-1/actions/com.graphichealer.NebulaKeys.policy"
-  install -Dm0644 install/plasma-login-nebulakeys.conf \
-    "$pkgdir/usr/share/nebulakeys/plasma-login-nebulakeys.conf"
-  install -Dm0644 install/70-nebulakeys-uinput.rules \
-    "$pkgdir/usr/lib/udev/rules.d/70-nebulakeys-uinput.rules"
-  install -Dm0644 packaging/nebulakeys.metainfo.xml \
-    "$pkgdir/usr/share/metainfo/com.graphichealer.NebulaKeys.metainfo.xml"
+  install -Dm0755 target/release/pkboard "$pkgdir/usr/bin/pkboard"
+  install -Dm0644 data/words.txt "$pkgdir/usr/share/pkboard/words.txt"
+  install -Dm0644 data/words.it.txt "$pkgdir/usr/share/pkboard/words.it.txt"
+  install -Dm0644 data/next.txt "$pkgdir/usr/share/pkboard/next.txt"
+  install -Dm0644 data/next.it.txt "$pkgdir/usr/share/pkboard/next.it.txt"
+  install -Dm0644 assets/emoji/*.svg -t "$pkgdir/usr/share/pkboard/emoji/"
+  install -Dm0644 assets/emoji/NOTICE.txt "$pkgdir/usr/share/pkboard/emoji/NOTICE.txt"
+  install -Dm0644 packaging/pkboard.desktop "$pkgdir/usr/share/applications/pkboard.desktop"
+  install -Dm0755 install/pkboard-login-screen "$pkgdir/usr/libexec/pkboard-login-screen"
+  install -Dm0644 install/io.github.pandry.PKBoard.policy \
+    "$pkgdir/usr/share/polkit-1/actions/io.github.pandry.PKBoard.policy"
+  install -Dm0644 install/plasma-login-pkboard.conf \
+    "$pkgdir/usr/share/pkboard/plasma-login-pkboard.conf"
+  install -Dm0644 install/70-pkboard-uinput.rules \
+    "$pkgdir/usr/lib/udev/rules.d/70-pkboard-uinput.rules"
+  install -Dm0644 packaging/pkboard.metainfo.xml \
+    "$pkgdir/usr/share/metainfo/io.github.pandry.PKBoard.metainfo.xml"
   DESTDIR="$pkgdir" cmake --install kcm-build
   install -Dm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

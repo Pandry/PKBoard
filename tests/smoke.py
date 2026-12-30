@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Runs the NebulaKeys program against a small simulated Wayland display.
+"""Runs the PKBoard program against a small simulated Wayland display.
 
-Usage: python3 tests/smoke.py [target/release/nebulakeys] [--data DIR]
+Usage: python3 tests/smoke.py [target/release/pkboard] [--data DIR]
 
 It clicks, touches and taps keys with a pen, plays the part of text fields (also ones that
 report late or in steps, as Firefox does), and checks the text, key presses
@@ -9,7 +9,7 @@ and learned words that come out. It needs no desktop, installs nothing and
 uses a temporary home folder for every case: Linux, Python 3.9+, libxkbcommon
 and XKB data are enough. Exit code 1 means that a check failed.
 
-It models only the parts of the protocols NebulaKeys uses, so it can't replace
+It models only the parts of the protocols PKBoard uses, so it can't replace
 trying a real desktop. Click positions assume the default US layout, and slot
 numbers the shipped dictionary: update them when either changes.
 """
@@ -28,6 +28,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -72,12 +73,12 @@ def keymap(layout):
 
 
 class Display:
-    """One private Wayland display per test. Supports only NebulaKeys' required requests."""
+    """One private Wayland display per test. Supports only PKBoard's required requests."""
 
-    def __init__(self, exe, data, layout="us", config="", screen=None, env=None, dictionaries=None, plasma=None, layouts=0, panel=False, copied=None, files=None):
+    def __init__(self, exe, data, layout="us", config="", screen=None, env=None, dictionaries=None, plasma=None, layouts=0, panel=False, copied=None, files=None, before=None):
         self.tmp = tempfile.TemporaryDirectory(prefix="pk-test-")
         self.home = Path(self.tmp.name)
-        self.out = self.home / ".local/share/nebulakeys"
+        self.out = self.home / ".local/share/pkboard"
         self.out.mkdir(parents=True)
         # The tests press keys, not the tour: mark it already seen.
         (self.out / "tutorial-seen").touch()
@@ -94,7 +95,7 @@ class Display:
         (self.home / "hunspell").mkdir()
         for name, text in (dictionaries or {}).items():
             (self.home / "hunspell" / name).write_text(text, encoding="utf-8")
-        cfg = self.home / ".config/nebulakeys/config"
+        cfg = self.home / ".config/pkboard/config"
         cfg.parent.mkdir(parents=True)
         # auto_caps is a text feature on top of what these checks verify —
         # pinned off so a sentence start can't arm Shift mid-test. A test's
@@ -114,8 +115,8 @@ class Display:
             "XDG_RUNTIME_DIR": str(self.home),
             "WAYLAND_SOCKET": str(child.fileno()),
             "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + str(self.home / "no-bus"),
-            "NK_HIT_DUMP": str(self.home / "hits"),
-            "NK_HUNSPELL": str(self.home / "hunspell"),
+            "PKBOARD_HIT_DUMP": str(self.home / "hits"),
+            "PKBOARD_HUNSPELL": str(self.home / "hunspell"),
             **(env or {}),
         }
         # Stand-ins for programs the keyboard starts: they only note it.
@@ -124,6 +125,9 @@ class Display:
             shim = self.home / "bin" / name
             shim.write_text(f'#!/bin/sh\necho "{name} $*" >> "$HOME/ran"\n')
             shim.chmod(0o755)
+        # What a test wants done in the home folder before the start.
+        if before:
+            before(self.home)
         self.hits_file = self.home / "hits"
         self._hits = {}
         self._hits_mtime = None
@@ -417,7 +421,7 @@ class Display:
         self.run(0.045)
 
     # Click positions come from the daemon's own hit map: it writes
-    # `name cx cy` per live target to $NK_HIT_DUMP on every relayout, so
+    # `name cx cy` per live target to $PKBOARD_HIT_DUMP on every relayout, so
     # this follows layout changes instead of a hardcoded grid.
     def hits(self):
         try:
@@ -583,7 +587,7 @@ class Display:
 
     def save(self):
         """Hide the keyboard, which saves the learned words, and read them."""
-        config = self.home / ".config/nebulakeys/config"
+        config = self.home / ".config/pkboard/config"
         self.point(*self.pos("hide"))
         for state in (1, 0):
             self.send("wl_pointer", 3, 41, 41, 272, state)
@@ -609,7 +613,7 @@ class Display:
         return path.read_text().splitlines() if path.exists() else []
 
     def command(self, option):
-        """Run `nebulakeys option` next to this one."""
+        """Run `pkboard option` next to this one."""
         env = {k: v for k, v in self.env.items() if k != "WAYLAND_SOCKET"}
         exe = self.process.args[0]
         return subprocess.run([exe, option], env=env, capture_output=True, timeout=5, check=False).returncode
@@ -1435,7 +1439,7 @@ def run_checks(binary, data):
     # The last finger to press a key can lift first. The older finger
     # is still on the screen, even if it no longer repeats a key.
     def hidden(t):
-        return "start_visible = false" in (t.home / ".config/nebulakeys/config").read_text()
+        return "start_visible = false" in (t.home / ".config/pkboard/config").read_text()
 
     place = "x = 400\ny = 400\nwidth = 800\nheight = 300\n"
     for first in ("shift", "x"):
@@ -1641,7 +1645,7 @@ def run_checks(binary, data):
         t.send("wl_pointer", 5)
 
     def set_config(t, change):
-        config = t.home / ".config/nebulakeys/config"
+        config = t.home / ".config/pkboard/config"
         config.write_text(change(config.read_text()))
         t.command("--reload")
         t.run(0.3)
@@ -1695,7 +1699,7 @@ def run_checks(binary, data):
         t.pen_move(*t.pos("a"))
         mouse_button(t, False)
         t.run(0.2)
-        check("A pen disarms a menu", "it_IT" in (t.home / ".config/nebulakeys/config").read_text(), False)
+        check("A pen disarms a menu", "it_IT" in (t.home / ".config/pkboard/config").read_text(), False)
 
     # The keyboard changes under a pen that is pressing.
     with app() as t:
@@ -1859,7 +1863,7 @@ def run_checks(binary, data):
     # The setting for the normal keys. The strip, the grips, × and the menus
     # take the pen either way.
     def pen_setting(t):
-        lines = (t.home / ".config/nebulakeys/config").read_text().splitlines()
+        lines = (t.home / ".config/pkboard/config").read_text().splitlines()
         return [line for line in lines if line.startswith("pen_typing")]
 
     with app() as t:
@@ -1914,7 +1918,7 @@ def run_checks(binary, data):
         t.click("globe", hold=0.65)
         tap(t, "lang:2")
         t.run(0.2)
-        check("Such a pen ticks a language", "it_IT" in (t.home / ".config/nebulakeys/config").read_text(), True)
+        check("Such a pen ticks a language", "it_IT" in (t.home / ".config/pkboard/config").read_text(), True)
         tap(t, "esc")
         t.events.clear()
         for setting, typed in [("true", [("text", "a")]), ("false", [])]:
@@ -2012,7 +2016,7 @@ def run_checks(binary, data):
     saved = ("x", "y", "split_inset", "split_lift")
 
     def config_of(t):
-        text = (t.home / ".config/nebulakeys/config").read_text()
+        text = (t.home / ".config/pkboard/config").read_text()
         return text, {k: v for k, v in (line.split(" = ", 1) for line in text.splitlines()) if k in saved}
 
     def shift(t, before):
@@ -2240,7 +2244,7 @@ def run_checks(binary, data):
         t.click("gear")
         t.run(0.5)
         check("The gear opens the settings", len(t.ran()), 1)
-    with app(env={"NK_GREETER": "1"}) as t:
+    with app(env={"PKBOARD_GREETER": "1"}) as t:
         shown = "gear" in t.hits()
         t.focus()
         t.click("a")
@@ -2295,7 +2299,7 @@ def run_checks(binary, data):
             t.click(pane)
             t.run(0.2)
             before = t.hits_file.read_text()
-            config = t.home / ".config/nebulakeys/config"
+            config = t.home / ".config/pkboard/config"
             config.write_text(config.read_text().replace("function_row = false", "") + "\nfunction_row = true\n")
             t.command("--reload")
             t.run(0.4)
@@ -2324,7 +2328,7 @@ def run_checks(binary, data):
         return max(around, key=lambda c: sum(abs(a - b) for a, b in zip(bytes.fromhex(c[1:]), fill)))
 
     def set_config(t, **values):
-        config = t.home / ".config/nebulakeys/config"
+        config = t.home / ".config/pkboard/config"
         kept = [l for l in config.read_text().splitlines() if l.split(" = ")[0] not in values]
         config.write_text("\n".join(kept + [f"{k} = {v}" for k, v in values.items()]) + "\n")
         t.command("--reload")
@@ -2346,12 +2350,12 @@ def run_checks(binary, data):
         check("Bad values mean the defaults", (colour(t, "shift"), colour(t, "a")), ("#3d7bd9", "#2e3644"))
         set_config(t, theme="dusk", accent="#00FF88")
         t.save()
-        saved = (t.home / ".config/nebulakeys/config").read_text().splitlines()
+        saved = (t.home / ".config/pkboard/config").read_text().splitlines()
         check("Theme and accent are saved", [l for l in saved if l.startswith(("theme", "accent"))], ["theme = dusk", "accent = #00ff88"])
 
     # Themes of the user's own, in files.
     def theme_file(t, name, text):
-        folder = t.home / ".config/nebulakeys/themes"
+        folder = t.home / ".config/pkboard/themes"
         folder.mkdir(exist_ok=True)
         (folder / f"{name}.theme").write_text(text)
 
@@ -2365,7 +2369,7 @@ def run_checks(binary, data):
 
     def saved_theme(t):
         t.save()
-        lines = (t.home / ".config/nebulakeys/config").read_text().splitlines()
+        lines = (t.home / ".config/pkboard/config").read_text().splitlines()
         return [l for l in lines if l.startswith("theme")]
 
     with app(config="theme = my ocean\n") as t:
@@ -2385,7 +2389,7 @@ def run_checks(binary, data):
         check("A huge file is no theme", until(t, "a", "#2e3644"), "#2e3644")
         theme_file(t, "my ocean", "key = #112233\n")
         check("A good one works again", until(t, "a", "#112233"), "#112233")
-        (t.home / ".config/nebulakeys/themes/my ocean.theme").unlink()
+        (t.home / ".config/pkboard/themes/my ocean.theme").unlink()
         check("A removed file means dark", until(t, "a", "#2e3644"), "#2e3644")
         check("... but the config keeps the name", saved_theme(t), ["theme = my ocean"])
     with app() as t:
@@ -2407,7 +2411,7 @@ def run_checks(binary, data):
             return done.stdout.splitlines()
 
         check("--themes lists the files last", (output("--themes")[0], output("--themes")[-2:]), ("dark\tDark", ["system-colors\tMatch system theme", "mine\tmine"]))
-        folder = t.home / ".config/nebulakeys/themes"
+        folder = t.home / ".config/pkboard/themes"
         check("--themes-folder leaves a folder in use alone", (output("--themes-folder"), len(list(folder.iterdir()))), ([str(folder)], 2))
         shutil.rmtree(folder)
         output("--themes-folder")
@@ -2415,7 +2419,7 @@ def run_checks(binary, data):
         check("... which is listed", output("--themes")[-1], "example\tExample")
 
     with app(config="theme = mine\n") as t:
-        file = t.home / ".config/nebulakeys/themes/mine.theme"
+        file = t.home / ".config/pkboard/themes/mine.theme"
         theme_file(t, "mine", "key = #112233\n")
         t.focus()
         t.point(*t.pos("space"))
@@ -2478,7 +2482,7 @@ def run_checks(binary, data):
     with tempfile.NamedTemporaryFile("w", encoding="utf-8") as file:
         file.write("theme = mine\n")
         file.flush()
-        with app(config="theme = mine\n", env={"NK_GREETER": "1", "NK_GREETER_CONFIG": file.name}) as t:
+        with app(config="theme = mine\n", env={"PKBOARD_GREETER": "1", "PKBOARD_GREETER_CONFIG": file.name}) as t:
             theme_file(t, "mine", "key = #ff0000\n")
             t.focus()
             t.point(*t.pos("space"))
@@ -2820,7 +2824,7 @@ def run_checks(binary, data):
             cells.append(list(t.shots))
         check("Emoji are hidden", (cells[0], len(t.events)), (cells[1], 8))
     # Hiding is the default: a config without the line, or none at all.
-    login = {"NK_GREETER": "1", "NK_GREETER_CONFIG": "/dev/null"}
+    login = {"PKBOARD_GREETER": "1", "PKBOARD_GREETER_CONFIG": "/dev/null"}
     for title, purpose, place, hidden_keys in [
         ("a password field", 8, {}, True),
         ("the login screen", 0, {"env": login}, True),
@@ -2876,7 +2880,7 @@ def run_checks(binary, data):
             with tempfile.NamedTemporaryFile("w") as file:
                 file.write("auto_caps = false\n" + config)
                 file.flush()
-                env = {"NK_GREETER": "1", "NK_GREETER_CONFIG": file.name} if title == "login" else {}
+                env = {"PKBOARD_GREETER": "1", "PKBOARD_GREETER_CONFIG": file.name} if title == "login" else {}
                 with app(config=config, env=env, **place) as t:
                     if t.bus:
                         t.lock()
@@ -2888,7 +2892,7 @@ def run_checks(binary, data):
                             all(shot == frames[0] for shot in frames),
                             hidden_keys,
                         )
-    with app(env={"NK_GREETER": "1", "NK_GREETER_CONFIG": "/dev/null"}) as t:
+    with app(env={"PKBOARD_GREETER": "1", "PKBOARD_GREETER_CONFIG": "/dev/null"}) as t:
         t.focus()
         # Without its pictures the pane is blank.
         (t.out / "emoji").symlink_to(Path(__file__).resolve().parent.parent / "assets/emoji")
@@ -2913,7 +2917,7 @@ def run_checks(binary, data):
             with tempfile.NamedTemporaryFile("w") as file:
                 file.write("auto_caps = false\n" + hiding)
                 file.flush()
-                env = {"NK_GREETER": "1", "NK_GREETER_CONFIG": file.name} if greeter else {}
+                env = {"PKBOARD_GREETER": "1", "PKBOARD_GREETER_CONFIG": file.name} if greeter else {}
                 with app(config=hiding, env=env, **place) as t:
                     if t.bus:
                         t.lock()
@@ -2971,7 +2975,7 @@ def run_checks(binary, data):
             t.focus(purpose=8)
             hold(t, key)
             t.run(0.6)
-            config = t.home / ".config/nebulakeys/config"
+            config = t.home / ".config/pkboard/config"
             config.write_text("auto_caps = false\n" + hiding)
             t.command("--reload")
             t.run(0.4)
@@ -3059,7 +3063,7 @@ def run_checks(binary, data):
     # defaults: no capital at its start or after ". ", no period for two spaces.
     # The login and lock screens' fields may not say that they are passwords.
     defaults = "auto_caps = true\n"
-    greeter = {"NK_GREETER": "1"}
+    greeter = {"PKBOARD_GREETER": "1"}
     for title, purpose, kw in [
         ("A password", 8, {}),
         ("The login screen", 0, {"env": greeter}),
@@ -3229,7 +3233,7 @@ def run_checks(binary, data):
 
     def turned_off(t):
         t.click("emoji")
-        (t.home / ".config/nebulakeys/config").write_text("handwriting = false\n")
+        (t.home / ".config/pkboard/config").write_text("handwriting = false\n")
         t.command("--reload")
         t.run(0.1)
 
@@ -3249,7 +3253,7 @@ def run_checks(binary, data):
             with tempfile.TemporaryDirectory(prefix="pk-hold-") as folder:
                 gate = Path(folder) / "hold"
                 gate.touch()
-                with app(config=by_hand, env={"NK_READ_HOLD": str(gate)}, **places) as t:
+                with app(config=by_hand, env={"PKBOARD_READ_HOLD": str(gate)}, **places) as t:
                     if field:
                         t.focus("oh ")
                     t.click("handwriting")
@@ -3267,7 +3271,7 @@ def run_checks(binary, data):
     with tempfile.TemporaryDirectory(prefix="pk-hold-") as folder:
         gate = Path(folder) / "hold"
         gate.touch()
-        with app(config=by_hand, env={"NK_READ_HOLD": str(gate)}) as t:
+        with app(config=by_hand, env={"PKBOARD_READ_HOLD": str(gate)}) as t:
             t.focus("oh ")
             t.click("handwriting")
             write(t, "hello", pause=0)
@@ -3545,7 +3549,7 @@ def run_checks(binary, data):
         t.until(lambda: t.events)
         check("It still ends", t.events, [("text", "hello ")])
         t.save()
-        saved = (t.home / ".config/nebulakeys/config").read_text().splitlines()
+        saved = (t.home / ".config/pkboard/config").read_text().splitlines()
         kept = {"handwriting = true", "handwriting_pause_ms = 2000"} - set(saved)
         check("The handwriting settings are saved", kept, set())
     with app(config=by_hand) as t:
@@ -3608,7 +3612,7 @@ def run_checks(binary, data):
             t.click("handwriting")
             if "pause" not in change:
                 write(t, "hello", pause=0)
-            (t.home / ".config/nebulakeys/config").write_text(by_hand + change)
+            (t.home / ".config/pkboard/config").write_text(by_hand + change)
             t.command("--reload")
             t.run(0.1)
             if "pause" in change:
@@ -3646,7 +3650,7 @@ def run_checks(binary, data):
             read.append(t.events[-1][1])
     check("Learned words and the word before help", read, ["cosa ", "casa ", "cosa "])
 
-    with app(config=by_hand, env={"NK_GREETER": "1"}) as t:
+    with app(config=by_hand, env={"PKBOARD_GREETER": "1"}) as t:
         t.focus()
         check("No handwriting on the login screen", ("handwriting" in t.hits(), "emoji" in t.hits()), (False, True))
     with app(config=by_hand, panel=True, screen=(1280, 800)) as t:
@@ -3791,7 +3795,7 @@ def run_checks(binary, data):
             t.click("lang:2", touch=touch)
             t.click("esc", touch=touch)
             check(f"Ticking Italian by {by}", both(t, touch), mixed)
-            saved = (t.home / ".config/nebulakeys/config").read_text()
+            saved = (t.home / ".config/pkboard/config").read_text()
             check(f"The choice is saved, {by}", "languages = en_US,it_IT\n" in saved, True)
         with app(config=saved) as t:
             t.focus()
@@ -3802,7 +3806,7 @@ def run_checks(binary, data):
             t.report("")
             t.events.clear()
             swipe(t, "perche", touch)
-            saved = "languages = auto\n" in (t.home / ".config/nebulakeys/config").read_text()
+            saved = "languages = auto\n" in (t.home / ".config/pkboard/config").read_text()
             check(f"Automatic goes back, {by}", (saved, texts(t) != ["perché "]), (True, True))
     with app() as t:
         t.focus()
@@ -3810,7 +3814,7 @@ def run_checks(binary, data):
         t.click("a")
         t.click("a")
         check("A press outside only closes the language menu", t.events, [("text", "a")])
-    with app(env={"NK_GREETER": "1"}) as t:
+    with app(env={"PKBOARD_GREETER": "1"}) as t:
         t.focus()
         t.pos("space")
         check("No globe on the login screen", "globe" in t.hits(), False)
@@ -3831,7 +3835,7 @@ def run_checks(binary, data):
     german = {f"de_{region}.{end}": text for region in ("DE", "AT") for end, text in [("aff", "SET UTF-8\n"), ("dic", "2\nschön\nstraße\n")]}
 
     def languages_of(t):
-        text = (t.home / ".config/nebulakeys/config").read_text()
+        text = (t.home / ".config/pkboard/config").read_text()
         return next((line.split(" = ")[1] for line in text.splitlines() if line.startswith("languages")), "auto")
 
     def ticked(t, *cells):
@@ -4078,13 +4082,13 @@ def run_checks(binary, data):
             t.focus()
             t.type("zorp")
             check(f"Nothing is offered with {off} off", offered(t), False)
-    with app(env={"NK_GREETER": "1"}) as t:
+    with app(env={"PKBOARD_GREETER": "1"}) as t:
         t.focus()
         t.type("zorp")
         check("Nothing is offered on the login screen", (offered(t), personal(t)), (False, None))
     # A folder can't be read as a file, and trying is logged.
     tried = []
-    for env in [{}, {"NK_GREETER": "1"}]:
+    for env in [{}, {"PKBOARD_GREETER": "1"}]:
         with app(env=env, files={"personal.txt": None}) as t:
             t.focus()
             tried.append("could not read your own words" in (t.home / "status").read_text())
@@ -4214,8 +4218,8 @@ def run_checks(binary, data):
         left = [(t.out / name).read_text() for name in old]
         check("Removing a word forgets it in every language", left, ["", "haus 2\n", ""])
     with app() as t:
-        t.focus("see nebulakeys.")
-        t.type("zorp", "see nebulakeys.")
+        t.focus("see pkboard.")
+        t.type("zorp", "see pkboard.")
         check("Nor the end of an address", offered(t), False)
 
     # Purpose 8 is a password.
@@ -4249,7 +4253,7 @@ def run_checks(binary, data):
             last(t)
             check(f"The keyboard ends after {title}", t.exited(), ended)
             check(f"... with its words saved, {title}", (t.out / "learned.txt").exists() and "hello 1" in (t.out / "learned.txt").read_text(), True)
-            check(f"... and its socket gone, {title}", (t.home / "nebulakeys.sock").exists(), False)
+            check(f"... and its socket gone, {title}", (t.home / "pkboard.sock").exists(), False)
 
     with app() as t:
         t.focus()
@@ -4258,10 +4262,10 @@ def run_checks(binary, data):
         learned = t.out / "learned.txt"
         check("Learned words are private", learned.stat().st_mode & 0o777, 0o600)
         with socket.socket(socket.AF_UNIX) as idle:
-            idle.connect(str(t.home / "nebulakeys.sock"))
+            idle.connect(str(t.home / "pkboard.sock"))
             quit_status = t.command("--quit")
             check("An idle client doesn't block --quit", (quit_status, t.exited()), (0, 0))
-        check("Quitting removes the socket", (t.home / "nebulakeys.sock").exists(), False)
+        check("Quitting removes the socket", (t.home / "pkboard.sock").exists(), False)
         check("--forget when not running", (t.command("--forget"), learned.exists()), (0, False))
 
     with app() as t:
@@ -4273,8 +4277,60 @@ def run_checks(binary, data):
         learned = t.out / "learned.txt"
         check("--forget while running", learned.exists() and learned.read_text().strip() != "", False)
 
+    # NebulaKeys, as the program was called before, is running and has saved
+    # things. The new name takes over when it starts.
+    for title, obeys, env in [("running", True, {}), ("stuck", False, {}), ("on the login screen", True, {"PKBOARD_GREETER": "1"})]:
+        told = []
+        listener = socket.socket(socket.AF_UNIX)
+
+        def answer():
+            """The old program: it ends when it is told to, or goes on."""
+            while True:
+                try:
+                    client, _ = listener.accept()
+                except OSError:
+                    return
+                with client:
+                    told.append(client.recv(32))
+                if obeys and told[-1]:
+                    listener.close()
+
+        def leave(home):
+            """Its settings, themes and words, where it kept them."""
+            for place in [".config", ".local/share"]:
+                (home / place / "pkboard").rename(home / place / "nebulakeys")
+            # The installer has put the word lists there already.
+            (home / ".local/share/pkboard").mkdir()
+            for name in ["words.txt", "next.txt"]:
+                shutil.copyfile(Path(data) / name, home / ".local/share/pkboard" / name)
+            listener.bind(str(home / "nebulakeys.sock"))
+            listener.listen()
+            threading.Thread(target=answer, daemon=True).start()
+
+        with app(config="theme = light\n", files={"learned.txt": "hello 3\n", "personal.txt": "zorp\n"}, env=env, before=leave) as t:
+            old, new = t.home / ".local/share/nebulakeys", t.out
+            settings = [t.home / f".config/{name}/config" for name in ["nebulakeys", "pkboard"]]
+            if obeys and not env:
+                check("The old program is told to quit", told[0], b"quit\n")
+                check("Its folders are gone", (old.exists(), settings[0].parent.exists()), (False, False))
+                check("Its settings are the new one's", "theme = light\n" in settings[1].read_text(), True)
+                check("... and its words", (new / "personal.txt").read_text(), "zorp\n")
+                t.focus()
+                t.type("hello ")
+                t.report("hello ")
+                t.save()
+                check("... which are in use", "hello 4" in (new / "learned.txt").read_text(), True)
+                t.command("--quit")
+                old.mkdir()
+                (old / "learned.txt").write_text("hello 9\n")
+                check("--forget leaves no old copy", (t.command("--forget"), (old / "learned.txt").exists(), (new / "learned.txt").exists()), (0, False, False))
+            else:
+                check(f"Nothing is moved, {title}", (settings[0].exists(), (old / "learned.txt").read_text()), (True, "hello 3\n"))
+                check(f"... and the old program is told, {title}", any(told), not env)
+        listener.close()
+
     version = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=10, check=False)
-    check("--version", (version.returncode, version.stdout[:11]), (0, "nebulakeys "))
+    check("--version", (version.returncode, version.stdout[:8]), (0, "pkboard "))
 
     print(f"\n{total - len(failures)} passed, {len(failures)} failed")
     return int(bool(failures))
@@ -4285,7 +4341,7 @@ def main():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     repo = Path(__file__).resolve().parent.parent
-    parser.add_argument("binary", type=Path, nargs="?", default=repo / "target/release/nebulakeys")
+    parser.add_argument("binary", type=Path, nargs="?", default=repo / "target/release/pkboard")
     parser.add_argument("--data", type=Path, default=repo / "data", help="folder with the word lists")
     args = parser.parse_args()
     if sys.platform != "linux" or sys.byteorder != "little":

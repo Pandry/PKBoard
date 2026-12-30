@@ -52,3 +52,5 @@ jobs:
       - run: cargo build --locked --release
       # Clicks the real program on a simulated Wayland display.
       - run: python3 tests/smoke.py
+      # The installer again, with the real program moving NebulaKeys' files.
+      - run: bash tests/installer.sh target/release/pkboard

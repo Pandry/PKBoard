@@ -13,10 +13,10 @@ pub struct Tray {
 
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
-        "nebulakeys".into()
+        "pkboard".into()
     }
     fn title(&self) -> String {
-        "NebulaKeys".into()
+        "PKBoard".into()
     }
     fn icon_name(&self) -> String {
         "input-keyboard-virtual".into()
@@ -76,18 +76,18 @@ pub fn spawn(tx: Sender<Msg>, config: &Config) -> Option<Handle<Tray>> {
     match tray.assume_sni_available(true).spawn() {
         Ok(handle) => Some(handle),
         Err(err) => {
-            eprintln!("nebulakeys: no tray icon ({err})");
+            eprintln!("pkboard: no tray icon ({err})");
             None
         }
     }
 }
 
 const ABOUT_HTML: &str = concat!(
-    "<h3>NebulaKeys ",
+    "<h3>PKBoard ",
     env!("CARGO_PKG_VERSION"),
     "</h3><p>",
     env!("CARGO_PKG_DESCRIPTION"),
-    ".</p><p>A fork of PointKeys.<br>Copyright © 2026 GraphicHealer and dlnkd. MIT License.</p>",
+    ".</p><p>A fork of NebulaKeys, itself a fork of PointKeys.<br>Copyright © 2026 GraphicHealer and dlnkd. MIT License.</p>",
     "<p><small>Word list: FrequencyWords by Hermit Dave, CC BY-SA 4.0.<br>",
     "Next words: Tatoeba, CC BY 2.0 FR.<br>",
     "Inspired by vboard by mdev588 and Archisman Panigrahi.</small></p>",
@@ -97,21 +97,21 @@ const ABOUT_TEXT: &str = concat!(
     env!("CARGO_PKG_DESCRIPTION"),
     ".\n",
     env!("CARGO_PKG_REPOSITORY"),
-    "\nA fork of PointKeys.\nCopyright © 2026 GraphicHealer and dlnkd. MIT License.",
+    "\nA fork of NebulaKeys, itself a fork of PointKeys.\nCopyright © 2026 GraphicHealer and dlnkd. MIT License.",
     "\nWord list: FrequencyWords by Hermit Dave, CC BY-SA 4.0.",
     "\nNext words: Tatoeba, CC BY 2.0 FR.",
     "\nInspired by vboard by mdev588 and Archisman Panigrahi.",
 );
 
-/// KDE's kdialog draws the About box, so NebulaKeys needs no window code of
+/// KDE's kdialog draws the About box, so PKBoard needs no window code of
 /// its own; it ships with Plasma. Without it, fall back to a notification.
-/// Its message box doesn't open links, so the website gets its own button.
+/// Its message box doesn't open links, so the project page gets its own button.
 /// The keyboard sits on the overlay layer, above every window, so it steps
 /// aside while the dialog is open.
 fn show_about(tx: &Sender<Msg>, keyboard_visible: bool) {
     let child = std::process::Command::new("kdialog")
-        .args(["--title", "About NebulaKeys", "--icon", "input-keyboard-virtual"])
-        .args(["--yes-label", "Website", "--no-label", "Close", "--yesno", ABOUT_HTML])
+        .args(["--title", "About PKBoard", "--icon", "input-keyboard-virtual"])
+        .args(["--yes-label", "Project page", "--no-label", "Close", "--yesno", ABOUT_HTML])
         .spawn();
     match child {
         Ok(mut child) => {
@@ -120,16 +120,16 @@ fn show_about(tx: &Sender<Msg>, keyboard_visible: bool) {
             }
             let tx = tx.clone();
             std::thread::spawn(move || {
-                let website = child.wait().is_ok_and(|status| status.success());
+                let open_page = child.wait().is_ok_and(|status| status.success());
                 if keyboard_visible {
                     let _ = tx.send(Msg::Show);
                 }
                 // xdg-open can stay until the browser it started exits.
-                if website {
+                if open_page {
                     let _ = std::process::Command::new("xdg-open").arg(env!("CARGO_PKG_REPOSITORY")).status();
                 }
             });
         }
-        Err(_) => crate::kde::notify(concat!("NebulaKeys ", env!("CARGO_PKG_VERSION")), ABOUT_TEXT),
+        Err(_) => crate::kde::notify(concat!("PKBoard ", env!("CARGO_PKG_VERSION")), ABOUT_TEXT),
     }
 }

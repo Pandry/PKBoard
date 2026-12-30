@@ -90,8 +90,8 @@ jobs:
     needs: packages
     runs-on: ubuntu-24.04
     env:
-      NK_REPO_GPG_KEY: ${{ secrets.NK_REPO_GPG_KEY }}
-      NK_REPO_GPG_PASSPHRASE: ${{ secrets.NK_REPO_GPG_PASSPHRASE }}
+      PKBOARD_REPO_GPG_KEY: ${{ secrets.PKBOARD_REPO_GPG_KEY }}
+      PKBOARD_REPO_GPG_PASSPHRASE: ${{ secrets.PKBOARD_REPO_GPG_PASSPHRASE }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,12 +107,12 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y podman
       - run: >
           podman run --rm -v "$PWD/dist:/dist:Z" -v "$PWD/install:/sign:ro,Z"
-          -e NK_REPO_GPG_KEY -e NK_REPO_GPG_PASSPHRASE
+          -e PKBOARD_REPO_GPG_KEY -e PKBOARD_REPO_GPG_PASSPHRASE
           docker.io/library/fedora@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5 bash -ec
           'dnf install -q -y rpm-sign gnupg2 >/dev/null && bash /sign/sign-rpms.sh /dist'
       - run: >
           podman run --rm -v "$PWD/dist:/dist:Z" -v "$PWD/install:/sign:ro,Z"
-          -e NK_REPO_GPG_KEY -e NK_REPO_GPG_PASSPHRASE
+          -e PKBOARD_REPO_GPG_KEY -e PKBOARD_REPO_GPG_PASSPHRASE
           docker.io/library/debian@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c bash -ec
           'apt-get update -qq && apt-get install -qq -y --no-install-recommends gnupg >/dev/null
           && bash /sign/sign-files.sh /dist'
@@ -143,8 +143,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y podman
       - run: install/repo.sh
         env:
-          NK_REPO_GPG_KEY: ${{ secrets.NK_REPO_GPG_KEY }}
-          NK_REPO_GPG_PASSPHRASE: ${{ secrets.NK_REPO_GPG_PASSPHRASE }}
+          PKBOARD_REPO_GPG_KEY: ${{ secrets.PKBOARD_REPO_GPG_KEY }}
+          PKBOARD_REPO_GPG_PASSPHRASE: ${{ secrets.PKBOARD_REPO_GPG_PASSPHRASE }}
       - run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

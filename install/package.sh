@@ -7,7 +7,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-name="nebulakeys-$version-$(uname -m)-linux"
+name="pkboard-$version-$(uname -m)-linux"
 
 # Build in an old distribution, so the binary runs on systems with an older
 # glibc than this one: a binary built on the host needs the host's glibc.
@@ -18,13 +18,13 @@ image="docker.io/library/rust@sha256:d7fc7de78bb8c1469933aeecbf801314d30d7d6e9f0
 max_glibc=2.34
 command -v podman >/dev/null || { echo "package: needs podman" >&2; exit 1; }
 podman run --rm --pull=missing \
-    -v "$here:/nebulakeys:Z" -v nebulakeys-cargo-registry:/usr/local/cargo/registry \
-    -w /nebulakeys -e CARGO_TARGET_DIR=/nebulakeys/target/dist \
+    -v "$here:/pkboard:Z" -v pkboard-cargo-registry:/usr/local/cargo/registry \
+    -w /pkboard -e CARGO_TARGET_DIR=/pkboard/target/dist \
     -e RUSTFLAGS="--remap-path-prefix=/usr/local/cargo=/cargo" \
     "$image" sh -ec '
         apt-get update -qq && apt-get install -qq -y --no-install-recommends libxkbcommon-dev pkg-config >/dev/null
         cargo build --release --locked'
-bin="$here/target/dist/release/nebulakeys"
+bin="$here/target/dist/release/pkboard"
 
 # The newest glibc symbol version the binary asks for must not pass max_glibc.
 needs="$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)"
@@ -44,11 +44,11 @@ mkdir -p "$stage/$name/data" "$stage/$name/install" dist
 cp "$bin" README.md LICENSE "$stage/$name/"
 cp data/*.txt "$stage/$name/data/"
 cp -r layouts assets "$stage/$name/"
-cp install/install.sh install/70-nebulakeys-uinput.rules install/nebulakeys-login-screen \
-    install/com.graphichealer.NebulaKeys.policy install/plasma-login-nebulakeys.conf \
+cp install/install.sh install/70-pkboard-uinput.rules install/pkboard-login-screen \
+    install/io.github.pandry.PKBoard.policy install/plasma-login-pkboard.conf \
     "$stage/$name/install/"
 mkdir "$stage/$name/kcm"
-cp kcm/CMakeLists.txt kcm/kcm_nebulakeys.cpp kcm/kcm_nebulakeys.h kcm/kcm_nebulakeys.json "$stage/$name/kcm/"
+cp kcm/CMakeLists.txt kcm/kcm_pkboard.cpp kcm/kcm_pkboard.h kcm/kcm_pkboard.json "$stage/$name/kcm/"
 cp -r kcm/ui "$stage/$name/kcm/"
 tar czf "dist/$name.tar.gz.part" -C "$stage" "$name"
 
@@ -61,7 +61,7 @@ for target in "docker.io/library/debian:12|$apt_get" "docker.io/library/ubuntu:2
     if podman run --rm --pull=missing -v "$here/dist:/dist:ro,Z" "$image" sh -ec "
         ${target#*|} >/dev/null 2>&1
         tar xzf /dist/$name.tar.gz.part -C /tmp
-        /tmp/$name/nebulakeys --help >/dev/null"; then
+        /tmp/$name/pkboard --help >/dev/null"; then
         echo "package: the archive runs on $image"
     else
         echo "package: the archive does not run on $image" >&2

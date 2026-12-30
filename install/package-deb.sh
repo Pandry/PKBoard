@@ -11,8 +11,8 @@ image="docker.io/library/rust@sha256:57407b378b2b6e07b48a6135a20c87cc22ea6e249c0
 command -v podman >/dev/null || { echo "package-deb: needs podman" >&2; exit 1; }
 
 podman run --rm --pull=missing \
-    -v "$here:/nebulakeys:Z" -v nebulakeys-cargo-registry:/usr/local/cargo/registry \
-    -w /nebulakeys -e CARGO_TARGET_DIR=/nebulakeys/target/dist \
+    -v "$here:/pkboard:Z" -v pkboard-cargo-registry:/usr/local/cargo/registry \
+    -w /pkboard -e CARGO_TARGET_DIR=/pkboard/target/dist \
     "$image" sh -ec '
         apt-get update -qq
         apt-get install -qq -y --no-install-recommends \
@@ -25,10 +25,10 @@ podman run --rm --pull=missing \
         trap "rm -rf debian" EXIT
         # -d: rust is the image'"'"'s rustup toolchain, not a .deb package.
         dpkg-buildpackage -us -uc -d -b
-        mkdir -p /nebulakeys/dist
-        mv /nebulakeys_*_*.deb /nebulakeys/dist/
+        mkdir -p /pkboard/dist
+        mv /pkboard_*_*.deb /pkboard/dist/
     '
 
-deb="$(ls -t dist/nebulakeys_*_*.deb | head -1)"
-mv "$deb" "dist/nebulakeys-${version}_${deb##*_}"
-echo "dist/nebulakeys-${version}_${deb##*_}"
+deb="$(ls -t dist/pkboard_*_*.deb | head -1)"
+mv "$deb" "dist/pkboard-${version}_${deb##*_}"
+echo "dist/pkboard-${version}_${deb##*_}"

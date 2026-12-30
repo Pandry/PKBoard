@@ -8,8 +8,8 @@
             "mediacenter"
         ],
         "Icon": "input-keyboard-virtual",
-        "Name": "NebulaKeys"
+        "Name": "PKBoard"
     },
-    "X-KDE-Keywords": "keyboard,virtual,onscreen,on-screen,touch,input,nebula,nebulakeys",
+    "X-KDE-Keywords": "keyboard,virtual,onscreen,on-screen,touch,input,pkboard",
     "X-KDE-System-Settings-Parent-Category": "keyboard"
 }

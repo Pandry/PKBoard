@@ -4,18 +4,18 @@
 # binary that is gone.
 set -e
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
-    rm -f /etc/systemd/user/plasma-login-kwin_wayland.service.d/nebulakeys.conf \
-          /var/lib/nebulakeys/login-screen
+    rm -f /etc/systemd/user/plasma-login-kwin_wayland.service.d/pkboard.conf \
+          /var/lib/pkboard/login-screen
     rmdir --ignore-fail-on-non-empty \
         /etc/systemd/user/plasma-login-kwin_wayland.service.d \
-        /var/lib/nebulakeys 2>/dev/null || true
+        /var/lib/pkboard 2>/dev/null || true
     # Take our entry out of the virtual-keyboard slot in any home
     # still pointing at it — before killing daemons, since KWin
     # respawns the keyboard from a stale slot and would restart the
     # removed binary.
     for file in /home/*/.config/kwinrc; do
         [ -f "$file" ] || continue
-        grep -q '^InputMethod.*nebulakeys\.desktop' "$file" || continue
+        grep -q '^InputMethod.*pkboard\.desktop' "$file" || continue
         user="$(stat -c %U "$file")"
         # Delete the user's entry rather than write the resolved
         # default: an explicit user value masks the distro default
@@ -40,7 +40,7 @@ if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
     # a crash; five in twenty seconds blacklists the IM until a
     # different selection is made.
     for i in $(seq 1 4); do
-        pgrep -x nebulakeys >/dev/null || break
+        pgrep -x pkboard >/dev/null || break
         sleep 0.5
     done
     # Anything still running is an unmanaged stray (autostart or a
@@ -49,8 +49,8 @@ if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
     # left.
     quiet=0
     for i in $(seq 1 20); do
-        if pgrep -x nebulakeys >/dev/null; then
-            pkill -x nebulakeys
+        if pgrep -x pkboard >/dev/null; then
+            pkill -x pkboard
             quiet=0
         else
             quiet=$((quiet+1))

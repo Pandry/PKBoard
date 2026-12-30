@@ -15,31 +15,29 @@ This is a bit of a shameful thing to me, but I did not look at the code for this
 
 # NebulaKeys readme
 
-**Website:** [graphichealer.com/NebulaKeys](https://graphichealer.com/NebulaKeys/), with a short guide for new users: what it needs, how to install it, and how to use it.
-
 It is built for **touch screens** — split the board and type with two thumbs — and works just as well with a **mouse** or a **pen**. Touch support is the newer of the two, so feedback from touch screen users is welcome: please [open an issue](../../issues).
 
-It is a fork of [PointKeys](https://github.com/dlnkd/pointkeys) by dlnkd, with deeper Plasma integration and a Samsung-style touch layout. PointKeys was inspired by [vboard](https://github.com/archisman-panigrahi/vboard), but is a separate program.
+It is a fork of [NebulaKeys](https://github.com/GraphicHealer/NebulaKeys) by GraphicHealer and dlnkd, which is itself a fork of [PointKeys](https://github.com/dlnkd/pointkeys) by dlnkd, with deeper Plasma integration and a Samsung-style touch layout. PointKeys was inspired by [vboard](https://github.com/archisman-panigrahi/vboard), but is a separate program.
 
 > **AI disclosure:** most of the code was written by AI coding assistants. Designed and tested by humans.
 
-![NebulaKeys typing "Can you play some music?" with a mouse: words are clicked from the suggestion strip when offered, and typed for a letter or two when not](docs/demo.gif)
+![PKBoard typing "Can you play some music?" with a mouse: words are clicked from the suggestion strip when offered, and typed for a letter or two when not](docs/demo.gif)
 
 ## Features
 
 - **Light on resources:** about 50 MB of memory, a 5 MB binary, and no CPU use when idle. It uses no GUI toolkit: it talks to Wayland directly and draws with tiny-skia and fontdue.
 - **A floating panel** you can place anywhere — or a **docked panel** along the bottom, and either one **split** in two for thumb typing. Hold the move grip to switch modes with a slide. A floating panel stays on top, never takes focus from your app, and needs no window rules.
 - **Two ways to send keys:**
-  - When a text field has focus, text goes through KWin's **input method** (`zwp_input_method_v1`), if NebulaKeys is KWin's virtual keyboard (see [What the install does](#what-the-install-does)). This way it can type any character, whatever your layout.
+  - When a text field has focus, text goes through KWin's **input method** (`zwp_input_method_v1`), if PKBoard is KWin's virtual keyboard (see [What the install does](#what-the-install-does)). This way it can type any character, whatever your layout.
   - Shortcuts (Ctrl, Alt or Super + a key), Enter, Backspace, Tab, Esc and the arrow keys are sent as **key presses**, like a real keyboard's. So is all typing in apps that don't support text input, such as games and XWayland apps. Key presses go through KWin's fake-input protocol, so no special permissions are needed. On other compositors they go through `/dev/uinput` instead.
 - **Follows your system layout.** Key labels come from your current XKB keymap, and they change when you switch layouts in KDE. Dead keys and AltGr work. Layouts that need the extra key left of Z (`< >` on German and French keyboards) get it. Layouts that use right Alt as AltGr get an AltGr key.
-- **Adapts to the field.** A number field gets a phone-style number pad, an email field `@` and `.` keys beside Space, a URL field `/` and `.com` (needs NebulaKeys in KWin's virtual keyboard slot).
+- **Adapts to the field.** A number field gets a phone-style number pad, an email field `@` and `.` keys beside Space, a URL field `/` and `.com` (needs PKBoard in KWin's virtual keyboard slot).
 - **Wide space bar.** Leaving out the right Ctrl and right Super keys makes more room for Space. ↑ is directly above ↓, with right Shift next to it. The resize grip is in the bottom-right corner and × is in the top-right corner.
 - **Word suggestions,** ranked by how common the word is and by what you type. They fill the strip from the middle out, and a suggestion keeps its place while you keep typing, so it doesn't move away from the pointer.
 - **Next-word suggestions.** After a word and a space, it shows words that often come next, such as "to", "many" and "much" after "how". It also learns which words you type after which. If none of them is the word you want, start typing it: completions that often follow the previous word come first.
 - **Your languages, several at once.** Suggestions and swipe typing use all your languages together, so you can write Italian and English without switching (see [Your languages](#your-languages)). English and Italian have a word list of their own. Other languages use the Hunspell dictionary your distribution installs (such as `hunspell-de` or `hunspell-fr`), which doesn't say how common a word is, so suggestions start out rougher and get better as you type.
-- **Your own words.** Type a word NebulaKeys doesn't know and tap it at the right of the strip: from then on it is suggested, swiped and learned like any other, in all your languages (see [Your own words](#your-own-words)).
-- Only words from the dictionary, and the ones you added, are learned, and only in text fields that tell NebulaKeys what kind of field they are and what text is in them, once that text shows the word. So nothing is learned in a password field, or in a terminal such as Konsole, where a password at a `sudo` or `ssh` prompt looks like any other text. **Terminals inside other apps can be an exception:** those of VS Code and other apps built on xterm.js type into a hidden text field, which looks like an ordinary one. Turn off learning before you type a password there. That needs NebulaKeys to be KWin's virtual keyboard: without it, nothing is learned. Nothing is learned on the lock screen either, or with **Suggest words as I type** off. Turn off **Learn from my typing** in the settings (Typing tab) for suggestions from the built-in dictionary and your own words only: nothing new is learned or offered, and what was learned is kept but not used. **Forget learned words** clears it, but not the words you added yourself.
+- **Your own words.** Type a word PKBoard doesn't know and tap it at the right of the strip: from then on it is suggested, swiped and learned like any other, in all your languages (see [Your own words](#your-own-words)).
+- Only words from the dictionary, and the ones you added, are learned, and only in text fields that tell PKBoard what kind of field they are and what text is in them, once that text shows the word. So nothing is learned in a password field, or in a terminal such as Konsole, where a password at a `sudo` or `ssh` prompt looks like any other text. **Terminals inside other apps can be an exception:** those of VS Code and other apps built on xterm.js type into a hidden text field, which looks like an ordinary one. Turn off learning before you type a password there. That needs PKBoard to be KWin's virtual keyboard: without it, nothing is learned. Nothing is learned on the lock screen either, or with **Suggest words as I type** off. Turn off **Learn from my typing** in the settings (Typing tab) for suggestions from the built-in dictionary and your own words only: nothing new is learned or offered, and what was learned is kept but not used. **Forget learned words** clears it, but not the words you added yourself.
 - **Smart typing:** the first letter of a sentence is capitalized for you, and a double space types `.` and starts the next word with a capital.
 - **Emoji picker** — tap ☺ in the strip. The categories are on the left, and your recently used come first.
 - **Clipboard:** tap 📋 in the strip for a picker of your recent copies — tap one to paste it. Hold 📋 to open the System Clipboard. After you copy, the strip also shows a chip with the text for a minute; tap it to paste.
@@ -48,14 +46,14 @@ It is a fork of [PointKeys](https://github.com/dlnkd/pointkeys) by dlnkd, with d
 - **Alt codes,** the Windows way: with Alt armed, tap digits — a leading `0` reads the ANSI page, a bare code the OEM page, and `+` starts a Unicode hex code. The character appears in the strip as you type the digits.
 - **Click and vibration feedback** for key presses (off by default).
 - **Themes:** eight built in, and **Match system theme**, which uses your KDE color scheme and changes with it. Any of them can take an accent color of your own, and you can write themes yourself.
-- **A settings page** in System Settings → Keyboard → NebulaKeys, with everything above — and a **Replay tutorial** button for the first-run tour.
+- **A settings page** in System Settings → Keyboard → PKBoard, with everything above — and a **Replay tutorial** button for the first-run tour.
 - **A tray icon** (show or hide, Settings…, About, Quit). You can also bind `--toggle`, `--show`, `--hide` and `--quit` to keyboard shortcuts.
 
 ## Themes
 
 The default is dark:
 
-![NebulaKeys, default dark theme](docs/screenshot.png)
+![PKBoard, default dark theme](docs/screenshot.png)
 
 Choose another under **Theme** in the settings (General tab). **Match system theme** uses your KDE color scheme and changes when you switch schemes. The others are Light, Black (for OLED screens; set the opacity to 100% to keep the panel fully black), High contrast, Sand and Rose (light), and Forest and Dusk (dark).
 
@@ -70,7 +68,7 @@ Choose another under **Theme** in the settings (General tab). **Match system the
 
 ### Your own themes
 
-A theme is a text file in `~/.config/nebulakeys/themes` whose name ends in `.theme`. **Open the folder for your own themes** in the settings (General tab) makes the folder, with an example that has every color. Three lines are enough, as in `ocean.theme`:
+A theme is a text file in `~/.config/pkboard/themes` whose name ends in `.theme`. **Open the folder for your own themes** in the settings (General tab) makes the folder, with an example that has every color. Three lines are enough, as in `ocean.theme`:
 
 ```ini
 name = Ocean
@@ -100,18 +98,18 @@ It appears under **Theme** as Ocean; in the config file it is `theme = ocean`, a
 
 For a light theme, start from a light one. To put a light `key` on a dark base, change `key`, `special_key` and `strip` together: all three share one `text`, which can't be readable on light and dark at once. Give `hovered_key` and `pressed_key` light colors too, so that the text stays readable there.
 
-Where you change what is behind a text but leave out the text's own color, NebulaKeys turns that text black or white if it would be hard to read there, and leaves it alone if neither is better. For `text` and `dim_text` the keys at rest and the strip decide: changing only `hovered_key`, `pressed_key` or `panel` never changes them. What you set yourself stays as you wrote it, and so do the shortcut hints that active Ctrl and Super put on the keys: they are drawn in `ctrl` and `super`, so pick those to show up on your keys too.
+Where you change what is behind a text but leave out the text's own color, PKBoard turns that text black or white if it would be hard to read there, and leaves it alone if neither is better. For `text` and `dim_text` the keys at rest and the strip decide: changing only `hovered_key`, `pressed_key` or `panel` never changes them. What you set yourself stays as you wrote it, and so do the shortcut hints that active Ctrl and Super put on the keys: they are drawn in `ctrl` and `super`, so pick those to show up on your keys too.
 
 - **A file named as a built-in theme** adjusts that one: `dark.theme` with only `panel = #000000` in it is Dark with a black panel.
-- **Mistakes** cost only their own line. The keyboard's log names the file and the line: `journalctl --user -b | grep nebulakeys:` shows it.
+- **Mistakes** cost only their own line. The keyboard's log names the file and the line: `journalctl --user -b | grep pkboard:` shows it.
 - **If the file is gone** or can't be read, the keyboard uses Dark but remembers your choice, and switches back once the file is there again.
-- **For every user of a computer,** put themes in `/usr/local/share/nebulakeys/themes`, or `/usr/share/nebulakeys/themes` from a package. A user's own file with the same name comes first. The login screen (`/etc/nebulakeys/config`) sees only these.
+- **For every user of a computer,** put themes in `/usr/local/share/pkboard/themes`, or `/usr/share/pkboard/themes` from a package. A user's own file with the same name comes first. The login screen (`/etc/pkboard/config`) sees only these.
 
-The files can be up to 64 KB, and the settings list the first 100. `nebulakeys --themes` lists every theme.
+The files can be up to 64 KB, and the settings list the first 100. `pkboard --themes` lists every theme.
 
 ## How to use it
 
-The first time NebulaKeys runs it opens with a short tour of the unusual bits. You can replay it any time with **Replay tutorial** in the settings (General tab) or `nebulakeys --tutorial`.
+The first time PKBoard runs it opens with a short tour of the unusual bits. You can replay it any time with **Replay tutorial** in the settings (General tab) or `pkboard --tutorial`.
 
 **On a touch screen,** tap to click and slide a finger to drag. There is no right-click: to type a capital with one finger, tap Shift to arm it, then tap the letter — or hold Shift with one thumb and type the letters with the other. Two thumbs can overlap: start the next tap before lifting the other thumb. While a finger rests on a key, another one can't hide, move or resize the keyboard by accident. For thumb typing, hold the ✛ grip and slide to **split** — the two halves sit under your thumbs.
 
@@ -140,9 +138,9 @@ There are two separate things: the **languages** whose words are suggested and s
 
 | To do this | Do this |
 |---|---|
-| Write in two languages | Nothing to switch: with English and Italian both chosen, swipe or type either. The word before tells NebulaKeys which one is likelier. |
+| Write in two languages | Nothing to switch: with English and Italian both chosen, swipe or type either. The word before tells PKBoard which one is likelier. |
 | Choose the languages | **Hold** 🌐, left of Space, and tick them. The menu stays open until you tap outside it, and lists every language that has words. |
-| Let NebulaKeys choose | Pick **Automatic** in that menu (the default). It uses the languages you chose in System Settings → Keyboard → On-Screen Keyboard, and only those. If you chose none there, or your desktop doesn't have that page, it uses the languages of your keyboard layouts. The menu puts a ring around what it found; tapping any language keeps those, ticked. |
+| Let PKBoard choose | Pick **Automatic** in that menu (the default). It uses the languages you chose in System Settings → Keyboard → On-Screen Keyboard, and only those. If you chose none there, or your desktop doesn't have that page, it uses the languages of your keyboard layouts. The menu puts a ring around what it found; tapping any language keeps those, ticked. |
 | Switch the keyboard layout | **Tap** 🌐, if you have more than one layout in System Settings → Keyboard. KDE switches, so the tray and your real keyboard follow. With one layout, a tap opens the language menu instead. |
 
 Choosing a language adds its words, not its keys: on a US layout, swipe `perche` for "perché", or hold a letter for its accents. The 🌐 key isn't on the lock screen or the login screen.
@@ -155,11 +153,11 @@ When you type a word that none of your languages has, such as a name, the rightm
 |---|---|
 | Add the word | Tap it. It stays as you typed it, with a space after it, and is saved. Nothing is saved without that tap. |
 | Take one out again | **Hold** it in the strip (or right-click it), then tap **Remove**. That also forgets every use of it. |
-| Edit them all | They are in `~/.local/share/nebulakeys/personal.txt`, one per line, for all your languages together. Changes count the next time the keyboard opens. Lines that aren't words, such as `# names`, are ignored and kept. The file can be a link to one elsewhere. |
+| Edit them all | They are in `~/.local/share/pkboard/personal.txt`, one per line, for all your languages together. Changes count the next time the keyboard opens. Lines that aren't words, such as `# names`, are ignored and kept. The file can be a link to one elsewhere. |
 
 - **What can be added:** 2 to 24 letters, with apostrophes between them. Not what has digits or symbols in it, nor a part of an address or a path. With a hyphen, as in "Jean-Luc", each part is a word of its own, and an article before it ("l'") is left out. A word that only lacks its accents ("perche") isn't offered: tap "perché" instead.
 - **Capitals:** "Pandolfi" keeps its capital, except at the start of a sentence, where every word has one. If you added it there, it is offered again when you write it with a capital in the middle of a sentence. More than five letters all in capitals are saved in lowercase.
-- **Passwords:** the strip shows what you type only where words can be learned: never in a password field, on the lock or login screen, with suggestions or **Learn from my typing** off, or in a field that doesn't show NebulaKeys its text, such as Konsole. A terminal inside another app, such as VS Code's, can look like an ordinary text field: there a password you type at a `sudo` prompt **may show in the strip**. Only a tap adds it to your words, but any dictionary word in it can be learned, so turn learning off first.
+- **Passwords:** the strip shows what you type only where words can be learned: never in a password field, on the lock or login screen, with suggestions or **Learn from my typing** off, or in a field that doesn't show PKBoard its text, such as Konsole. A terminal inside another app, such as VS Code's, can look like an ordinary text field: there a password you type at a `sudo` prompt **may show in the strip**. Only a tap adds it to your words, but any dictionary word in it can be learned, so turn learning off first.
 
 ### Panes and the clipboard
 
@@ -169,7 +167,7 @@ When you type a word that none of your languages has, such as a name, the rightm
 | Paste something you copied | Tap 📋 in the strip for a picker of recent copies, and tap one to paste it. **Hold** 📋 to open the System Clipboard instead. Right after you copy, the strip's centre slot shows the text for a minute — tap it to paste it right away. |
 | Type numbers | Tap `123` in the strip to pin the number pad; tap `123` or `abc` again to let go. Number fields get the pad automatically. |
 | Type symbols | Tap `?123` (left of A). Which pane it opens — default, programming or shell commands — is a setting (Keys tab). |
-| Hide a password while typing it | This is on by default; **Hide which keys I press** in the settings (Typing tab) turns it off. In password fields, on the lock screen and on the login screen no character key lights up when you tap it, and Space doesn't leave the symbols (tap `ABC` for that); a line around the keyboard shows that a press registered. Holding a key that has accents or symbols to choose from still opens them above it, so keep to taps if someone is watching. After Alt, digits can still be told from other keys, because Alt stays lit while an altcode is typed. Shift, ⌫ and Enter look as usual. The login screen reads its own settings: to turn it off there, put `hide_password_keys = false` in `/etc/nebulakeys/config`. |
+| Hide a password while typing it | This is on by default; **Hide which keys I press** in the settings (Typing tab) turns it off. In password fields, on the lock screen and on the login screen no character key lights up when you tap it, and Space doesn't leave the symbols (tap `ABC` for that); a line around the keyboard shows that a press registered. Holding a key that has accents or symbols to choose from still opens them above it, so keep to taps if someone is watching. After Alt, digits can still be told from other keys, because Alt stays lit while an altcode is typed. Shift, ⌫ and Enter look as usual. The login screen reads its own settings: to turn it off there, put `hide_password_keys = false` in `/etc/pkboard/config`. |
 | Use the top row | It's a media-keys row by default — edit the keys in the settings (Keys tab) or switch it to F1–F12 there. Turn the row off to give the letters the room back. |
 
 ### Gestures
@@ -178,8 +176,8 @@ When you type a word that none of your languages has, such as a name, the rightm
 |---|---|
 | Move the text cursor | Hold Space and slide left or right. The slide speeds up as it gets longer. |
 | Delete a word | Hold ⌫ and slide left — each full slide deletes a word. |
-| Swipe a word | Turn on swipe typing (Gestures tab), then slide from letter to letter and lift. The word goes in with a space after it. If it's the wrong one, tap another in the strip, or press ⌫ once to delete it whole in apps that show NebulaKeys their text. Swipe again after ⌫ and you get the next best word instead. NebulaKeys also remembers both: a word you replace gives way to the one you picked wherever a swipe could mean either, and one you delete moves down a little. Keeping it when it is right takes that back. The words are in [your languages](#your-languages). Not on the split layout or in password fields. |
-| Write words by hand | Turn on handwriting (Gestures tab), then tap the pen in the top strip. Write one or more words, in print or joined up, with a finger, a pen or the mouse, and leave clear gaps between them. After a pause they're typed, each with a space after it (0.9 seconds, or set it from 0.5 to 3: longer if you like to think in between); Space types them at once. When the line is full, go on at the left, over the words or below them: those before are typed then. The strip shows the likeliest corrections, also for a word that came out in two: tap one to replace what it's for, wherever that is among the words, or press ⌫ once to delete all that was just typed. Write it again after ⌫ and you get the next best reading; NebulaKeys remembers corrections as it does for swipes, but on their own. A word it doesn't know is at the end of the strip with a +: tap it to add it to [your own words](#your-own-words). ↶ takes back the last stroke, and ⌫ everything that isn't typed yet. Numbers can be written too; punctuation has keys. Shift tapped before the pen gives the first word a capital, and so does the start of a sentence with auto-capitals on. `ABC` or the pen goes back to the letters, and × hides the keyboard: each types what is written first. The words are in [your languages](#your-languages), all of them at once, and it works offline. Joined-up writing goes wrong more often than print: [how often](tools/handwriting/README.md#figures). Only Latin letters are read, so the pen isn't there while Russian, say, is the only language. When you write with a finger, a hand that rests on the screen is ignored too, but if it lands first and the finger follows in the same moment (0.2 seconds), that stroke is lost, and if it lifts without anything being written, it leaves a dot (↶ removes it). Not in password fields or on the lock screen. |
+| Swipe a word | Turn on swipe typing (Gestures tab), then slide from letter to letter and lift. The word goes in with a space after it. If it's the wrong one, tap another in the strip, or press ⌫ once to delete it whole in apps that show PKBoard their text. Swipe again after ⌫ and you get the next best word instead. PKBoard also remembers both: a word you replace gives way to the one you picked wherever a swipe could mean either, and one you delete moves down a little. Keeping it when it is right takes that back. The words are in [your languages](#your-languages). Not on the split layout or in password fields. |
+| Write words by hand | Turn on handwriting (Gestures tab), then tap the pen in the top strip. Write one or more words, in print or joined up, with a finger, a pen or the mouse, and leave clear gaps between them. After a pause they're typed, each with a space after it (0.9 seconds, or set it from 0.5 to 3: longer if you like to think in between); Space types them at once. When the line is full, go on at the left, over the words or below them: those before are typed then. The strip shows the likeliest corrections, also for a word that came out in two: tap one to replace what it's for, wherever that is among the words, or press ⌫ once to delete all that was just typed. Write it again after ⌫ and you get the next best reading; PKBoard remembers corrections as it does for swipes, but on their own. A word it doesn't know is at the end of the strip with a +: tap it to add it to [your own words](#your-own-words). ↶ takes back the last stroke, and ⌫ everything that isn't typed yet. Numbers can be written too; punctuation has keys. Shift tapped before the pen gives the first word a capital, and so does the start of a sentence with auto-capitals on. `ABC` or the pen goes back to the letters, and × hides the keyboard: each types what is written first. The words are in [your languages](#your-languages), all of them at once, and it works offline. Joined-up writing goes wrong more often than print: [how often](tools/handwriting/README.md#figures). Only Latin letters are read, so the pen isn't there while Russian, say, is the only language. When you write with a finger, a hand that rests on the screen is ignored too, but if it lands first and the finger follows in the same moment (0.2 seconds), that stroke is lost, and if it lifts without anything being written, it leaves a dot (↶ removes it). Not in password fields or on the lock screen. |
 | Move the cursor | Tap an arrow key, or hold it to keep moving. With Shift it selects, with Ctrl it goes by words. The speed is the key repeat setting (Advanced tab). |
 | Send Home, End, PgUp or PgDn | Tap `fn`, then an arrow key. A setting (Gestures tab) makes holding an arrow do this instead of repeating. |
 | Type punctuation fast | Hold `.` and slide to `,` `;` `:` `!` `?` `'` `…`; letting go on the key types the period. |
@@ -190,18 +188,18 @@ When you type a word that none of your languages has, such as a name, the rightm
 |---|---|
 | Move the keyboard | Drag the ✛ grip in the strip. On the floating split, up and down moves both halves, and sideways moves them towards each other or apart. **Hold** it for the mode menu: slide to floating, floating split, docked or docked split, and let go. |
 | Resize the keyboard | Drag the arrow grip in the bottom-right corner. The top-left corner stays in place, and keys may stretch from half to one-and-a-half times square. To resize freely, drag the grip with the right mouse button. |
-| Hide the keyboard | Click `×` (top-right corner), use the tray icon, or run `nebulakeys --toggle`. |
+| Hide the keyboard | Click `×` (top-right corner), use the tray icon, or run `pkboard --toggle`. |
 | Use another monitor | The keyboard opens on the monitor with the pointer, and can't be dragged to another one. Hide it, move the pointer to the other monitor, and show it again. |
-| Open it when a text field is touched | Turn on **Show the keyboard when a text field is touched** in the settings (General tab, on by default). The keyboard opens when a text field gets focus and closes when you leave it — unless you opened it yourself, in which case it stays open. This needs NebulaKeys to be KWin's virtual keyboard, and works in apps that support Wayland text input (most KDE, Qt and GTK apps, and Firefox), not in X11 apps. |
-| Unlock the screen | Click **Virtual Keyboard** at the bottom left of the lock screen, or touch the password field: NebulaKeys opens below it. This needs NebulaKeys to be KWin's virtual keyboard. On Plasma 6.6 the button opens no on-screen keyboard at all (Plasma's own neither), so touch the password field there; the button works on Plasma 6.8. It doesn't appear on the login screen, which runs as a different user. |
+| Open it when a text field is touched | Turn on **Show the keyboard when a text field is touched** in the settings (General tab, on by default). The keyboard opens when a text field gets focus and closes when you leave it — unless you opened it yourself, in which case it stays open. This needs PKBoard to be KWin's virtual keyboard, and works in apps that support Wayland text input (most KDE, Qt and GTK apps, and Firefox), not in X11 apps. |
+| Unlock the screen | Click **Virtual Keyboard** at the bottom left of the lock screen, or touch the password field: PKBoard opens below it. This needs PKBoard to be KWin's virtual keyboard. On Plasma 6.6 the button opens no on-screen keyboard at all (Plasma's own neither), so touch the password field there; the button works on Plasma 6.8. It doesn't appear on the login screen, which runs as a different user. |
 
 ### Settings
 
-Everything else — theme, opacity, docked layout, adaptive panes, the top row, symbols presets, key previews, smart typing, modifier taps, hold-alternates, gesture toggles, click sound and vibration, and the timing knobs — is in **System Settings → Keyboard → NebulaKeys**, also reachable from the tray's **Settings…**. The five tabs are General (layout and behavior), Keys, Typing, Gestures & Feedback, and Advanced.
+Everything else — theme, opacity, docked layout, adaptive panes, the top row, symbols presets, key previews, smart typing, modifier taps, hold-alternates, gesture toggles, click sound and vibration, and the timing knobs — is in **System Settings → Keyboard → PKBoard**, also reachable from the tray's **Settings…**. The five tabs are General (layout and behavior), Keys, Typing, Gestures & Feedback, and Advanced.
 
-Settings are saved in `~/.config/nebulakeys/config`: position, size, mode, opacity, suggestions, learning, languages, hiding password keys, the top row, adaptive panes, smart typing, gesture toggles, theme, accent color, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
+Settings are saved in `~/.config/pkboard/config`: position, size, mode, opacity, suggestions, learning, languages, hiding password keys, the top row, adaptive panes, smart typing, gesture toggles, theme, accent color, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
 
-What it learns is saved in `~/.local/share/nebulakeys` (or `$XDG_DATA_HOME/nebulakeys`): words you type in `learned.txt`, pairs of words in `learned_next.txt`, swipes that got it wrong in `learned_swipes.txt`, and handwriting that was read wrong in `learned_writing.txt`. Languages other than English have their own, such as `learned.it.txt`. A word that two of your languages share is learned in both. The words you added yourself are in `personal.txt`.
+What it learns is saved in `~/.local/share/pkboard` (or `$XDG_DATA_HOME/pkboard`): words you type in `learned.txt`, pairs of words in `learned_next.txt`, swipes that got it wrong in `learned_swipes.txt`, and handwriting that was read wrong in `learned_writing.txt`. Languages other than English have their own, such as `learned.it.txt`. A word that two of your languages share is learned in both. The words you added yourself are in `personal.txt`.
 
 If a monitor change leaves the keyboard off the screen, it moves back onto the screen, and gets smaller if needed.
 
@@ -211,30 +209,9 @@ You need **KDE Plasma 6 in a Wayland session** (the default since Plasma 6.0). T
 
 Tested on Fedora 45 (KDE Plasma Desktop), openSUSE Tumbleweed, Arch Linux, Kubuntu 26.04 and Bazzite (KDE, in Desktop Mode), and on the Steam Deck in desktop mode (SteamOS 3.9, with the touch screen), with Plasma 6.6 to 6.8. Other distributions with Plasma 6 on Wayland should work too. Plasma 5 (for example Kubuntu 24.04) is not supported.
 
-### From a release (recommended)
-
-This works on any x86_64 distribution with Plasma 6 on Wayland, including Arch, Bazzite and SteamOS, apart from musl-based ones such as Alpine. It needs no Rust and no root: everything goes in your home folder.
-
-1. Download `nebulakeys-0.7.10-x86_64-linux.tar.gz` from the [latest release](../../releases/latest). If there's a newer version, use its name in the commands below.
-2. Unpack it, and run the installer in the unpacked folder:
-
-```sh
-cd ~/Downloads
-tar xzf nebulakeys-0.7.10-x86_64-linux.tar.gz
-cd nebulakeys-0.7.10-x86_64-linux
-./install/install.sh   # this user only (~/.local); add --system for /usr/local
-                       # --user or --system skips the question
-```
-
-The binary needs glibc 2.34 or newer, which every distribution with Plasma 6 has, except musl-based ones such as Alpine: [build from source](#from-source) there.
-
-### Updating a per-user install
-
-Download and unpack the new release (or update your checkout), then run its `install.sh`. Your settings and learned words stay. **About** in the tray menu shows the version that is running, and `~/.local/bin/nebulakeys --version` the one that is installed. If the installer couldn't confirm that the new version is running, log out and back in. If it couldn't set NebulaKeys as KWin's virtual keyboard, check **System Settings → Keyboard → Virtual Keyboard**, then run it again.
-
 ### From source
 
-Building needs Rust 1.89 or newer, a C compiler (Rust uses it to link the program), `pkg-config` and the xkbcommon development package:
+There are no ready-made downloads or packages of PKBoard yet, so you build it yourself. No root is needed: everything goes in your home folder. Building needs Rust 1.89 or newer, a C compiler (Rust uses it to link the program), `pkg-config` and the xkbcommon development package:
 
 ```sh
 sudo dnf install git cargo pkgconf-pkg-config libxkbcommon-devel     # Fedora
@@ -245,27 +222,50 @@ sudo pacman -S --needed git rust base-devel libxkbcommon            # Arch
 
 Debian 13's packaged Rust (1.85) is too old. A newer one is in `trixie-backports`, or you can install Rust with [rustup](https://rustup.rs).
 
-Then run `./install/install.sh` in the source folder. It builds the program first.
+Then get the source and run its installer, which builds the program first:
+
+```sh
+git clone https://github.com/Pandry/PKBoard
+cd PKBoard
+./install/install.sh   # this user only (~/.local); add --system for /usr/local
+```
+
+### Updating a per-user install
+
+Update your checkout (`git pull`), then run `./install/install.sh` again. Your settings and learned words stay. **About** in the tray menu shows the version that is running, and `~/.local/bin/pkboard --version` the one that is installed. If the installer couldn't confirm that the new version is running, log out and back in. If it couldn't set PKBoard as KWin's virtual keyboard, check **System Settings → Keyboard → Virtual Keyboard**, then run it again.
+
+### Coming from NebulaKeys
+
+PKBoard was called NebulaKeys before. Run `./install/install.sh` as usual: PKBoard replaces an installed NebulaKeys. Its place as KWin's virtual keyboard, your settings, themes, learned words and your own words all go to PKBoard. If you chose another virtual keyboard, that stays.
+
+- **Files move, they aren't copied:** `~/.config/nebulakeys` becomes `~/.config/pkboard`, and `~/.local/share/nebulakeys` becomes `~/.local/share/pkboard`. Nothing already there is replaced; what stays behind for that reason is named. If one of those folders is a link, into your dotfiles for example, the link gets the new name and what it leads to stays as it is.
+- **Shortcuts** that call `nebulakeys --toggle` go on working: `~/.local/bin/nebulakeys` is then a link to PKBoard. Without an earlier NebulaKeys there is no such link, and uninstalling PKBoard removes it.
+- **Log out and back in** once, for the page in System Settings and in case the old keyboard was still running.
+- **Installed for all users** (`--system`): use `--system` again. The login screen's settings move from `/etc/nebulakeys` to `/etc/pkboard`.
+- **If PKBoard doesn't start here**, the installer leaves NebulaKeys as your keyboard and says so.
+- **To go back to NebulaKeys:** run `./install/install.sh --uninstall`, then rename the two folders back: `mv ~/.config/pkboard ~/.config/nebulakeys` and `mv ~/.local/share/pkboard ~/.local/share/nebulakeys`.
+  Then run NebulaKeys' own `install.sh`.
+- **From a NebulaKeys package:** removing it empties KWin's virtual keyboard slot. Choose PKBoard once in System Settings → Keyboard → Virtual Keyboard; it takes over your settings and words when it starts.
 
 ### What the install does
 
-`install.sh` copies the program and its word lists to `~/.local` (or, with `--system`, to `/usr/local`), and installs `nebulakeys.desktop`, which asks KWin for its fake-input protocol. It doesn't change your keyboard layout or how your real keyboard types.
+`install.sh` copies the program and its word lists to `~/.local` (or, with `--system`, to `/usr/local`), and installs `pkboard.desktop`, which asks KWin for its fake-input protocol. It doesn't change your keyboard layout or how your real keyboard types.
 
-When cmake and the KDE development packages are there, it also builds the **NebulaKeys** page for System Settings → Keyboard (skip it with `--no-kcm`). For a per-user install that needs cmake, a C++ compiler, `extra-cmake-modules` and the KF6/Qt6 development packages, then a log out and back in before the page appears. The page uses the `kirigami-addons` QML module, which comes with Plasma 6; if the page shows up blank, install or update your distribution's `kirigami-addons` package: it needs version 1.15 or newer. A `--system` install also adds the udev rule below.
+When cmake and the KDE development packages are there, it also builds the **PKBoard** page for System Settings → Keyboard (skip it with `--no-kcm`). For a per-user install that needs cmake, a C++ compiler, `extra-cmake-modules` and the KF6/Qt6 development packages, then a log out and back in before the page appears. The page uses the `kirigami-addons` QML module, which comes with Plasma 6; if the page shows up blank, install or update your distribution's `kirigami-addons` package: it needs version 1.15 or newer. A `--system` install also adds the udev rule below.
 
-KWin has one **virtual keyboard** slot (System Settings → Keyboard → Virtual Keyboard). On-screen keyboards use it, and so do input methods such as Fcitx5 and IBus. NebulaKeys works best in that slot, but it doesn't need it:
+KWin has one **virtual keyboard** slot (System Settings → Keyboard → Virtual Keyboard). On-screen keyboards use it, and so do input methods such as Fcitx5 and IBus. PKBoard works best in that slot, but it doesn't need it:
 
-- **If the slot is empty** (None), still has your distribution's default, or already has NebulaKeys, `install.sh` puts NebulaKeys there. KWin then starts NebulaKeys when you log in and restarts it if it crashes. After `nebulakeys --quit`, it stays closed until you log out and back in.
-- **If you chose something else for the slot**, such as Fcitx5 or Maliit, `install.sh` leaves it alone. NebulaKeys then starts at login from `~/.config/autostart` and types everything as key presses.
+- **If the slot is empty** (None), still has your distribution's default, or already has PKBoard, `install.sh` puts PKBoard there. KWin then starts PKBoard when you log in and restarts it if it crashes. After `pkboard --quit`, it stays closed until you log out and back in.
+- **If you chose something else for the slot**, such as Fcitx5 or Maliit, `install.sh` leaves it alone. PKBoard then starts at login from `~/.config/autostart` and types everything as key presses.
 - To keep the slot free even when it's empty, run `./install/install.sh --no-input-method`.
 
-What you lose without the slot: NebulaKeys can't tell a password field from any other, so it doesn't learn from your typing at all. It also can't tell when you move to another text field, so a suggestion can carry over from the last one, it can't open by itself when you select a text field, and it can't appear on the lock screen (your distribution's own on-screen keyboard can, if it's in the slot). Everything else works the same.
+What you lose without the slot: PKBoard can't tell a password field from any other, so it doesn't learn from your typing at all. It also can't tell when you move to another text field, so a suggestion can carry over from the last one, it can't open by itself when you select a text field, and it can't appear on the lock screen (your distribution's own on-screen keyboard can, if it's in the slot). Everything else works the same.
 
-You can change this later in System Settings → Keyboard → Virtual Keyboard: choose NebulaKeys to put it in the slot, or choose something else to give the slot back. If you give it back, run `install.sh` again so that NebulaKeys still starts at login.
+You can change this later in System Settings → Keyboard → Virtual Keyboard: choose PKBoard to put it in the slot, or choose something else to give the slot back. If you give it back, run `install.sh` again so that PKBoard still starts at login.
 
 #### Only if key presses don't work
 
-If KWin doesn't give NebulaKeys its fake-input protocol (on another compositor, for example), NebulaKeys uses `/dev/uinput`, which needs a udev rule. NebulaKeys shows a notification when this is the case: letters still type, but Enter, Backspace, Tab, Esc, the arrow keys and shortcuts don't. The packages include the rule; for a tarball or source install, add it only if you see that notification, because it lets every program you run fake key presses:
+If KWin doesn't give PKBoard its fake-input protocol (on another compositor, for example), PKBoard uses `/dev/uinput`, which needs a udev rule. PKBoard shows a notification when this is the case: letters still type, but Enter, Backspace, Tab, Esc, the arrow keys and shortcuts don't. A package includes the rule; for a source install, add it only if you see that notification, because it lets every program you run fake key presses:
 
 ```sh
 ./install/install.sh --udev   # lets your user use /dev/uinput; asks sudo where needed
@@ -275,26 +275,24 @@ The keys work right away, without logging out.
 
 ### Arch Linux package (optional)
 
-The release works on Arch too. If you'd rather have pacman track the files, `packaging/arch/` has a PKGBUILD that builds the latest release and installs it system-wide:
+If you'd rather have pacman track the files, `packaging/arch/` has a PKGBUILD that installs PKBoard system-wide. It builds the source of a release, so it needs one with its version in the [releases](../../releases); there is none yet. To build a package from your checkout instead (needs podman):
 
 ```sh
-sudo pacman -S --needed git base-devel
-git clone https://github.com/GraphicHealer/NebulaKeys
-cd nebulakeys/packaging/arch
-makepkg -si
+./install/package-pacman.sh
+sudo pacman -U dist/pkboard-*.pkg.tar.zst
 ```
 
-Then choose NebulaKeys in System Settings → Keyboard → Virtual Keyboard. To remove it, run `sudo pacman -R nebulakeys`.
+Then choose PKBoard in System Settings → Keyboard → Virtual Keyboard. To remove it, run `sudo pacman -R pkboard`.
 
 ### Uninstalling
 
 ```sh
-./install/install.sh --uninstall          # stops and removes NebulaKeys; empties the virtual keyboard slot if NebulaKeys was in it
+./install/install.sh --uninstall          # stops and removes PKBoard; empties the virtual keyboard slot if PKBoard was in it
 ./install/install.sh --system --uninstall # removes a system-wide install, including the udev rule
 ./install/install.sh --udev --uninstall   # removes just the udev rule
 ```
 
-Your settings, themes and learned words are kept. To remove them too, delete `~/.config/nebulakeys` and `~/.local/share/nebulakeys`.
+Your settings, themes and learned words are kept. To remove them too, delete `~/.config/pkboard` and `~/.local/share/pkboard`.
 
 ## Layout of the code
 
@@ -337,6 +335,7 @@ Your settings, themes and learned words are kept. To remove them too, delete `~/
 | `src/kde.rs` | Follows KDE's keyboard layout, light or dark setting, and color scheme; watches the clipboard; asks KWin to relaunch it as the input method when started without the protocol; sends notifications |
 | `src/ipc.rs` | Socket that makes sure only one copy runs, and handles `--toggle`, `--show`, `--hide`, `--reload`, `--forget`, `--tutorial`, `--quit` |
 | `src/config.rs` | Settings file |
+| `src/upgrade.rs` | Takes over from NebulaKeys: ends it, and moves its settings and words |
 | `layouts/` | The extra panes as key lists: numpad, symbols presets, handwriting, email, URL, emoji categories |
 | `assets/emoji/` | Twemoji SVG artwork for the emoji picker |
 | `data/words.txt`, `data/words.it.txt` | English and Italian word lists with frequencies, for suggestions |
@@ -349,7 +348,7 @@ Your settings, themes and learned words are kept. To remove them too, delete `~/
 | `install/` | `install.sh` (installs and registers with KWin), the optional uinput udev rule, and `package.sh` (builds the release tarball) |
 | `kcm/` | The System Settings page (C++/QML, built by `install.sh` when the KDE development packages are there) |
 
-`nebulakeys --render-png FILE [theme] [typed-word]` (themes by their config names, such as `dark`, `system-colors` or a file of yours; without a FILE it lists them) draws the keyboard with default settings to a PNG file. `docs/screenshot.png` was made with `--render-png docs/screenshot.png dark hel`, and the `docs/theme-*.png` images the same way with `light` or `system-colors` (with that color scheme active). `NK_TOUR_STEP=N` renders the tour's card N instead. The other `docs/*.png` images are screenshots of the running keyboard.
+`pkboard --render-png FILE [theme] [typed-word]` (themes by their config names, such as `dark`, `system-colors` or a file of yours; without a FILE it lists them) draws the keyboard with default settings to a PNG file. `docs/screenshot.png` was made with `--render-png docs/screenshot.png dark hel`, and the `docs/theme-*.png` images the same way with `light` or `system-colors` (with that color scheme active). `PKBOARD_TOUR_STEP=N` renders the tour's card N instead. `docs/numpad.png` and `docs/emoji.png`, which `packaging/pkboard.metainfo.xml` shows in software centers, and `docs/demo.gif` are pictures of the running keyboard.
 
 `cargo test` types every character through real XKB layouts and checks the result: US, US-International, German (with and without dead keys), French, Swedish, Russian, and setups with more than one layout, each with Caps Lock on and off. It also checks which layouts get the extra key left of Z. Finally, it simulates clicks through `src/typing.rs` on real layouts: Shift and Shift lock, Caps Lock, Ctrl shortcuts, AltGr, Backspace, dead keys, suggestions, next words, and what gets learned.
 
@@ -357,12 +356,13 @@ The tests need the XKB layout data and libX11's compose tables, which a desktop 
 
 `python3 tests/smoke.py` clicks, touches and taps the built program with a pen (`cargo build --release` first) on a small simulated Wayland display, and checks the text, key presses and learned words that come out. The simulated text fields can report late or in steps, as Firefox does. It needs no desktop and uses a temporary home folder.
 
-`bash tests/installer.sh` tests `install/install.sh` in a temporary home folder, with stand-ins for KDE's config tools, so it doesn't change your desktop. It covers a first install, an upgrade, uninstalling, a slot that holds the distribution's default or another input method, `--no-input-method`, `--system` and `--udev` installs into a staging root, a custom `XDG_DATA_HOME`, and a binary that doesn't run or doesn't build.
+`bash tests/installer.sh` tests `install/install.sh` in a temporary home folder, with stand-ins for KDE's config tools, so it doesn't change your desktop. It covers a first install, an upgrade, uninstalling, a slot that holds the distribution's default or another input method, `--no-input-method`, `--system` and `--udev` installs into a staging root, a custom `XDG_DATA_HOME`, a binary that doesn't run or doesn't build, and replacing an installed NebulaKeys (`tests/nebulakeys-install.sh` is its last installer). With a built program as its argument, that program moves the files.
 
 GitHub Actions runs the tests on Rust 1.89 (the minimum) and on stable, with Clippy, `cargo fmt --check` and the installer tests (`.github/workflows/ci.yml`).
 
 ## Credits
 
+- PKBoard is a fork of [NebulaKeys](https://github.com/GraphicHealer/NebulaKeys) by GraphicHealer and dlnkd.
 - `data/words.txt` comes from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave (the English 50k list, made from OpenSubtitles). It is licensed **[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)**. It was filtered against the Hunspell en_US dictionary, and common contractions were added. Slurs were taken out, so they're never suggested or learned. You can still type them.
 - `data/words.it.txt` comes from the Italian 50k list of the same project, under the same license. `tools/build_words.py` made it: it kept the words that the Hunspell it_IT dictionary knows, put missing accents back, and took out slurs.
 - `data/next.txt` and `data/next.it.txt` were made from the English and Italian sentences of [Tatoeba](https://tatoeba.org), licensed **[CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/deed.en)**. They list the words that most often come after each word. Proper nouns were left out (Tatoeba uses "Tom" and "Mary" in many sentences), except days, months and languages. `tools/build_next.py` rebuilds them from the [download](https://tatoeba.org/en/downloads).

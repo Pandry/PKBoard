@@ -1,4 +1,4 @@
-//! ~/.config/nebulakeys/config: simple `key = value` lines.
+//! ~/.config/pkboard/config: simple `key = value` lines.
 
 use std::fs;
 use std::io::Write;
@@ -253,26 +253,26 @@ fn xdg_data_home() -> PathBuf {
 }
 
 pub fn config_dir() -> PathBuf {
-    xdg_config_home().join("nebulakeys")
+    xdg_config_home().join("pkboard")
 }
 
 pub fn data_dir() -> PathBuf {
-    xdg_data_home().join("nebulakeys")
+    xdg_data_home().join("pkboard")
 }
 
 /// True when running as the login screen's keyboard: `--greeter` or
-/// `NK_GREETER=1` (the systemd drop-in sets it). Greeter mode reads
-/// `/etc/nebulakeys/config`, ignores the user config, and writes
+/// `PKBOARD_GREETER=1` (the systemd drop-in sets it). Greeter mode reads
+/// `/etc/pkboard/config`, ignores the user config, and writes
 /// nothing — typing on a login screen is never recorded.
 pub fn greeter() -> bool {
     static GREETER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *GREETER.get_or_init(|| std::env::var_os("NK_GREETER").is_some() || std::env::args().any(|arg| arg == "--greeter"))
+    *GREETER.get_or_init(|| std::env::var_os("PKBOARD_GREETER").is_some() || std::env::args().any(|arg| arg == "--greeter"))
 }
 
 /// Where system installs put shared files (words, layouts): install.sh
 /// uses the /usr/local prefix, distribution packages /usr.
 pub fn system_data_dirs() -> [PathBuf; 2] {
-    [PathBuf::from("/usr/local/share/nebulakeys"), PathBuf::from("/usr/share/nebulakeys")]
+    [PathBuf::from("/usr/local/share/pkboard"), PathBuf::from("/usr/share/pkboard")]
 }
 
 /// Write via a temporary file and rename, so a crash or kill mid-write never
@@ -298,9 +298,9 @@ pub fn make_private(path: &std::path::Path) {
 impl Config {
     fn path() -> PathBuf {
         // The greeter has no per-user config: it reads admin defaults.
-        // `NK_GREETER_CONFIG` names a file to use instead, for tests.
+        // `PKBOARD_GREETER_CONFIG` names a file to use instead, for tests.
         if greeter() {
-            return std::env::var_os("NK_GREETER_CONFIG").map_or_else(|| PathBuf::from("/etc/nebulakeys/config"), PathBuf::from);
+            return std::env::var_os("PKBOARD_GREETER_CONFIG").map_or_else(|| PathBuf::from("/etc/pkboard/config"), PathBuf::from);
         }
         config_dir().join("config")
     }
@@ -383,7 +383,7 @@ impl Config {
     }
 
     pub fn save(&self) {
-        if greeter() {
+        if greeter() || crate::upgrade::waits(&Self::path()) {
             return;
         }
         let _ = fs::create_dir_all(config_dir());
@@ -447,7 +447,7 @@ altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval 
             self.dock_layout,
         );
         if let Err(err) = write_atomic(&Self::path(), &text) {
-            eprintln!("nebulakeys: could not save config: {err}");
+            eprintln!("pkboard: could not save config: {err}");
         }
     }
 }

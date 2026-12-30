@@ -57,9 +57,9 @@ def read(binary, samples, languages, model=None):
 
 
 def read_file(binary, path, languages, model):
-    environment = dict(os.environ, NK_INK=str(path), NK_LANGUAGES=languages)
+    environment = dict(os.environ, PKBOARD_INK=str(path), PKBOARD_LANGUAGES=languages)
     if model:
-        environment["NK_MODEL"] = str(model)
+        environment["PKBOARD_MODEL"] = str(model)
     command = [binary, "handwriting_readings", "--ignored", "--nocapture"]
     out = subprocess.run(command, env=environment, check=True, capture_output=True, text=True).stdout
     readings = []

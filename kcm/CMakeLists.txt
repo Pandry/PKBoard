@@ -1,4 +1,4 @@
-# The System Settings page for NebulaKeys. Built by install/install.sh when
+# The System Settings page for PKBoard. Built by install/install.sh when
 # cmake and the KDE development packages are present (cmake, a C++ compiler,
 # extra-cmake-modules, KF6 KCMUtils + I18n, Qt6 Quick/Qml).
 
@@ -8,7 +8,7 @@ set(KF6_MIN_VERSION "6.0.0")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED TRUE)
 
-project(kcm_nebulakeys)
+project(kcm_pkboard)
 
 find_package(ECM ${KF6_MIN_VERSION} REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
@@ -25,12 +25,12 @@ find_package(KF6 ${KF6_MIN_VERSION} REQUIRED COMPONENTS
     I18n
 )
 
-kcmutils_add_qml_kcm(kcm_nebulakeys)
-target_sources(kcm_nebulakeys PRIVATE
-    kcm_nebulakeys.cpp
-    kcm_nebulakeys.h
+kcmutils_add_qml_kcm(kcm_pkboard)
+target_sources(kcm_pkboard PRIVATE
+    kcm_pkboard.cpp
+    kcm_pkboard.h
 )
-target_link_libraries(kcm_nebulakeys PRIVATE
+target_link_libraries(kcm_pkboard PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Quick

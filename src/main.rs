@@ -1,4 +1,4 @@
-//! NebulaKeys: a small on-screen keyboard for KDE Plasma (Wayland), for mouse and touch.
+//! PKBoard: a small on-screen keyboard for KDE Plasma (Wayland), for mouse and touch.
 
 mod altcodes;
 mod app;
@@ -33,6 +33,7 @@ mod themes;
 mod tray;
 mod typing;
 mod uinput;
+mod upgrade;
 mod vocabulary;
 mod word_files;
 mod word_menu;
@@ -98,14 +99,14 @@ pub enum Msg {
     },
 }
 
-const USAGE: &str = "Usage: nebulakeys [--toggle | --show | --hide | --reload | --forget | --tutorial | --quit | --login-screen-status | --themes | --themes-folder | --version]\n\
+const USAGE: &str = "Usage: pkboard [--toggle | --show | --hide | --reload | --forget | --tutorial | --quit | --login-screen-status | --themes | --themes-folder | --version]\n\
 With no option, starts the keyboard (or shows it if already running).";
 
-/// NebulaKeys only runs under KDE: a manual launch anywhere else is a
+/// PKBoard only runs under KDE: a manual launch anywhere else is a
 /// mistake worth stopping. KWin-spawned launches prove themselves
-/// (WAYLAND_SOCKET), and NK_IGNORE_DESKTOP=1 is the escape hatch.
+/// (WAYLAND_SOCKET), and PKBOARD_IGNORE_DESKTOP=1 is the escape hatch.
 fn kde_session() -> bool {
-    if std::env::var_os("NK_IGNORE_DESKTOP").is_some() {
+    if std::env::var_os("PKBOARD_IGNORE_DESKTOP").is_some() {
         return true;
     }
     let kde = |var: &str| {
@@ -125,7 +126,7 @@ fn main() {
         Some("--reload") => Some("reload"),
         Some("--forget") => Some("forget"),
         Some("--tutorial") => Some("tutorial"),
-        // Internal: KWin spawns us with this (or NK_GREETER=1) as the
+        // Internal: KWin spawns us with this (or PKBOARD_GREETER=1) as the
         // login screen's keyboard.
         Some("--greeter") => None,
         Some("--login-screen-status") => {
@@ -136,28 +137,39 @@ fn main() {
         // For the settings page: each theme's name in the config, a tab, and
         // its name for people.
         Some("--themes") => {
+            upgrade::take_over();
             for theme in themes::list() {
                 println!("{}\t{}", theme.value, theme.title);
             }
             return;
         }
         // Where the user's own themes go, made if need be.
-        Some("--themes-folder") => match themes::prepare_folder() {
-            Ok(folder) => {
-                println!("{}", folder.display());
-                return;
+        Some("--themes-folder") => {
+            upgrade::take_over();
+            match themes::prepare_folder() {
+                Ok(folder) => println!("{}", folder.display()),
+                Err(err) => {
+                    eprintln!("pkboard: could not make the themes folder: {err}");
+                    std::process::exit(1);
+                }
             }
-            Err(err) => {
-                eprintln!("nebulakeys: could not make the themes folder: {err}");
-                std::process::exit(1);
+            return;
+        }
+        // For install.sh and the settings page: what the keyboard also does
+        // when it starts. Tells what stayed behind.
+        Some("--move-old-data") => {
+            let report = upgrade::take_over();
+            for line in report.kept.iter().chain(&report.failed) {
+                eprintln!("{line}");
             }
-        },
+            std::process::exit(if report.failed.is_empty() { 0 } else { 1 });
+        }
         Some("--render-png") => {
             // Hidden: draw the keyboard (default settings) to a PNG, e.g. for the README.
             let mut args = std::env::args().skip(2);
             let Some(path) = args.next() else {
                 let themes: Vec<String> = themes::list().into_iter().map(|theme| theme.value).collect();
-                eprintln!("usage: nebulakeys --render-png FILE [{}] [typed-word]", themes.join("|"));
+                eprintln!("usage: pkboard --render-png FILE [{}] [typed-word]", themes.join("|"));
                 std::process::exit(2);
             };
             let theme = args.next().unwrap_or_else(|| "dark".to_string());
@@ -169,11 +181,11 @@ fn main() {
             return;
         }
         Some("-V" | "--version") => {
-            println!("nebulakeys {}", env!("CARGO_PKG_VERSION"));
+            println!("pkboard {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         Some(other) => {
-            eprintln!("nebulakeys: unknown option {other}\n{USAGE}");
+            eprintln!("pkboard: unknown option {other}\n{USAGE}");
             std::process::exit(2);
         }
     };
@@ -182,6 +194,7 @@ fn main() {
         // Launched by KWin as the input method: take over from any manual
         // instance, and follow the saved visibility rather than --show.
         ipc::quit_and_wait(std::time::Duration::from_secs(2));
+        upgrade::take_over_at_start();
         match app::run(app::Mode::Keyboard { force_visible: false }) {
             app::End::Done => return,
             app::End::Failed => std::process::exit(1),
@@ -196,15 +209,15 @@ fn main() {
             Ok(true) => return,
             // Nobody to ask: clear what is on disk.
             _ if command == "forget" => {
-                if let Err(err) = predict::forget_files(&config::data_dir()) {
-                    eprintln!("nebulakeys: could not forget learned words: {err}");
+                if let Err(err) = upgrade::in_data_dirs(predict::forget_files) {
+                    eprintln!("pkboard: could not forget learned words: {err}");
                     std::process::exit(1);
                 }
                 return;
             }
             _ if command == "toggle" || command == "show" => {} // not running: start it
             _ => {
-                eprintln!("NebulaKeys is not running");
+                eprintln!("PKBoard is not running");
                 std::process::exit(1);
             }
         }
@@ -215,10 +228,11 @@ fn main() {
     // Not running yet. --show and --toggle both ask for the keyboard, so both
     // open it; with no option, it starts as it was left.
     if !config::greeter() && !kde_session() {
-        eprintln!("nebulakeys: NebulaKeys only runs on KDE Plasma on Wayland.");
-        eprintln!("Set NK_IGNORE_DESKTOP=1 to try anyway.");
+        eprintln!("pkboard: PKBoard only runs on KDE Plasma on Wayland.");
+        eprintln!("Set PKBOARD_IGNORE_DESKTOP=1 to try anyway.");
         std::process::exit(2);
     }
+    upgrade::take_over_at_start();
     let force_visible = matches!(command, Some("show" | "toggle"));
     if app::run(app::Mode::Keyboard { force_visible }) != app::End::Done {
         std::process::exit(1);

@@ -512,9 +512,14 @@ impl Predictor {
     }
 
     pub fn save(&mut self) {
-        if self.dirty && !crate::config::greeter() && self.write().is_ok() {
+        let waits = self.files().into_iter().any(|file| crate::upgrade::waits(file));
+        if self.dirty && !waits && !crate::config::greeter() && self.write().is_ok() {
             self.dirty = false;
         }
+    }
+
+    fn files(&self) -> [&PathBuf; 4] {
+        [&self.paths.learned, &self.paths.learned_next, &self.paths.learned_swipes, &self.paths.learned_writing]
     }
 
     fn write(&self) -> Result<(), String> {
@@ -529,8 +534,7 @@ impl Predictor {
         pairs.sort();
         let pairs: String = pairs.iter().map(|(a, b, c)| format!("{a} {b} {c}\n")).collect();
         let [swipes, writing] = self.corrections.each_ref().map(Corrections::text);
-        let paths = [&self.paths.learned, &self.paths.learned_next, &self.paths.learned_swipes, &self.paths.learned_writing];
-        for (path, text) in paths.into_iter().zip([words, pairs, swipes, writing]) {
+        for (path, text) in self.files().into_iter().zip([words, pairs, swipes, writing]) {
             crate::config::write_atomic(path, &text).map_err(|err| format!("{}: {err}", path.display()))?;
         }
         Ok(())
@@ -660,7 +664,7 @@ mod tests {
         // Still to be saved, so a later save tries again.
         assert!(p.dirty);
 
-        let dir = std::env::temp_dir().join(format!("nebulakeys-forget-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pkboard-forget-{}", std::process::id()));
         let mut p = Predictor::load(Paths {
             words: Some(data.join("words.txt")),
             hunspell: None,
@@ -789,7 +793,7 @@ mod tests {
 
     #[test]
     fn a_hunspell_dictionary_stands_in_and_use_ranks_it() {
-        let dir = std::env::temp_dir().join(format!("nebulakeys-dictionary-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pkboard-dictionary-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("xx.aff"), "SET UTF-8\nSFX A Y 1\nSFX A 0 en .\nPFX L Y 1\nPFX L 0 d' .\n").unwrap();
         fs::write(dir.join("xx.dic"), "3\nschön/A\nschule/AL\nschal\n").unwrap();
@@ -822,7 +826,7 @@ mod tests {
 
     #[test]
     fn a_word_you_added_is_like_any_other() {
-        let dir = std::env::temp_dir().join(format!("nebulakeys-added-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pkboard-added-{}", std::process::id()));
         let mut p = italian(&dir);
         let next = |p: &Predictor| (p.next_words("grazie", 5), p.next_words("po'", 5), p.suggest("a", Some("grazie"), 5));
         let before = next(&p);

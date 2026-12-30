@@ -11,10 +11,10 @@
 
 class QProcess;
 
-// The System Settings page for NebulaKeys. It edits the same plain
-// "key = value" config file the keyboard reads (~/.config/nebulakeys/config)
+// The System Settings page for PKBoard. It edits the same plain
+// "key = value" config file the keyboard reads (~/.config/pkboard/config)
 // and tells the running keyboard to reload it on save.
-class NebulaKeysModule : public KQuickConfigModule
+class PKBoardModule : public KQuickConfigModule
 {
     Q_OBJECT
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
@@ -39,9 +39,12 @@ class NebulaKeysModule : public KQuickConfigModule
     // The list could not be read, or the folder not opened, the last time.
     Q_PROPERTY(bool themesFailed READ themesFailed NOTIFY themesFailedChanged)
     Q_PROPERTY(bool themesFolderFailed READ themesFolderFailed NOTIFY themesFolderFailedChanged)
+    // NebulaKeys' settings are still to be moved here. A config written now
+    // would keep them out for good.
+    Q_PROPERTY(bool oldSettingsWait READ oldSettingsWait NOTIFY settingsChanged)
 
 public:
-    NebulaKeysModule(QObject *parent, const KPluginMetaData &data);
+    PKBoardModule(QObject *parent, const KPluginMetaData &data);
 
     QVariantMap settings() const;
     bool running() const;
@@ -57,6 +60,7 @@ public:
     QVariantList themes() const;
     bool themesFailed() const;
     bool themesFolderFailed() const;
+    bool oldSettingsWait() const;
 
     // Installed apps for the media-key editor's "app" type:
     // [{id, name, icon}] from the XDG applications dirs.

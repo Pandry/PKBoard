@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: MIT
  */
-#include "kcm_nebulakeys.h"
+#include "kcm_pkboard.h"
 
 #include <KConfigGroup>
 #include <KPluginFactory>
@@ -26,7 +26,7 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 
-K_PLUGIN_CLASS_WITH_JSON(NebulaKeysModule, "kcm_nebulakeys.json")
+K_PLUGIN_CLASS_WITH_JSON(PKBoardModule, "kcm_pkboard.json")
 
 namespace
 {
@@ -89,19 +89,19 @@ QVariantMap defaultSettings()
     };
 }
 
-// NebulaKeys installs where install.sh put it; find it there or on PATH.
+// PKBoard installs where install.sh put it; find it there or on PATH.
 QString binPath()
 {
-    const QString local = QDir::homePath() + QStringLiteral("/.local/bin/nebulakeys");
+    const QString local = QDir::homePath() + QStringLiteral("/.local/bin/pkboard");
     for (const QString &path : {local,
-                                QStringLiteral("/usr/local/bin/nebulakeys"),
-                                QStringLiteral("/usr/bin/nebulakeys")}) {
+                                QStringLiteral("/usr/local/bin/pkboard"),
+                                QStringLiteral("/usr/bin/pkboard")}) {
         if (QFile::exists(path)) {
             return path;
         }
     }
-    const QString onPath = QStandardPaths::findExecutable(QStringLiteral("nebulakeys"));
-    return onPath.isEmpty() ? QStringLiteral("nebulakeys") : onPath;
+    const QString onPath = QStandardPaths::findExecutable(QStringLiteral("pkboard"));
+    return onPath.isEmpty() ? QStringLiteral("pkboard") : onPath;
 }
 
 // What the keyboard program prints for `option`; empty if it fails.
@@ -199,15 +199,19 @@ bool hasTabletModeSwitch()
 }
 }
 
-NebulaKeysModule::NebulaKeysModule(QObject *parent, const KPluginMetaData &data)
+PKBoardModule::PKBoardModule(QObject *parent, const KPluginMetaData &data)
     : KQuickConfigModule(parent, data)
 {
     setButtons(Apply | Default);
 
+    // Settings from when this was NebulaKeys, if the keyboard hasn't been
+    // started since: move them before they are read, and before Apply writes.
+    askKeyboard(QStringLiteral("--move-old-data"));
+
     QProcess probe;
     probe.start(binPath(), {QStringLiteral("--version")});
     if (probe.waitForFinished(3000)) {
-        // "nebulakeys 0.5.8"
+        // "pkboard 0.5.8"
         m_version = QString::fromUtf8(probe.readAllStandardOutput()).trimmed().section(QLatin1Char(' '), -1);
     }
     if (m_version.isEmpty()) {
@@ -217,17 +221,22 @@ NebulaKeysModule::NebulaKeysModule(QObject *parent, const KPluginMetaData &data)
     load();
 }
 
-QString NebulaKeysModule::configPath() const
+QString PKBoardModule::configPath() const
 {
-    return xdgConfig() + QStringLiteral("/nebulakeys/config");
+    return xdgConfig() + QStringLiteral("/pkboard/config");
 }
 
-bool NebulaKeysModule::vibrateAvailable() const
+bool PKBoardModule::oldSettingsWait() const
+{
+    return !QFile::exists(configPath()) && QFile::exists(xdgConfig() + QStringLiteral("/nebulakeys/config"));
+}
+
+bool PKBoardModule::vibrateAvailable() const
 {
     return hasForceFeedback() || hasFeedbackd();
 }
 
-bool NebulaKeysModule::soundAvailable() const
+bool PKBoardModule::soundAvailable() const
 {
     for (const QString &name : {QStringLiteral("pw-play"), QStringLiteral("paplay"), QStringLiteral("aplay")}) {
         if (!QStandardPaths::findExecutable(name).isEmpty()) {
@@ -237,7 +246,7 @@ bool NebulaKeysModule::soundAvailable() const
     return false;
 }
 
-bool NebulaKeysModule::tabletModeAvailable() const
+bool PKBoardModule::tabletModeAvailable() const
 {
     // A real switch device answers it, and so does KWin's property — which
     // also covers the no-switch case (touchscreen present, no pointer).
@@ -251,34 +260,34 @@ bool NebulaKeysModule::tabletModeAvailable() const
     return kwin.isValid() && kwin.property("tabletModeAvailable").toBool();
 }
 
-bool NebulaKeysModule::touchAvailable() const
+bool PKBoardModule::touchAvailable() const
 {
     return hasTouchInput();
 }
 
-QString NebulaKeysModule::version() const
+QString PKBoardModule::version() const
 {
     return m_version;
 }
 
-QVariantMap NebulaKeysModule::settings() const
+QVariantMap PKBoardModule::settings() const
 {
     return m_settings;
 }
 
-bool NebulaKeysModule::running() const
+bool PKBoardModule::running() const
 {
-    const QString socket = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + QStringLiteral("/nebulakeys.sock");
+    const QString socket = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + QStringLiteral("/pkboard.sock");
     return QFile::exists(socket);
 }
 
-bool NebulaKeysModule::inputMethod() const
+bool PKBoardModule::inputMethod() const
 {
     const auto wayland = KSharedConfig::openConfig(QStringLiteral("kwinrc"))->group(QStringLiteral("Wayland"));
-    return wayland.readEntry(QStringLiteral("InputMethod"), QString()).endsWith(QStringLiteral("/nebulakeys.desktop"));
+    return wayland.readEntry(QStringLiteral("InputMethod"), QString()).endsWith(QStringLiteral("/pkboard.desktop"));
 }
 
-QMap<QString, QString> NebulaKeysModule::readConfig() const
+QMap<QString, QString> PKBoardModule::readConfig() const
 {
     QMap<QString, QString> values;
     QFile file(configPath());
@@ -300,7 +309,7 @@ QMap<QString, QString> NebulaKeysModule::readConfig() const
     return values;
 }
 
-void NebulaKeysModule::load()
+void PKBoardModule::load()
 {
     refreshThemes();
     m_settings = defaultSettings();
@@ -329,8 +338,15 @@ void NebulaKeysModule::load()
     Q_EMIT settingsChanged();
 }
 
-void NebulaKeysModule::save()
+void PKBoardModule::save()
 {
+    if (oldSettingsWait()) {
+        // The page shows the defaults: try the move again, and show what
+        // comes of it instead of saving them.
+        askKeyboard(QStringLiteral("--move-old-data"));
+        load();
+        return;
+    }
     QDir().mkpath(QFileInfo(configPath()).absolutePath());
     // What this page doesn't show (position, size, whether it was open) is
     // the keyboard's: keep what it saved last, not what was there when the
@@ -356,14 +372,14 @@ void NebulaKeysModule::save()
     sendCommand(QStringLiteral("--reload"));
 }
 
-void NebulaKeysModule::defaults()
+void PKBoardModule::defaults()
 {
     m_settings = defaultSettings();
     setNeedsSave(true);
     Q_EMIT settingsChanged();
 }
 
-void NebulaKeysModule::set(const QString &key, const QVariant &value)
+void PKBoardModule::set(const QString &key, const QVariant &value)
 {
     if (!m_settings.contains(key) || m_settings[key] == value) {
         return;
@@ -373,7 +389,7 @@ void NebulaKeysModule::set(const QString &key, const QVariant &value)
     Q_EMIT settingsChanged();
 }
 
-QVariantList NebulaKeysModule::appList() const
+QVariantList PKBoardModule::appList() const
 {
     // .desktop files under every XDG applications dir, first dir winning
     // on a duplicate id — the same precedence menus use.
@@ -420,22 +436,22 @@ QVariantList NebulaKeysModule::appList() const
     return out;
 }
 
-QVariantList NebulaKeysModule::themes() const
+QVariantList PKBoardModule::themes() const
 {
     return m_themes;
 }
 
-bool NebulaKeysModule::themesFailed() const
+bool PKBoardModule::themesFailed() const
 {
     return m_themesFailed;
 }
 
-bool NebulaKeysModule::themesFolderFailed() const
+bool PKBoardModule::themesFolderFailed() const
 {
     return m_themesFolderFailed;
 }
 
-void NebulaKeysModule::refreshThemes()
+void PKBoardModule::refreshThemes()
 {
     if (m_themesProbe) {
         return;
@@ -455,7 +471,7 @@ void NebulaKeysModule::refreshThemes()
     m_themesProbe->start(binPath(), {QStringLiteral("--themes")});
 }
 
-void NebulaKeysModule::takeThemes(const QString &answer)
+void PKBoardModule::takeThemes(const QString &answer)
 {
     m_themesProbe->deleteLater();
     m_themesProbe = nullptr;
@@ -481,7 +497,7 @@ void NebulaKeysModule::takeThemes(const QString &answer)
     }
 }
 
-void NebulaKeysModule::openThemesFolder()
+void PKBoardModule::openThemesFolder()
 {
     QString folder = askKeyboard(QStringLiteral("--themes-folder"));
     // Only the line end: a folder's name may end in a space.
@@ -496,7 +512,7 @@ void NebulaKeysModule::openThemesFolder()
     }
 }
 
-QString NebulaKeysModule::loginScreen() const
+QString PKBoardModule::loginScreen() const
 {
     QProcess probe;
     probe.start(binPath(), {QStringLiteral("--login-screen-status")});
@@ -509,11 +525,11 @@ QString NebulaKeysModule::loginScreen() const
     return QStringLiteral("unsupported");
 }
 
-void NebulaKeysModule::setLoginScreen(bool on)
+void PKBoardModule::setLoginScreen(bool on)
 {
     static const QString helper = [] {
-        for (const QString &path : {QStringLiteral("/usr/libexec/nebulakeys-login-screen"),
-                                    QStringLiteral("/usr/local/libexec/nebulakeys-login-screen")}) {
+        for (const QString &path : {QStringLiteral("/usr/libexec/pkboard-login-screen"),
+                                    QStringLiteral("/usr/local/libexec/pkboard-login-screen")}) {
             if (QFile::exists(path)) {
                 return path;
             }
@@ -534,7 +550,7 @@ void NebulaKeysModule::setLoginScreen(bool on)
     process->start(QStringLiteral("pkexec"), {helper, on ? QStringLiteral("on") : QStringLiteral("off")});
 }
 
-void NebulaKeysModule::sendCommand(const QString &command)
+void PKBoardModule::sendCommand(const QString &command)
 {
     const QString bin = binPath();
     if (QFile::exists(bin)) {
@@ -542,7 +558,7 @@ void NebulaKeysModule::sendCommand(const QString &command)
     }
 }
 
-void NebulaKeysModule::forgetLearned()
+void PKBoardModule::forgetLearned()
 {
     // It asks a running keyboard, or clears the files itself. The socket
     // can outlive the keyboard, so running() can't decide this.
@@ -554,11 +570,11 @@ void NebulaKeysModule::forgetLearned()
         ? qEnvironmentVariable("XDG_DATA_HOME")
         : QDir::homePath() + QStringLiteral("/.local/share");
     // Every language's: learned.txt, learned.it.txt, learned_next.txt...
-    QDir dir(base + QStringLiteral("/nebulakeys"));
+    QDir dir(base + QStringLiteral("/pkboard"));
     const QStringList files = dir.entryList({QStringLiteral("learned.*txt"), QStringLiteral("learned_next.*txt"), QStringLiteral("learned_swipes.*txt"), QStringLiteral("learned_writing.*txt")}, QDir::Files | QDir::Hidden);
     for (const QString &file : files) {
         dir.remove(file);
     }
 }
 
-#include "kcm_nebulakeys.moc"
+#include "kcm_pkboard.moc"

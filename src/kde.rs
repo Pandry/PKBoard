@@ -22,7 +22,7 @@ pub fn watch_layout(tx: Sender<Msg>) {
                 Ok(true) => break, // the keyboard has quit
                 Ok(false) => {}    // the signal stream ended
                 Err(err) if !logged => {
-                    eprintln!("nebulakeys: not tracking KDE layout switches yet ({err}); trying again");
+                    eprintln!("pkboard: not tracking KDE layout switches yet ({err}); trying again");
                     logged = true;
                 }
                 Err(_) => {}
@@ -63,7 +63,7 @@ pub fn next_layout() {
             proxy.call("switchToNextLayout", &())
         })();
         if let Err(err) = result {
-            eprintln!("nebulakeys: could not switch the keyboard layout ({err})");
+            eprintln!("pkboard: could not switch the keyboard layout ({err})");
         }
     });
 }
@@ -104,7 +104,7 @@ pub fn watch_screen_lock(tx: Sender<Msg>) {
                 Ok(true) => break, // the keyboard has quit
                 Ok(false) => {}    // the signal stream ended
                 Err(err) if !logged => {
-                    eprintln!("nebulakeys: not following the screen lock yet ({err}); trying again");
+                    eprintln!("pkboard: not following the screen lock yet ({err}); trying again");
                     logged = true;
                 }
                 Err(_) => {}
@@ -148,7 +148,7 @@ pub fn watch_tablet_mode(tx: Sender<Msg>) {
                 Ok(true) => break, // the keyboard has quit
                 Ok(false) => {}    // the signal stream ended
                 Err(err) if !logged => {
-                    eprintln!("nebulakeys: not tracking tablet mode yet ({err}); trying again");
+                    eprintln!("pkboard: not tracking tablet mode yet ({err}); trying again");
                     logged = true;
                 }
                 Err(_) => {}
@@ -190,7 +190,7 @@ pub fn watch_virtual_keyboard(tx: Sender<Msg>) {
                 Ok(true) => break, // the keyboard has quit
                 Ok(false) => {}    // the signal stream ended
                 Err(err) if !logged => {
-                    eprintln!("nebulakeys: not tracking the virtual keyboard state yet ({err}); trying again");
+                    eprintln!("pkboard: not tracking the virtual keyboard state yet ({err}); trying again");
                     logged = true;
                 }
                 Err(_) => {}
@@ -244,7 +244,7 @@ pub fn watch_clipboard(tx: Sender<Msg>) {
                 Ok(true) => break, // the keyboard has quit
                 Ok(false) => {}    // the signal stream ended
                 Err(err) if !logged => {
-                    eprintln!("nebulakeys: not watching the clipboard yet ({err}); trying again");
+                    eprintln!("pkboard: not watching the clipboard yet ({err}); trying again");
                     logged = true;
                 }
                 Err(_) => {}
@@ -303,7 +303,7 @@ pub fn fetch_clipboard_items(tx: Sender<Msg>) {
             Ok(items) => {
                 let _ = tx.send(Msg::ClipboardMenu(items));
             }
-            Err(err) => eprintln!("nebulakeys: couldn't read the clipboard history ({err})"),
+            Err(err) => eprintln!("pkboard: couldn't read the clipboard history ({err})"),
         }
     });
 }
@@ -314,16 +314,16 @@ pub fn open_clipboard_menu() {
     std::thread::spawn(|| {
         let conn = match zbus::blocking::Connection::session() {
             Ok(conn) => conn,
-            Err(err) => return eprintln!("nebulakeys: no session bus for the clipboard menu ({err})"),
+            Err(err) => return eprintln!("pkboard: no session bus for the clipboard menu ({err})"),
         };
         match zbus::blocking::Proxy::new(&conn, "org.kde.klipper", "/klipper", "org.kde.klipper.klipper") {
             Ok(proxy) => {
                 let result: zbus::Result<()> = proxy.call("showKlipperPopupMenu", &());
                 if let Err(err) = result {
-                    eprintln!("nebulakeys: the clipboard menu didn't open ({err})");
+                    eprintln!("pkboard: the clipboard menu didn't open ({err})");
                 }
             }
-            Err(err) => eprintln!("nebulakeys: Klipper didn't answer ({err})"),
+            Err(err) => eprintln!("pkboard: Klipper didn't answer ({err})"),
         }
     });
 }
@@ -406,7 +406,7 @@ pub fn ask_will_show_on_active(tx: Sender<Msg>, serial: u64) {
 pub fn watch_color_scheme(tx: Sender<Msg>) {
     std::thread::spawn(move || {
         if let Err(err) = run_color_scheme(&tx) {
-            eprintln!("nebulakeys: not following the system color scheme ({err})");
+            eprintln!("pkboard: not following the system color scheme ({err})");
         }
     });
 }
@@ -491,11 +491,11 @@ fn settings_plugin_root(home: Option<std::path::PathBuf>) -> Option<std::path::P
     let own = user.into_iter().chain([std::path::PathBuf::from("/usr/local")]);
     own.flat_map(|prefix| [prefix.join("lib64/plugins"), prefix.join("lib/plugins")])
         .chain(["/usr/lib64/qt6/plugins".into(), "/usr/lib/qt6/plugins".into()])
-        .find(|dir| dir.join("plasma/kcms/systemsettings/kcm_nebulakeys.so").exists())
+        .find(|dir| dir.join("plasma/kcms/systemsettings/kcm_pkboard.so").exists())
 }
 
 /// Open System Settings on our page (the gear on the panel, the tray item).
-/// `systemsettings kcm_nebulakeys` is the usual path; kcmshell6 is the fallback.
+/// `systemsettings kcm_pkboard` is the usual path; kcmshell6 is the fallback.
 /// `token` is an xdg_activation token minted from the press that asked for
 /// this: KWin then brings the window forward, even one that is already open
 /// (KDBusService forwards the token to the running instance).
@@ -510,7 +510,7 @@ pub fn open_settings(token: Option<String>) {
     let plugin_root = settings_plugin_root(std::env::var_os("HOME").map(Into::into));
     let command = |program: &str| {
         let mut cmd = std::process::Command::new(program);
-        cmd.arg("kcm_nebulakeys");
+        cmd.arg("kcm_pkboard");
         if let Some(root) = &plugin_root {
             let mut path = root.clone().into_os_string();
             if let Some(existing) = std::env::var_os("QT_PLUGIN_PATH") {
@@ -557,11 +557,11 @@ fn send_notification(summary: String, body: String, timeout_ms: i32) {
             )?;
             // Naming the desktop file lets Plasma keep the notification in its
             // history; without it, a missed one is gone.
-            let hints = std::collections::HashMap::from([("desktop-entry", zbus::zvariant::Value::from("nebulakeys"))]);
-            proxy.call("Notify", &("NebulaKeys", 0u32, "input-keyboard-virtual", &summary, &body, Vec::<&str>::new(), hints, timeout_ms))
+            let hints = std::collections::HashMap::from([("desktop-entry", zbus::zvariant::Value::from("pkboard"))]);
+            proxy.call("Notify", &("PKBoard", 0u32, "input-keyboard-virtual", &summary, &body, Vec::<&str>::new(), hints, timeout_ms))
         })();
         if let Err(err) = result {
-            eprintln!("nebulakeys: could not show a notification ({err})");
+            eprintln!("pkboard: could not show a notification ({err})");
         }
     });
 }
@@ -578,7 +578,7 @@ fn spawn_detached(program: &str, args: &[&str]) -> bool {
             true
         }
         Err(err) => {
-            eprintln!("nebulakeys: could not run {program}: {err}");
+            eprintln!("pkboard: could not run {program}: {err}");
             false
         }
     }
@@ -615,7 +615,7 @@ pub fn relaunch_input_method() -> bool {
     let Some(exe) = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())) else {
         return false;
     };
-    let owned = std::path::Path::new(&im).file_name().is_some_and(|name| name == "nebulakeys.desktop")
+    let owned = std::path::Path::new(&im).file_name().is_some_and(|name| name == "pkboard.desktop")
         && std::fs::read_to_string(&im).is_ok_and(|text| {
             text.contains("X-KDE-Wayland-VirtualKeyboard=true") && text.lines().any(|line| line.starts_with("Exec=") && line.contains(&exe))
         });
@@ -655,7 +655,7 @@ pub fn spawn_app(id: &str) {
             return;
         }
     }
-    eprintln!("nebulakeys: no launcher found for app {id}");
+    eprintln!("pkboard: no launcher found for app {id}");
 }
 
 #[cfg(test)]
@@ -665,11 +665,11 @@ mod tests {
     #[test]
     fn the_settings_page_is_found_in_lib_and_lib64() {
         for lib in ["lib", "lib64"] {
-            let home = std::env::temp_dir().join(format!("nebulakeys-kcm-{}-{lib}", std::process::id()));
+            let home = std::env::temp_dir().join(format!("pkboard-kcm-{}-{lib}", std::process::id()));
             let root = home.join(".local").join(lib).join("plugins");
             let page = root.join("plasma/kcms/systemsettings");
             std::fs::create_dir_all(&page).unwrap();
-            std::fs::write(page.join("kcm_nebulakeys.so"), "").unwrap();
+            std::fs::write(page.join("kcm_pkboard.so"), "").unwrap();
             let found = settings_plugin_root(Some(home.clone()));
             std::fs::remove_dir_all(&home).unwrap();
             assert_eq!(found, Some(root));

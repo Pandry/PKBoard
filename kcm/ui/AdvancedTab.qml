@@ -96,7 +96,7 @@ ColumnLayout {
         visible: kcm.loginScreen !== "unsupported"
 
         FormCard.FormCheckDelegate {
-            text: i18n("Use NebulaKeys on the login screen")
+            text: i18n("Use PKBoard on the login screen")
             description: i18n("Type your password on a touch screen before signing in. Nothing typed there is ever learned.")
             enabled: kcm.loginScreen === "enabled" || kcm.loginScreen === "disabled"
             checked: kcm.loginScreen === "enabled"

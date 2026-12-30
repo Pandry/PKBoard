@@ -322,7 +322,7 @@ mod tests {
     /// Languages with made-up lists, as (code, words, next words). One without
     /// counts has only a dictionary.
     fn made_up(name: &str, parts: &[(&str, &str, &str)]) -> Vocabulary {
-        let dir = std::env::temp_dir().join(format!("nebulakeys-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pkboard-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = |name: String, text: &str| {
             std::fs::write(dir.join(&name), text).unwrap();
@@ -436,15 +436,15 @@ mod tests {
     }
 
     /// What the program makes of each sample: how many ms it took, the words,
-    /// and what else each could be. NK_INK is a file of samples, NK_LANGUAGES
-    /// such as "en it", and NK_MODEL a network other than the built-in one.
+    /// and what else each could be. PKBOARD_INK is a file of samples, PKBOARD_LANGUAGES
+    /// such as "en it", and PKBOARD_MODEL a network other than the built-in one.
     #[test]
     #[ignore = "a measurement, not a check"]
     fn handwriting_readings() {
         let setting = |name| std::env::var(name).ok();
-        let ink = std::fs::read_to_string(setting("NK_INK").unwrap()).unwrap();
-        let reader = setting("NK_MODEL").map_or_else(Reader::new, |path| Reader::load(&std::fs::read(path).unwrap())).unwrap();
-        let languages = setting("NK_LANGUAGES").unwrap();
+        let ink = std::fs::read_to_string(setting("PKBOARD_INK").unwrap()).unwrap();
+        let reader = setting("PKBOARD_MODEL").map_or_else(Reader::new, |path| Reader::load(&std::fs::read(path).unwrap())).unwrap();
+        let languages = setting("PKBOARD_LANGUAGES").unwrap();
         let words = vocabulary(&languages.split(' ').collect::<Vec<_>>(), Path::new("/nonexistent"));
         for (_, strokes) in crate::handwriting::tests::samples(&ink) {
             let begun = std::time::Instant::now();
@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn words_are_learned_in_every_language_that_has_them() {
-        let dir = std::env::temp_dir().join(format!("nebulakeys-vocabulary-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pkboard-vocabulary-{}", std::process::id()));
         let mut words = vocabulary(&["en", "it"], &dir);
         for word in ["world", "l'acqua", "come", "xqzzyv"] {
             words.learn(word);
@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn regions_share_what_was_learned() {
-        let dir = std::env::temp_dir().join(format!("nebulakeys-regions-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pkboard-regions-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("list"), "gut 5\nservus 5\n").unwrap();
         let [germany, austria] = ["de_DE", "de_AT"].map(|code| Language::of_locale(code).unwrap());

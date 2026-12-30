@@ -83,7 +83,7 @@ impl CurrentTheme {
         self.stamp = stamp(&self.folders, name);
         self.empty = false;
         self.look = find(&self.folders, name).unwrap_or_else(|| {
-            eprintln!("nebulakeys: no usable theme called {name:?}; using dark");
+            eprintln!("pkboard: no usable theme called {name:?}; using dark");
             Look::Fixed(DARK)
         });
     }
@@ -159,7 +159,7 @@ fn find(folders: &[PathBuf], name: &str) -> Option<Look> {
     if name == SYSTEM_COLORS || name == OLD_SYSTEM {
         return Some(Look::SystemColors);
     }
-    let file = read_theme(folders, name, |message| eprintln!("nebulakeys: {message}"));
+    let file = read_theme(folders, name, |message| eprintln!("pkboard: {message}"));
     file.map(|file| file.palette).or_else(|| built_in(name).map(|theme| theme.palette)).map(Look::Fixed)
 }
 
@@ -256,7 +256,7 @@ mod tests {
 
     impl Folders {
         fn new(test: &str) -> Self {
-            let root = std::env::temp_dir().join(format!("nebulakeys-themes-{test}-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("pkboard-themes-{test}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
             for name in ["user", "system"] {
                 fs::create_dir_all(root.join(name)).unwrap();

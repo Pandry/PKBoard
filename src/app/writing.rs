@@ -28,7 +28,7 @@ pub(super) struct Writing {
 /// For tests/smoke.py: words aren't read as long as the file that this names
 /// is there, so that it can do things in the meantime.
 fn wait_for_test() {
-    if let Some(file) = std::env::var_os("NK_READ_HOLD") {
+    if let Some(file) = std::env::var_os("PKBOARD_READ_HOLD") {
         while std::path::Path::new(&file).exists() {
             std::thread::sleep(Duration::from_millis(5));
         }

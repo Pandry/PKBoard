@@ -1,12 +1,12 @@
 [package]
-name = "nebulakeys"
+name = "pkboard"
 version = "0.7.10"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
 authors = ["GraphicHealer", "dlnkd"]
 description = "A small, fast on-screen keyboard for KDE Plasma on Wayland, for mouse and touch"
-repository = "https://github.com/GraphicHealer/NebulaKeys"
+repository = "https://github.com/Pandry/PKBoard"
 
 [dependencies]
 evdev = "0.13.2"

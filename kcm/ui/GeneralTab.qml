@@ -162,7 +162,7 @@ ColumnLayout {
         }
         FormCard.FormTextDelegate {
             visible: !kcm.running
-            text: i18n("NebulaKeys isn't running — settings apply the next time it starts.")
+            text: i18n("PKBoard isn't running — settings apply the next time it starts.")
         }
         FormCard.FormTextDelegate {
             text: i18n("Version")

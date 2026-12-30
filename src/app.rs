@@ -152,7 +152,7 @@ enum TutorialBtn {
 const TUTORIAL: &[TutorialStep] = &[
     TutorialStep {
         anchor: TutorialAnchor::Float,
-        title: "Welcome to NebulaKeys",
+        title: "Welcome to PKBoard",
         body: "A quick tour of the unusual bits — everything else works like any touch keyboard.",
     },
     TutorialStep {
@@ -198,7 +198,7 @@ const TUTORIAL: &[TutorialStep] = &[
     TutorialStep {
         anchor: TutorialAnchor::Float,
         title: "That's the tour",
-        body: "All of this and more is in System Settings → NebulaKeys. Happy typing.",
+        body: "All of this and more is in System Settings → PKBoard. Happy typing.",
     },
 ];
 
@@ -699,7 +699,7 @@ pub struct App {
 struct ImData;
 struct ImContextData;
 
-/// User data for protocol objects that send no events NebulaKeys needs.
+/// User data for protocol objects that send no events PKBoard needs.
 struct ProtocolData;
 
 impl Dispatch2<OrgKdeKwinFakeInput, App> for ProtocolData {
@@ -956,7 +956,7 @@ pub fn run(mode: Mode) -> End {
     let conn = match Connection::connect_to_env() {
         Ok(conn) => conn,
         Err(err) => {
-            eprintln!("nebulakeys: cannot connect to a Wayland compositor ({err}). It runs in a KDE Plasma Wayland session.");
+            eprintln!("pkboard: cannot connect to a Wayland compositor ({err}). It runs in a KDE Plasma Wayland session.");
             return End::Failed;
         }
     };
@@ -968,7 +968,7 @@ pub fn run(mode: Mode) -> End {
 
     let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor");
     let Ok(layer_shell) = LayerShell::bind(&globals, &qh) else {
-        eprintln!("nebulakeys: this compositor lacks layer-shell (zwlr_layer_shell_v1); KWin 6 has it.");
+        eprintln!("pkboard: this compositor lacks layer-shell (zwlr_layer_shell_v1); KWin 6 has it.");
         return End::Failed;
     };
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
@@ -976,7 +976,7 @@ pub fn run(mode: Mode) -> End {
     let input_method = if keyboard { globals.bind::<ZwpInputMethodV1, App, ImData>(&qh, 1..=1, ImData).ok() } else { None };
     if keyboard {
         eprintln!(
-            "nebulakeys: input method {}",
+            "pkboard: input method {}",
             if input_method.is_some() { "available (launched by KWin)" } else { "not available; sending all text as key presses" }
         );
     }
@@ -985,7 +985,7 @@ pub fn run(mode: Mode) -> End {
     // Key presses through KWin, without /dev/uinput (see keys.rs).
     let fake_input = if keyboard { globals.bind::<OrgKdeKwinFakeInput, App, ProtocolData>(&qh, 4..=5, ProtocolData).ok() } else { None };
     if keyboard {
-        eprintln!("nebulakeys: key presses through {}", if fake_input.is_some() { "KWin fake input" } else { "/dev/uinput" });
+        eprintln!("pkboard: key presses through {}", if fake_input.is_some() { "KWin fake input" } else { "/dev/uinput" });
     }
 
     // A stray start — a menu click or a manual run, no WAYLAND_SOCKET —
@@ -1052,7 +1052,7 @@ pub fn run(mode: Mode) -> End {
     // Rendering uses the plain dictionary, never words learned from your typing.
     let mut predictor = Predictor::load(word_files::paths(language::ENGLISH, keyboard));
     if predictor.is_empty() {
-        eprintln!("nebulakeys: no words.txt found; suggestions disabled");
+        eprintln!("pkboard: no words.txt found; suggestions disabled");
     }
     predictor.set_use_learned(config.learning);
     let personal = PersonalWords::load((keyboard && !crate::config::greeter()).then(|| data_dir().join("personal.txt")));
@@ -1253,8 +1253,8 @@ pub fn run(mode: Mode) -> End {
         // works through the input method, but Enter, Backspace and the rest
         // silently wouldn't, and the log is somewhere nobody looks.
         kde::alert(
-            "NebulaKeys can't send key presses",
-            "KWin didn't allow its fake-input protocol and /dev/uinput isn't accessible, so Enter, Backspace, arrows, Tab, Esc and shortcuts won't work. In the NebulaKeys folder, run: ./install/install.sh --udev. The keys work right after, without logging out.",
+            "PKBoard can't send key presses",
+            "KWin didn't allow its fake-input protocol and /dev/uinput isn't accessible, so Enter, Backspace, arrows, Tab, Esc and shortcuts won't work. In the PKBoard folder, run: ./install/install.sh --udev. The keys work right after, without logging out.",
         );
     }
 
@@ -1263,12 +1263,12 @@ pub fn run(mode: Mode) -> End {
         let dispatched = event_loop.dispatch(None, &mut app);
         // Not among `dispatched`'s errors, and nothing works after it.
         if let Some(err) = app.conn.protocol_error() {
-            eprintln!("nebulakeys: the compositor reported a protocol error: {err}");
+            eprintln!("pkboard: the compositor reported a protocol error: {err}");
             end = End::Rejected;
             break;
         }
         if let Err(err) = dispatched {
-            eprintln!("nebulakeys: event loop error: {err}");
+            eprintln!("pkboard: event loop error: {err}");
             break;
         }
         if app.config_dirty && app.drag.is_none() {
@@ -1298,15 +1298,15 @@ fn render_to_file(app: &mut App, event_loop: &mut EventLoop<App>, path: &str, wo
         }
     }
     if app.keymap.is_none() {
-        eprintln!("nebulakeys: no keymap received; can't render labels");
+        eprintln!("pkboard: no keymap received; can't render labels");
         return false;
     }
     app.config.width = 1000;
     app.config.height = layout::proportional_height(1000.0, app.config.function_row, app.config.split).round() as u32;
     app.typing.set_word(word);
     app.update_suggestions();
-    // NK_TOUR_STEP=N renders the tour's card N — for docs screenshots.
-    if let Ok(step) = std::env::var("NK_TOUR_STEP") {
+    // PKBOARD_TOUR_STEP=N renders the tour's card N — for docs screenshots.
+    if let Ok(step) = std::env::var("PKBOARD_TOUR_STEP") {
         app.tutorial = step.parse().ok();
         app.layout_hits();
         app.tutorial_skip_missing();
@@ -1316,11 +1316,11 @@ fn render_to_file(app: &mut App, event_loop: &mut EventLoop<App>, path: &str, wo
     app.paint(&mut pixmap.as_mut(), 1.0);
     match pixmap.save_png(path) {
         Ok(()) => {
-            eprintln!("nebulakeys: wrote {path} ({}x{})", app.config.width, app.config.height);
+            eprintln!("pkboard: wrote {path} ({}x{})", app.config.width, app.config.height);
             true
         }
         Err(err) => {
-            eprintln!("nebulakeys: could not write {path}: {err}");
+            eprintln!("pkboard: could not write {path}: {err}");
             false
         }
     }
@@ -1357,9 +1357,9 @@ impl App {
                 self.reset_field();
                 // This language's, then every other's.
                 let forgot = self.vocabulary.forget();
-                if let Err(err) = forgot.and(predict::forget_files(&data_dir())) {
+                if let Err(err) = forgot.and(crate::upgrade::in_data_dirs(predict::forget_files)) {
                     kde::alert(
-                        "NebulaKeys couldn't forget everything",
+                        "PKBoard couldn't forget everything",
                         format!("It couldn't clear {err}. It will try again the next time it saves."),
                     );
                 }
@@ -1588,7 +1588,7 @@ impl App {
             Msg::Dictionaries(loaded) => {
                 for (language, mut words) in loaded {
                     if words.is_empty() {
-                        eprintln!("nebulakeys: no words for {}: its list is empty or damaged", language.name());
+                        eprintln!("pkboard: no words for {}: its list is empty or damaged", language.name());
                         self.wordless.push(language);
                         continue;
                     }
@@ -1933,7 +1933,7 @@ impl App {
                     viewporter.get_viewport(&surface, &self.qh, ProtocolData),
                 ));
             }
-            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("nebulakeys"), None);
+            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("pkboard"), None);
             layer.set_exclusive_zone(-1);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             self.layer = Some(layer);
@@ -2447,7 +2447,7 @@ impl App {
         let missing: Vec<Language> = choice.languages.iter().copied().filter(|language| !self.vocabulary.has(*language)).collect();
         if !missing.is_empty() || choice.languages.len() != self.languages.len() {
             let codes: Vec<&str> = choice.languages.iter().map(|language| language.code).collect();
-            eprintln!("nebulakeys: languages: {}, chosen by {}", codes.join(", "), choice.source);
+            eprintln!("pkboard: languages: {}, chosen by {}", codes.join(", "), choice.source);
             // Half a word in one language may be none in the others.
             self.reset_field();
         }
@@ -2547,7 +2547,7 @@ impl App {
         let Some((typed, Around { before, .. })) = typed.into_iter().find(|(word, _)| *word == shown.word) else { return };
         let word = typed[self.vocabulary.joined(&typed).len()..].to_string();
         if let Err(err) = self.personal.add(&word, &before) {
-            eprintln!("nebulakeys: could not save your own words: {err}");
+            eprintln!("pkboard: could not save your own words: {err}");
         }
         self.vocabulary.set_personal(self.personal.words());
     }
@@ -2558,8 +2558,10 @@ impl App {
         self.vocabulary.set_personal(self.personal.words());
         self.vocabulary.unlearn(word);
         self.vocabulary.save();
-        if let Err(err) = removed.map_err(|err| err.to_string()).and(predict::unlearn_in_files(&data_dir(), word)) {
-            eprintln!("nebulakeys: could not remove a word of yours from disk: {err}");
+        if let Err(err) =
+            removed.map_err(|err| err.to_string()).and(crate::upgrade::in_data_dirs(|dir| predict::unlearn_in_files(dir, word)))
+        {
+            eprintln!("pkboard: could not remove a word of yours from disk: {err}");
         }
         self.update_suggestions();
     }
@@ -2569,7 +2571,7 @@ impl App {
         match self.personal.reload() {
             Ok(true) => self.vocabulary.set_personal(self.personal.words()),
             Ok(false) => {}
-            Err(err) => eprintln!("nebulakeys: could not read your own words: {err}"),
+            Err(err) => eprintln!("pkboard: could not read your own words: {err}"),
         }
     }
 
@@ -3717,9 +3719,9 @@ impl App {
             self.tutorial_want = false;
             self.start_tutorial();
         }
-        // The smoke harness clicks real hit geometry: `NK_HIT_DUMP` names
+        // The smoke harness clicks real hit geometry: `PKBOARD_HIT_DUMP` names
         // a file that gets one `name cx cy` line per live hit rect.
-        if let Some(dump) = std::env::var_os("NK_HIT_DUMP") {
+        if let Some(dump) = std::env::var_os("PKBOARD_HIT_DUMP") {
             self.dump_hits(std::path::Path::new(&dump));
         }
     }
@@ -4015,7 +4017,7 @@ impl App {
             None => match SlotPool::new((pw * ph * 4) as usize, &self.shm) {
                 Ok(pool) => pool,
                 Err(err) => {
-                    eprintln!("nebulakeys: shm pool: {err}");
+                    eprintln!("pkboard: shm pool: {err}");
                     return;
                 }
             },
@@ -5405,7 +5407,7 @@ impl App {
         {
             token.set_serial(self.press_serial, seat);
         }
-        token.set_app_id("nebulakeys".to_string());
+        token.set_app_id("pkboard".to_string());
         if let Some(surface) = self.surface() {
             token.set_surface(&surface);
         }
@@ -6636,7 +6638,7 @@ impl KeyboardHandler for App {
                 self.update_languages();
                 self.refresh_rows();
             }
-            None => eprintln!("nebulakeys: could not parse the system keymap"),
+            None => eprintln!("pkboard: could not parse the system keymap"),
         }
         self.dirty = true;
     }

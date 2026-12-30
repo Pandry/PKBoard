@@ -1,7 +1,7 @@
-Source: nebulakeys
+Source: pkboard
 Section: utils
 Priority: optional
-Maintainer: GraphicHealer
+Maintainer: Pandry
 Build-Depends: debhelper-compat (= 13),
  breeze-icon-theme,
  cmake,
@@ -15,16 +15,19 @@ Build-Depends: debhelper-compat (= 13),
  libkf6coreaddons-dev,
  libkf6i18n-dev
 Standards-Version: 4.7.0
-Homepage: https://graphichealer.com/NebulaKeys/
-Vcs-Browser: https://github.com/GraphicHealer/NebulaKeys
-Vcs-Git: https://github.com/GraphicHealer/NebulaKeys.git
+Homepage: https://github.com/Pandry/PKBoard
+Vcs-Browser: https://github.com/Pandry/PKBoard
+Vcs-Git: https://github.com/Pandry/PKBoard.git
 
-Package: nebulakeys
+Package: pkboard
 Architecture: any
 Depends: ${misc:Depends}, ${shlibs:Depends},
  plasma-workspace,
  kwin | kwin-wayland,
  libwayland-client0
+Provides: nebulakeys (= ${binary:Version})
+Conflicts: nebulakeys
+Replaces: nebulakeys
 Description: On-screen keyboard for KDE Plasma on Wayland
  A small, fast on-screen keyboard for KDE Plasma on Wayland — built for
  touch screens and thumb typing, works with a mouse too. It registers as

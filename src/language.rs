@@ -141,9 +141,9 @@ impl Language {
 }
 
 /// Where distributions, and users without root, put Hunspell dictionaries.
-/// `NK_HUNSPELL` names one folder to use instead, for tests.
+/// `PKBOARD_HUNSPELL` names one folder to use instead, for tests.
 fn hunspell_dirs() -> Vec<PathBuf> {
-    if let Some(dir) = std::env::var_os("NK_HUNSPELL") {
+    if let Some(dir) = std::env::var_os("PKBOARD_HUNSPELL") {
         return vec![dir.into()];
     }
     let own = crate::config::data_dir().parent().map(|data| data.join("hunspell"));
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn the_layouts_region_comes_first() {
-        let dir = std::env::temp_dir().join(format!("nebulakeys-hunspell-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pkboard-hunspell-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         for name in ["de_AT.dic", "de_AT.aff", "de_DE_frami.dic", "de_DE_frami.aff", "del_IN.dic", "del_IN.aff", "it_IT.dic"] {
             fs::write(dir.join(name), "").unwrap();

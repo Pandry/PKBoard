@@ -1,7 +1,7 @@
-/usr/share/nebulakeys/words.txt and words.it.txt are from FrequencyWords by Hermit Dave,
+/usr/share/pkboard/words.txt and words.it.txt are from FrequencyWords by Hermit Dave,
 licensed CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/
 
-/usr/share/nebulakeys/next.txt and next.it.txt were made from Tatoeba (https://tatoeba.org),
+/usr/share/pkboard/next.txt and next.it.txt were made from Tatoeba (https://tatoeba.org),
 licensed CC BY 2.0 FR: https://creativecommons.org/licenses/by/2.0/fr/deed.en
 
 The handwriting network in the program was trained on two collections, which were

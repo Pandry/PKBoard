@@ -56,7 +56,7 @@ impl PersonalWords {
     pub fn load(path: Option<PathBuf>) -> Self {
         let mut personal = PersonalWords { path, words: Vec::new() };
         if let Err(err) = personal.reload() {
-            eprintln!("nebulakeys: could not read your own words: {err}");
+            eprintln!("pkboard: could not read your own words: {err}");
         }
         personal
     }
@@ -146,6 +146,9 @@ impl PersonalWords {
 
     fn write(&self, text: &[u8]) -> io::Result<()> {
         let Some(path) = &self.path else { return Ok(()) };
+        if crate::upgrade::waits(path) {
+            return Err(io::Error::other("your words from NebulaKeys have to be moved first. Log out and back in."));
+        }
         let path = linked(path);
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
@@ -241,7 +244,7 @@ mod tests {
         for word in ["ok", "Pandolfi", "rock'n'roll", "D'Angelo", "schöne", "мир", "McDonald"] {
             assert!(is_word(word), "{word}");
         }
-        for word in ["", "x", "'x", "B2B", "2026", "well-known", "a_b", "nebulakeys.org", "x@y", "''", "word'", "a''b", &"a".repeat(25)] {
+        for word in ["", "x", "'x", "B2B", "2026", "well-known", "a_b", "pkboard.org", "x@y", "''", "word'", "a''b", &"a".repeat(25)] {
             assert!(!is_word(word), "{word}");
         }
     }
@@ -275,7 +278,7 @@ mod tests {
         for before in ["", "a ", "a\n", "(", "«", "say \"", "Jean-", "a b-c-"] {
             assert!(stands_alone(before), "{before:?}");
         }
-        for before in ["https://", "nebulakeys.", "me@", "~/", "#", "4", "ls -", "--", "ab", "x4-", "a: b/"] {
+        for before in ["https://", "pkboard.", "me@", "~/", "#", "4", "ls -", "--", "ab", "x4-", "a: b/"] {
             assert!(!stands_alone(before), "{before:?}");
         }
         for after in ["", " world", "\nx", ".", ")", "?\" he", "-Luc"] {
@@ -304,7 +307,7 @@ mod tests {
 
     #[test]
     fn the_file_is_kept_as_it_was_edited() {
-        let dir = std::env::temp_dir().join(format!("nebulakeys-personal-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pkboard-personal-{}", std::process::id()));
         let path = dir.join("personal.txt");
         let read = || fs::read_to_string(&path).unwrap();
         let mut personal = PersonalWords::load(Some(path.clone()));
@@ -329,7 +332,7 @@ mod tests {
 
     #[test]
     fn what_cannot_be_read_is_never_lost() {
-        let dir = std::env::temp_dir().join(format!("nebulakeys-personal-bytes-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pkboard-personal-bytes-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("personal.txt");
         // A byte-order mark, and "Nicolò" in Latin-1.

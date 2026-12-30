@@ -18,22 +18,22 @@ mkdir -p "$work/SOURCES"
 # Source tarball shaped like the GitHub tag archive: <name>-<ver>/...
 git ls-files -z -c -o --exclude-standard |
     grep -zEv '^(kcm-build|debian)/' |
-    tar czf "$work/SOURCES/nebulakeys-$version.tar.gz" --null -T - \
-        --transform "s|^|nebulakeys-$version/|"
+    tar czf "$work/SOURCES/pkboard-$version.tar.gz" --null -T - \
+        --transform "s|^|pkboard-$version/|"
 
-podman run --rm --pull=missing -v "$work:/src:Z" -v "$here:/nebulakeys:Z" \
-    -v "$here/dist:/dist:Z" -v nebulakeys-cargo-registry:/root/.cargo/registry \
-    -w /nebulakeys "$image" bash -ec '
+podman run --rm --pull=missing -v "$work:/src:Z" -v "$here:/pkboard:Z" \
+    -v "$here/dist:/dist:Z" -v pkboard-cargo-registry:/root/.cargo/registry \
+    -w /pkboard "$image" bash -ec '
         dnf install -q -y rust cargo rpm-build cmake extra-cmake-modules \
             gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel \
             kf6-kcmutils-devel kf6-kconfig-devel kf6-kcoreaddons-devel \
             kf6-ki18n-devel libxkbcommon-devel breeze-icon-theme >/dev/null
         rpmdev-setuptree 2>/dev/null || mkdir -p ~/rpmbuild/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
         cp /src/SOURCES/*.tar.gz ~/rpmbuild/SOURCES/
-        cp /nebulakeys/packaging/rpm/nebulakeys.spec ~/rpmbuild/SPECS/
-        rpmbuild -ba ~/rpmbuild/SPECS/nebulakeys.spec
-        cp ~/rpmbuild/RPMS/*/nebulakeys-[0-9]*.rpm /dist/
+        cp /pkboard/packaging/rpm/pkboard.spec ~/rpmbuild/SPECS/
+        rpmbuild -ba ~/rpmbuild/SPECS/pkboard.spec
+        cp ~/rpmbuild/RPMS/*/pkboard-[0-9]*.rpm /dist/
     '
 
-rpm="$(ls -t dist/nebulakeys-"$version"-*.rpm | head -1)"
+rpm="$(ls -t dist/pkboard-"$version"-*.rpm | head -1)"
 echo "$rpm"

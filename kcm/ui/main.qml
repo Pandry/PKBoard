@@ -73,6 +73,14 @@ KCMUtils.SimpleKCM {
             ]
         }
 
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.smallSpacing
+            visible: kcm.oldSettingsWait
+            type: Kirigami.MessageType.Warning
+            text: i18n("Your settings from NebulaKeys haven't been moved to PKBoard yet, so changes here aren't saved. Log out and back in first.")
+        }
+
         Loader {
             id: loader
             Layout.fillWidth: true

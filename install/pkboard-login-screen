@@ -1,8 +1,8 @@
 #!/bin/bash
-# nebulakeys-login-screen on|off|status — run via pkexec from the
+# pkboard-login-screen on|off|status — run via pkexec from the
 # settings page or the first-run tour, or directly as root.
 #
-# Enables/disables NebulaKeys on Plasma Login Manager's greeter by
+# Enables/disables PKBoard on Plasma Login Manager's greeter by
 # writing/removing one systemd-user drop-in for the unit that starts
 # the greeter's KWin. The unit's own ExecStart is read at enable time
 # and only its --inputmethod argument is swapped; the previous value
@@ -13,15 +13,18 @@ set -euo pipefail
 unit="plasma-login-kwin_wayland.service"
 unit_file="/usr/lib/systemd/user/$unit"
 dropin_dir="/etc/systemd/user/$unit.d"
-dropin="$dropin_dir/nebulakeys.conf"
-state="/var/lib/nebulakeys/login-screen"
+dropin="$dropin_dir/pkboard.conf"
+state="/var/lib/pkboard/login-screen"
+# The same of NebulaKeys, as PKBoard was called before.
+old_dropin="$dropin_dir/nebulakeys.conf"
+old_state="/var/lib/nebulakeys/login-screen"
 
-die() { echo "nebulakeys-login-screen: $*" >&2; exit 1; }
+die() { echo "pkboard-login-screen: $*" >&2; exit 1; }
 
 # Packages put the binary in /usr/bin; install.sh --system in
 # /usr/local/bin. Either works for the greeter.
-nk_bin() {
-    for path in /usr/bin/nebulakeys /usr/local/bin/nebulakeys; do
+pkboard_bin() {
+    for path in /usr/bin/pkboard /usr/local/bin/pkboard; do
         [ -x "$path" ] && { echo "$path"; return; }
     done
     return 1
@@ -34,9 +37,9 @@ current_inputmethod() {
 status() {
     if [ ! -f "$unit_file" ]; then
         echo "unsupported"
-    elif ! nk_bin >/dev/null; then
+    elif ! pkboard_bin >/dev/null; then
         echo "needs-system-install"
-    elif [ -f "$dropin" ] && grep -q nebulakeys "$dropin"; then
+    elif [ -f "$dropin" ] && grep -q pkboard "$dropin"; then
         echo "enabled"
     else
         echo "disabled"
@@ -44,10 +47,32 @@ status() {
     return 0
 }
 
+# NebulaKeys' drop-in would start a program that is gone.
+remove_old() {
+    rm -f "$old_dropin" "$old_state"
+    rmdir --ignore-fail-on-non-empty "${old_state%/*}" 2>/dev/null || true
+}
+
+# What an administrator set up for NebulaKeys: the login screen's settings and
+# the themes for all users. Never over something that is there.
+move_old_settings() {
+    local pair from to
+    for pair in /etc/nebulakeys/config:/etc/pkboard/config \
+        /usr/local/share/nebulakeys/themes:/usr/local/share/pkboard/themes; do
+        from="${pair%:*}" to="${pair#*:}"
+        if [ ! -e "$from" ] || [ -e "$to" ]; then continue; fi
+        mkdir -p "${to%/*}"
+        mv -n "$from" "$to"
+        rmdir --ignore-fail-on-non-empty "${from%/*}" 2>/dev/null || true
+    done
+}
+
 enable() {
+    remove_old
+    move_old_settings
     [ -f "$unit_file" ] || die "no Plasma Login Manager greeter unit ($unit_file)"
     local bin
-    bin="$(nk_bin)" || die "needs a system install: no nebulakeys under /usr or /usr/local"
+    bin="$(pkboard_bin)" || die "needs a system install: no pkboard under /usr or /usr/local"
     local prev execstart
     prev="$(current_inputmethod)"
     [ -n "$prev" ] || die "could not read --inputmethod from $unit_file"
@@ -55,13 +80,13 @@ enable() {
     [ "$execstart" != "$(sed -n 's/^ExecStart=//p' "$unit_file" | head -1)" ] \
         || die "$unit_file has no --inputmethod argument to replace"
     install -Dm 0644 /dev/stdin "$dropin" <<EOF
-# NebulaKeys on the login screen. The previous --inputmethod was
+# PKBoard on the login screen. The previous --inputmethod was
 # '$prev' — removing this file restores the unit's packaged default.
-# nebulakeys: replaced --inputmethod '$prev'
+# pkboard: replaced --inputmethod '$prev'
 [Service]
 ExecStart=
 ExecStart=$execstart
-Environment=NK_GREETER=1
+Environment=PKBOARD_GREETER=1
 EOF
     install -Dm 0644 /dev/stdin "$state" <<EOF
 replaced=$prev
@@ -73,6 +98,7 @@ EOF
 disable() {
     local prev=""
     [ -f "$state" ] && prev="$(sed -n 's/^replaced=//p' "$state")"
+    remove_old
     rm -f "$dropin" "$state"
     rmdir --ignore-fail-on-non-empty "$dropin_dir" 2>/dev/null || true
     reload_greeter_manager
@@ -99,5 +125,5 @@ case "${1:-}" in
     on|enable) enable ;;
     off|disable) disable ;;
     status|"") status ;;
-    *) die "usage: nebulakeys-login-screen [on|off|status]" ;;
+    *) die "usage: pkboard-login-screen [on|off|status]" ;;
 esac

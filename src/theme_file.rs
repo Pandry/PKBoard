@@ -147,7 +147,7 @@ fn fit(text: Rgba, main: &[Rgba], other: &[Rgba], min: f32) -> Rgba {
 /// A file to start from: every key, with the colours of dark.
 pub fn example() -> String {
     let mut text = String::from(
-        "# A NebulaKeys theme. Copy this file, change the copy, and choose it under\n\
+        "# A PKBoard theme. Copy this file, change the copy, and choose it under\n\
          # Theme in the settings. Its file name, without .theme, is what the config\n\
          # file calls it. Lines that start with # are comments.\n\
          \n\

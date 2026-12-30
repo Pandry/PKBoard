@@ -824,24 +824,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nebulakeys"
-version = "0.7.10"
-dependencies = [
- "evdev",
- "fontdue",
- "freedesktop-icons",
- "ksni",
- "resvg",
- "smithay-client-toolkit",
- "tiny-skia",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-plasma",
- "xkbcommon 0.9.0",
- "zbus",
-]
-
-[[package]]
 name = "nix"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -917,6 +899,24 @@ dependencies = [
  "atomic-waker",
  "fastrand",
  "futures-io",
+]
+
+[[package]]
+name = "pkboard"
+version = "0.7.10"
+dependencies = [
+ "evdev",
+ "fontdue",
+ "freedesktop-icons",
+ "ksni",
+ "resvg",
+ "smithay-client-toolkit",
+ "tiny-skia",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
+ "xkbcommon 0.9.0",
+ "zbus",
 ]
 
 [[package]]

@@ -18,18 +18,18 @@ override_dh_auto_test:
 	cargo test --release --locked
 
 override_dh_auto_install:
-	install -Dm0755 target/release/nebulakeys debian/nebulakeys/usr/bin/nebulakeys
-	install -Dm0644 data/words.txt debian/nebulakeys/usr/share/nebulakeys/words.txt
-	install -Dm0644 data/words.it.txt debian/nebulakeys/usr/share/nebulakeys/words.it.txt
-	install -Dm0644 data/next.txt debian/nebulakeys/usr/share/nebulakeys/next.txt
-	install -Dm0644 data/next.it.txt debian/nebulakeys/usr/share/nebulakeys/next.it.txt
-	install -Dm0644 assets/emoji/*.svg -t debian/nebulakeys/usr/share/nebulakeys/emoji/
-	install -Dm0644 assets/emoji/NOTICE.txt debian/nebulakeys/usr/share/nebulakeys/emoji/NOTICE.txt
-	install -Dm0644 packaging/nebulakeys.desktop debian/nebulakeys/usr/share/applications/nebulakeys.desktop
-	install -Dm0755 install/nebulakeys-login-screen debian/nebulakeys/usr/libexec/nebulakeys-login-screen
-	install -Dm0644 install/com.graphichealer.NebulaKeys.policy debian/nebulakeys/usr/share/polkit-1/actions/com.graphichealer.NebulaKeys.policy
-	install -Dm0644 install/plasma-login-nebulakeys.conf debian/nebulakeys/usr/share/nebulakeys/plasma-login-nebulakeys.conf
-	install -Dm0644 install/70-nebulakeys-uinput.rules debian/nebulakeys/usr/lib/udev/rules.d/70-nebulakeys-uinput.rules
-	install -Dm0644 packaging/nebulakeys.metainfo.xml debian/nebulakeys/usr/share/metainfo/com.graphichealer.NebulaKeys.metainfo.xml
-	install -Dm0644 README.md debian/nebulakeys/usr/share/doc/nebulakeys/README.md
-	DESTDIR=debian/nebulakeys cmake --install kcm-build
+	install -Dm0755 target/release/pkboard debian/pkboard/usr/bin/pkboard
+	install -Dm0644 data/words.txt debian/pkboard/usr/share/pkboard/words.txt
+	install -Dm0644 data/words.it.txt debian/pkboard/usr/share/pkboard/words.it.txt
+	install -Dm0644 data/next.txt debian/pkboard/usr/share/pkboard/next.txt
+	install -Dm0644 data/next.it.txt debian/pkboard/usr/share/pkboard/next.it.txt
+	install -Dm0644 assets/emoji/*.svg -t debian/pkboard/usr/share/pkboard/emoji/
+	install -Dm0644 assets/emoji/NOTICE.txt debian/pkboard/usr/share/pkboard/emoji/NOTICE.txt
+	install -Dm0644 packaging/pkboard.desktop debian/pkboard/usr/share/applications/pkboard.desktop
+	install -Dm0755 install/pkboard-login-screen debian/pkboard/usr/libexec/pkboard-login-screen
+	install -Dm0644 install/io.github.pandry.PKBoard.policy debian/pkboard/usr/share/polkit-1/actions/io.github.pandry.PKBoard.policy
+	install -Dm0644 install/plasma-login-pkboard.conf debian/pkboard/usr/share/pkboard/plasma-login-pkboard.conf
+	install -Dm0644 install/70-pkboard-uinput.rules debian/pkboard/usr/lib/udev/rules.d/70-pkboard-uinput.rules
+	install -Dm0644 packaging/pkboard.metainfo.xml debian/pkboard/usr/share/metainfo/io.github.pandry.PKBoard.metainfo.xml
+	install -Dm0644 README.md debian/pkboard/usr/share/doc/pkboard/README.md
+	DESTDIR=debian/pkboard cmake --install kcm-build

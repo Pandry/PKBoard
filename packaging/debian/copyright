@@ -1,7 +1,8 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: NebulaKeys
-Upstream-Contact: GraphicHealer
-Source: https://github.com/GraphicHealer/NebulaKeys
+Upstream-Name: PKBoard
+Upstream-Contact: https://github.com/Pandry/PKBoard/issues
+Source: https://github.com/Pandry/PKBoard
+Comment: A fork of NebulaKeys, https://github.com/GraphicHealer/NebulaKeys
 
 Files: *
 Copyright: 2026 GraphicHealer
