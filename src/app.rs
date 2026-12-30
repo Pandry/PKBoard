@@ -916,19 +916,29 @@ pub enum Mode {
     Render { path: String, theme: String, word: String },
 }
 
-/// Render the keyboard with default settings to a PNG (no window, tray or uinput).
-pub fn render_png(path: &str, theme: &str, word: &str) -> bool {
-    run(Mode::Render { path: path.to_string(), theme: theme.to_string(), word: word.to_string() })
+/// How a run ended.
+#[derive(PartialEq)]
+pub enum End {
+    /// Asked to quit, or the compositor is gone.
+    Done,
+    /// The keyboard couldn't start, or a render failed.
+    Failed,
+    /// The compositor ended the connection over a protocol error.
+    Rejected,
 }
 
-/// Returns false if the keyboard couldn't start or a render failed.
-pub fn run(mode: Mode) -> bool {
+/// Render the keyboard with default settings to a PNG (no window, tray or uinput).
+pub fn render_png(path: &str, theme: &str, word: &str) -> bool {
+    run(Mode::Render { path: path.to_string(), theme: theme.to_string(), word: word.to_string() }) == End::Done
+}
+
+pub fn run(mode: Mode) -> End {
     let keyboard = matches!(mode, Mode::Keyboard { .. });
     let conn = match Connection::connect_to_env() {
         Ok(conn) => conn,
         Err(err) => {
             eprintln!("nebulakeys: cannot connect to a Wayland compositor ({err}). It runs in a KDE Plasma Wayland session.");
-            return false;
+            return End::Failed;
         }
     };
     let (globals, event_queue) = registry_queue_init::<App>(&conn).expect("registry");
@@ -940,7 +950,7 @@ pub fn run(mode: Mode) -> bool {
     let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor");
     let Ok(layer_shell) = LayerShell::bind(&globals, &qh) else {
         eprintln!("nebulakeys: this compositor lacks layer-shell (zwlr_layer_shell_v1); KWin 6 has it.");
-        return false;
+        return End::Failed;
     };
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
     let cursor_shapes = CursorShapeManager::bind(&globals, &qh).ok();
@@ -975,7 +985,7 @@ pub fn run(mode: Mode) -> bool {
                 }
             }
         }
-        return true;
+        return End::Done;
     }
 
     let (tx, rx): (channel::Sender<Msg>, Channel<Msg>) = channel::channel();
@@ -1204,7 +1214,9 @@ pub fn run(mode: Mode) -> bool {
     }
     let force_visible = match mode {
         Mode::Keyboard { force_visible } => force_visible,
-        Mode::Render { path, word, .. } => return render_to_file(&mut app, &mut event_loop, &path, &word),
+        Mode::Render { path, word, .. } => {
+            return if render_to_file(&mut app, &mut event_loop, &path, &word) { End::Done } else { End::Failed };
+        }
     };
     if force_visible || app.config.start_visible {
         app.show();
@@ -1220,8 +1232,16 @@ pub fn run(mode: Mode) -> bool {
         );
     }
 
+    let mut end = End::Done;
     while !app.exit {
-        if let Err(err) = event_loop.dispatch(None, &mut app) {
+        let dispatched = event_loop.dispatch(None, &mut app);
+        // Not among `dispatched`'s errors, and nothing works after it.
+        if let Some(err) = app.conn.protocol_error() {
+            eprintln!("nebulakeys: the compositor reported a protocol error: {err}");
+            end = End::Rejected;
+            break;
+        }
+        if let Err(err) = dispatched {
             eprintln!("nebulakeys: event loop error: {err}");
             break;
         }
@@ -1240,7 +1260,7 @@ pub fn run(mode: Mode) -> bool {
         // Last: a waiting new instance takes over once it is gone.
         ipc::close();
     }
-    true
+    end
 }
 
 fn render_to_file(app: &mut App, event_loop: &mut EventLoop<App>, path: &str, word: &str) -> bool {

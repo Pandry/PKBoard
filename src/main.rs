@@ -172,8 +172,13 @@ fn main() {
         // Launched by KWin as the input method: take over from any manual
         // instance, and follow the saved visibility rather than --show.
         ipc::quit_and_wait(std::time::Duration::from_secs(2));
-        let ok = app::run(app::Mode::Keyboard { force_visible: false });
-        std::process::exit(if ok { 0 } else { 1 });
+        match app::run(app::Mode::Keyboard { force_visible: false }) {
+            app::End::Done => return,
+            app::End::Failed => std::process::exit(1),
+            // KWin starts us again only after a crash, whatever the exit
+            // code, and gives up after five in a row less than 20 s apart.
+            app::End::Rejected => std::process::abort(),
+        }
     }
 
     if let Some(command) = command {
@@ -205,7 +210,7 @@ fn main() {
         std::process::exit(2);
     }
     let force_visible = matches!(command, Some("show" | "toggle"));
-    if !app::run(app::Mode::Keyboard { force_visible }) {
+    if app::run(app::Mode::Keyboard { force_visible }) != app::End::Done {
         std::process::exit(1);
     }
 }

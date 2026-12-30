@@ -22,6 +22,7 @@ import os
 import re
 import select
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -3182,6 +3183,22 @@ def run_checks(binary, data):
                 ([kind for kind, *_ in t.events], recent.exists() and recent.read_text() != ""),
                 (["text"], kept),
             )
+
+    # KWin starts the keyboard again after a crash only: that is what a
+    # rejected one has to look like. An ordinary end is none.
+    for title, last, ended in [
+        ("a protocol error", lambda t: t.send(1, 0, 1, 0, "invalid"), -signal.SIGABRT),
+        ("a protocol error and a closed connection", lambda t: (t.send(1, 0, 1, 0, "invalid"), t.socket.shutdown(socket.SHUT_RDWR)), -signal.SIGABRT),
+        ("a closed connection", lambda t: t.socket.shutdown(socket.SHUT_RDWR), 0),
+    ]:
+        with app() as t:
+            t.focus()
+            t.type("hello ")
+            t.report("hello ")
+            last(t)
+            check(f"The keyboard ends after {title}", t.exited(), ended)
+            check(f"... with its words saved, {title}", (t.out / "learned.txt").exists() and "hello 1" in (t.out / "learned.txt").read_text(), True)
+            check(f"... and its socket gone, {title}", (t.home / "nebulakeys.sock").exists(), False)
 
     with app() as t:
         t.focus()
