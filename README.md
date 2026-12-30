@@ -1,6 +1,19 @@
-# NebulaKeys
+# PKboard
 
 A small, fast on-screen keyboard for **KDE Plasma on Wayland**, written in Rust.
+
+This was a fork to add features I wanted from NebulaKeys.  
+I started off NebulaKeys mainly because I wanted a keyboard like VBoard that could also work during lockscreen; then I got carried away with what I whished.
+
+This is a bit of a shameful thing to me, but I did not look at the code for this repository (at the time of writing, I intend on doing that), and the main reason is that I used this as a mean to an end: I just wanted a functional keyboard with some features I whished for a while:
+
+- Floating keybaord that also works on lockscreen
+- swipe
+- Handwriting recognition
+- Theme support
+
+
+# NebulaKeys readme
 
 **Website:** [graphichealer.com/NebulaKeys](https://graphichealer.com/NebulaKeys/), with a short guide for new users: what it needs, how to install it, and how to use it.
 
