@@ -365,7 +365,7 @@ if $uninstall; then
         fi
     fi
     echo "Uninstalled."
-    echo "Kept your settings and learned words; to delete them too:"
+    echo "Kept your settings, themes and learned words; to delete them too:"
     printf '  rm -r %q %q\n' "$config_dir/nebulakeys" "$data_home/nebulakeys"
     exit 0
 fi

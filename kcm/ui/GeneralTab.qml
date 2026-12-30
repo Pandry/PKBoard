@@ -37,24 +37,44 @@ ColumnLayout {
         }
         FormCard.FormComboBoxDelegate {
             text: i18n("Theme:")
-            // The names are those of BUILT_IN in src/theme.rs.
-            readonly property var themes: [
-                { value: "dark", text: i18n("Dark") },
-                { value: "light", text: i18n("Light") },
-                { value: "black", text: i18n("Black (OLED)") },
-                { value: "high-contrast", text: i18n("High contrast") },
-                { value: "sand", text: i18n("Sand") },
-                { value: "rose", text: i18n("Rose") },
-                { value: "forest", text: i18n("Forest") },
-                { value: "dusk", text: i18n("Dusk") },
-                { value: "system-colors", text: i18n("Match system theme") }
-            ]
-            model: themes.map(theme => theme.text)
-            // As the keyboard reads it (ThemeChoice in src/config.rs): "system"
-            // is an old name, and one it doesn't know means the default, dark.
+            // As the keyboard reads it (src/themes.rs): "system" is an old
+            // name, and dark stands in for a theme that isn't there. Keep
+            // that one in the list, so that it stays chosen. Without a list
+            // (kcm.themesFailed) nobody knows if it is there: just name it.
             readonly property string current: kcm.settings.theme === "system" ? "system-colors" : kcm.settings.theme
-            currentIndex: Math.max(0, themes.findIndex(theme => theme.value === current))
+            readonly property bool missing: !kcm.themes.some(theme => theme.value === current)
+            readonly property var themes: missing ? [...kcm.themes, { value: current, text: kcm.themes.length > 0 ? i18n("%1 (not found, using Dark)", current) : current }] : kcm.themes
+            model: themes.map(theme => theme.text)
+            readonly property int chosen: themes.findIndex(theme => theme.value === current)
+            currentIndex: chosen
+            // A new list makes the box forget its choice, and any binding.
+            function choose() { currentIndex = chosen }
+            onThemesChanged: Qt.callLater(choose)
+            onChosenChanged: Qt.callLater(choose)
             onActivated: kcm.set("theme", themes[currentIndex].value)
+        }
+        FormCard.FormTextDelegate {
+            visible: kcm.themesFailed
+            text: i18n("The list of themes couldn't be read")
+            description: i18n("The keyboard may be an older version, or not installed correctly.")
+        }
+        FormCard.FormButtonDelegate {
+            text: i18n("Open the folder for your own themes")
+            icon.name: "folder-open"
+            onClicked: kcm.openThemesFolder()
+        }
+        FormCard.FormTextDelegate {
+            visible: kcm.themesFolderFailed
+            text: i18n("The themes folder couldn't be opened.")
+        }
+        // Back from the editor or the file manager: a theme may be new.
+        Connections {
+            target: Qt.application
+            function onStateChanged() {
+                if (Qt.application.state === Qt.ApplicationActive) {
+                    kcm.refreshThemes()
+                }
+            }
         }
         FormCard.FormComboBoxDelegate {
             id: accentChoice

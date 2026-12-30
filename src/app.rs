@@ -57,7 +57,7 @@ use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_v1::XdgActivationV1,
 };
 
-use crate::config::{Config, ModifierTap, ThemeChoice, data_dir};
+use crate::config::{Config, ModifierTap, data_dir};
 use crate::discretion::Discretion;
 use crate::feedback::Feedback;
 use crate::icons::Icons;
@@ -72,6 +72,7 @@ use crate::render::{Renderer, Rgba, rgba_to_argb};
 use crate::sink::{Notice, Sent, Sink};
 use crate::split::{Place, Room};
 use crate::theme::{DARK, LIGHT, Palette};
+use crate::themes::{CurrentTheme, Look};
 use crate::typing::{AltKind, Output, Typing, Unconfirmed};
 use crate::vocabulary::Vocabulary;
 use crate::{Msg, ipc, kde, language_choice, plasma_keyboard, swipe, tray, word_files};
@@ -91,6 +92,8 @@ const AUTO_SHOW_DELAY: Duration = Duration::from_millis(150);
 const COMMIT_ASK_INTERVAL: Duration = Duration::from_millis(300);
 /// A commit this soon after our own output is its echo, not a request.
 const OWN_ECHO_WINDOW: Duration = Duration::from_millis(1000);
+/// How often a visible keyboard looks whether its theme's file changed.
+const THEME_CHECK: Duration = Duration::from_secs(2);
 /// The paste chip's stay in the strip after a copy — GBoard's pace.
 const CLIPBOARD_TTL: Duration = Duration::from_secs(60);
 /// The paste chip's label. Never the copied text: it may be a password,
@@ -665,6 +668,9 @@ pub struct App {
     system_dark: bool,
     /// The desktop's KDE colour scheme, for the "Match system theme" option.
     system_colors: Option<Palette>,
+    theme: CurrentTheme,
+    /// The timer of `watch_theme` is running.
+    watching_theme: bool,
     exit: bool,
 }
 
@@ -902,12 +908,12 @@ impl Dispatch2<ZwpInputMethodContextV1, App> for ImContextData {
 /// How the app runs: as the keyboard, or once to render a PNG.
 pub enum Mode {
     Keyboard { force_visible: bool },
-    Render { path: String, theme: ThemeChoice, word: String },
+    Render { path: String, theme: String, word: String },
 }
 
 /// Render the keyboard with default settings to a PNG (no window, tray or uinput).
-pub fn render_png(path: &str, theme: ThemeChoice, word: &str) -> bool {
-    run(Mode::Render { path: path.to_string(), theme, word: word.to_string() })
+pub fn render_png(path: &str, theme: &str, word: &str) -> bool {
+    run(Mode::Render { path: path.to_string(), theme: theme.to_string(), word: word.to_string() })
 }
 
 /// Returns false if the keyboard couldn't start or a render failed.
@@ -991,7 +997,7 @@ pub fn run(mode: Mode) -> bool {
             Config::load()
         }
         // Default settings, so the image doesn't depend on anyone's config.
-        Mode::Render { theme, .. } => Config { theme: *theme, opacity: 1.0, ..Config::default() },
+        Mode::Render { theme, .. } => Config { theme: theme.clone(), opacity: 1.0, ..Config::default() },
     };
     // A hand-edited or damaged config can hold any size; a zero-sized
     // layer surface is never shown, and a huge one can't be allocated.
@@ -1022,6 +1028,7 @@ pub fn run(mode: Mode) -> bool {
         Feedback::disabled()
     };
 
+    let theme = CurrentTheme::new(&config.theme);
     let mut app = App {
         conn: conn.clone(),
         qh: qh.clone(),
@@ -1181,7 +1188,9 @@ pub fn run(mode: Mode) -> bool {
         tutorial_want: false,
         tutorial_seen: crate::config::greeter() || crate::config::data_dir().join("tutorial-seen").exists(),
         system_dark: true,
-        system_colors: if matches!(mode, Mode::Render { theme: ThemeChoice::SystemColors, .. }) { kde::system_colors_now() } else { None },
+        system_colors: if !keyboard && theme.look() == Look::SystemColors { kde::system_colors_now() } else { None },
+        theme,
+        watching_theme: false,
         exit: false,
     };
     let force_visible = match mode {
@@ -1406,6 +1415,7 @@ impl App {
                 // What a settings page can change; the app keeps owning
                 // position, size and start_visible while it runs.
                 self.config.theme = saved.theme;
+                self.theme.load(&self.config.theme);
                 self.config.accent = saved.accent;
                 self.config.suggestions = saved.suggestions;
                 self.config.learning = saved.learning;
@@ -1741,6 +1751,8 @@ impl App {
         self.config.start_visible = start_visible;
         self.screen_locked = true;
         self.typing.set_password_screen(true);
+        // The theme's file isn't watched while the keyboard is hidden.
+        self.theme.refresh(&self.config.theme);
         // Without the globe.
         self.refresh_rows();
         self.create_lock_panel(output);
@@ -1826,6 +1838,7 @@ impl App {
         }
         // A setting or a dictionary may have changed while it was hidden.
         self.update_languages();
+        self.watch_theme();
         self.refresh_rows();
         self.fit_to_output();
         if self.docked() {
@@ -3667,13 +3680,31 @@ impl App {
         });
     }
 
+    /// Follow changes to the theme's file for as long as the keyboard shows.
+    /// A look at the file now and then does: it is cheap, and also notices a
+    /// file, or its folder, that didn't exist before.
+    fn watch_theme(&mut self) {
+        self.dirty |= self.theme.refresh(&self.config.theme);
+        if std::mem::replace(&mut self.watching_theme, true) {
+            return;
+        }
+        let _ = self.loop_handle.insert_source(Timer::from_duration(THEME_CHECK), |_, _, app: &mut App| {
+            if !app.shown() {
+                app.watching_theme = false;
+                return TimeoutAction::Drop;
+            }
+            app.dirty |= app.theme.refresh(&app.config.theme);
+            TimeoutAction::ToDuration(THEME_CHECK)
+        });
+    }
+
     // ------------------------------------------------------------ drawing
 
     fn palette(&self) -> Palette {
         let by_preference = if self.system_dark { DARK } else { LIGHT };
-        let palette = match self.config.theme {
-            ThemeChoice::BuiltIn(theme) => theme.palette,
-            ThemeChoice::SystemColors => self.system_colors.unwrap_or(by_preference),
+        let palette = match self.theme.look() {
+            Look::Fixed(palette) => palette,
+            Look::SystemColors => self.system_colors.unwrap_or(by_preference),
         };
         self.config.accent.map_or(palette, |accent| palette.with_accent(accent))
     }

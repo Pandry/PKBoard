@@ -11,6 +11,7 @@
 #include <KSharedConfig>
 
 #include <QDBusInterface>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QProcess>
@@ -19,6 +20,8 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
+#include <QTimer>
+#include <QUrl>
 
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -96,6 +99,17 @@ QString binPath()
     }
     const QString onPath = QStandardPaths::findExecutable(QStringLiteral("nebulakeys"));
     return onPath.isEmpty() ? QStringLiteral("nebulakeys") : onPath;
+}
+
+// What the keyboard program prints for `option`; empty if it fails.
+QString askKeyboard(const QString &option)
+{
+    QProcess process;
+    process.start(binPath(), {option});
+    if (!process.waitForFinished(3000) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        return QString();
+    }
+    return QString::fromUtf8(process.readAllStandardOutput());
 }
 
 // A bit in a sysfs capability bitmap: the file prints 64-bit words most-
@@ -285,6 +299,7 @@ QMap<QString, QString> NebulaKeysModule::readConfig() const
 
 void NebulaKeysModule::load()
 {
+    refreshThemes();
     m_settings = defaultSettings();
 
     const QMap<QString, QString> saved = readConfig();
@@ -292,6 +307,10 @@ void NebulaKeysModule::load()
         const QString &key = it.key();
         const QString &value = it.value();
         if (!m_settings.contains(key)) {
+            continue;
+        }
+        // No name means dark, as the keyboard reads it (src/config.rs).
+        if (key == QLatin1String("theme") && value.isEmpty()) {
             continue;
         }
         if (m_settings[key].typeId() == QMetaType::Bool) {
@@ -396,6 +415,82 @@ QVariantList NebulaKeysModule::appList() const
         }
     }
     return out;
+}
+
+QVariantList NebulaKeysModule::themes() const
+{
+    return m_themes;
+}
+
+bool NebulaKeysModule::themesFailed() const
+{
+    return m_themesFailed;
+}
+
+bool NebulaKeysModule::themesFolderFailed() const
+{
+    return m_themesFolderFailed;
+}
+
+void NebulaKeysModule::refreshThemes()
+{
+    if (m_themesProbe) {
+        return;
+    }
+    m_themesProbe = new QProcess(this);
+    connect(m_themesProbe, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        const bool good = status == QProcess::NormalExit && code == 0;
+        takeThemes(good ? QString::fromUtf8(m_themesProbe->readAllStandardOutput()) : QString());
+    });
+    // A program that doesn't start doesn't finish either.
+    connect(m_themesProbe, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            takeThemes(QString());
+        }
+    });
+    QTimer::singleShot(3000, m_themesProbe, &QProcess::kill);
+    m_themesProbe->start(binPath(), {QStringLiteral("--themes")});
+}
+
+void NebulaKeysModule::takeThemes(const QString &answer)
+{
+    m_themesProbe->deleteLater();
+    m_themesProbe = nullptr;
+
+    QVariantList themes;
+    // One per line: the name in the config, a tab, the name to show.
+    const QStringList lines = answer.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &line : lines) {
+        if (line.contains(QLatin1Char('\t'))) {
+            themes.append(QVariantMap{{QStringLiteral("value"), line.section(QLatin1Char('\t'), 0, 0)},
+                                      {QStringLiteral("text"), line.section(QLatin1Char('\t'), 1)}});
+        }
+    }
+    // There are always the built-in ones. Without them, keep the last list.
+    const bool failed = themes.isEmpty();
+    if (!failed && themes != m_themes) {
+        m_themes = themes;
+        Q_EMIT themesChanged();
+    }
+    if (failed != m_themesFailed) {
+        m_themesFailed = failed;
+        Q_EMIT themesFailedChanged();
+    }
+}
+
+void NebulaKeysModule::openThemesFolder()
+{
+    QString folder = askKeyboard(QStringLiteral("--themes-folder"));
+    // Only the line end: a folder's name may end in a space.
+    folder.chop(folder.endsWith(QLatin1Char('\n')) ? 1 : 0);
+    const bool failed = folder.isEmpty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+    if (failed != m_themesFolderFailed) {
+        m_themesFolderFailed = failed;
+        Q_EMIT themesFolderFailedChanged();
+    }
+    if (!failed) {
+        refreshThemes();
+    }
 }
 
 QString NebulaKeysModule::loginScreen() const

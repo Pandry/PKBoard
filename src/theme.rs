@@ -67,21 +67,24 @@ pub const LIGHT: Palette = Palette {
     on_modifier: Rgba(255, 255, 255, 255),
 };
 
-/// A built-in theme. Adding one takes an entry in `BUILT_IN`, and its name
-/// for people in the settings page's list (a test here checks for it).
+/// A built-in theme. Adding one takes an entry in `BUILT_IN`: the settings page
+/// asks the program for the list.
 #[derive(Debug, PartialEq)]
 pub struct Theme {
     /// As the config file and `--render-png` spell it.
     pub name: &'static str,
+    /// The name for people.
+    pub title: &'static str,
     pub palette: Palette,
 }
 
 pub static BUILT_IN: &[Theme] = &[
-    Theme { name: "dark", palette: DARK },
-    Theme { name: "light", palette: LIGHT },
+    Theme { name: "dark", title: "Dark", palette: DARK },
+    Theme { name: "light", title: "Light", palette: LIGHT },
     // Pure black, so an OLED screen's pixels stay off between the keys.
     Theme {
         name: "black",
+        title: "Black (OLED)",
         palette: Palette {
             bg: Rgba(0, 0, 0, 255),
             key: Rgba(30, 30, 32, 255),
@@ -103,6 +106,7 @@ pub static BUILT_IN: &[Theme] = &[
     // Every text at 7:1 or more, hints and dim text included.
     Theme {
         name: "high-contrast",
+        title: "High contrast",
         palette: Palette {
             bg: Rgba(0, 0, 0, 255),
             key: Rgba(52, 52, 52, 255),
@@ -124,6 +128,7 @@ pub static BUILT_IN: &[Theme] = &[
     // Warm and light.
     Theme {
         name: "sand",
+        title: "Sand",
         palette: Palette {
             bg: Rgba(222, 205, 178, 255),
             key: Rgba(253, 247, 235, 255),
@@ -145,6 +150,7 @@ pub static BUILT_IN: &[Theme] = &[
     // Pink and light.
     Theme {
         name: "rose",
+        title: "Rose",
         palette: Palette {
             bg: Rgba(240, 204, 214, 255),
             key: Rgba(255, 248, 250, 255),
@@ -166,6 +172,7 @@ pub static BUILT_IN: &[Theme] = &[
     // Dark green.
     Theme {
         name: "forest",
+        title: "Forest",
         palette: Palette {
             bg: Rgba(14, 28, 21, 255),
             key: Rgba(36, 62, 48, 255),
@@ -187,6 +194,7 @@ pub static BUILT_IN: &[Theme] = &[
     // Dark purple.
     Theme {
         name: "dusk",
+        title: "Dusk",
         palette: Palette {
             bg: Rgba(28, 18, 44, 255),
             key: Rgba(62, 44, 90, 255),
@@ -206,6 +214,10 @@ pub static BUILT_IN: &[Theme] = &[
         },
     },
 ];
+
+pub fn built_in(name: &str) -> Option<&'static Theme> {
+    BUILT_IN.iter().find(|theme| theme.name == name)
+}
 
 /// How far an accent must stand out from the keys (contrast ratio): enough to
 /// see that Shift is on, without changing a colour that already shows.
@@ -275,6 +287,17 @@ pub fn from_kde(scheme: &Scheme) -> Option<Palette> {
     })
 }
 
+/// `#rrggbb`, as the config and theme files write colours.
+pub fn parse_hex(value: &str) -> Option<Rgba> {
+    let hex = value.strip_prefix('#').filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+    Some(Rgba(r, g, b, 255))
+}
+
+pub fn hex(Rgba(r, g, b, _): Rgba) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
 /// "r,g,b" (KDE's format; a fourth alpha value is ignored).
 fn parse_rgb(value: &str) -> Option<Rgba> {
     let mut parts = value.split(',').map(|p| p.trim().parse::<u8>());
@@ -337,6 +360,22 @@ fn separate(bg: Rgba, key: Rgba, min: f32) -> (Rgba, Rgba) {
 /// Text colour `c` on `bg`, or black/white if `c` is hard to read (below 4.5:1).
 fn readable(c: Rgba, bg: Rgba) -> Rgba {
     if contrast(c, bg) >= 4.5 { c } else { best_text(bg) }
+}
+
+/// Whether text in `c` can be read (at least `min`) on every one of `fills`.
+pub fn reads_on(c: Rgba, fills: &[Rgba], min: f32) -> bool {
+    fills.iter().all(|&fill| contrast(c, fill) >= min)
+}
+
+/// Text colour `c` for all of `fills`, or black or white if it is hard to read
+/// (below `min`) on one: whichever does best on its worst.
+pub fn legible(c: Rgba, fills: &[Rgba], min: f32) -> Rgba {
+    if reads_on(c, fills, min) {
+        return c;
+    }
+    let worst = |text: Rgba| fills.iter().map(|&fill| contrast(text, fill)).fold(f32::INFINITY, f32::min);
+    let (black, white) = (Rgba(0, 0, 0, 255), Rgba(255, 255, 255, 255));
+    [c, black, white].into_iter().max_by(|&a, &b| worst(a).total_cmp(&worst(b))).unwrap_or(c)
 }
 
 /// Like `readable` with a lower bar, falling back to `fallback`.
@@ -459,7 +498,7 @@ mod tests {
 
     #[test]
     fn built_in_themes_are_readable() {
-        for Theme { name, palette: p } in BUILT_IN {
+        for Theme { name, palette: p, .. } in BUILT_IN {
             for (what, under) in [
                 ("text on a key", p.key),
                 ("text on a special key", p.key_special),
@@ -483,7 +522,7 @@ mod tests {
     /// Super key is below this. Themes since then have no such exception.
     #[test]
     fn new_themes_are_readable_on_every_colour() {
-        for Theme { name, palette: p } in new_themes() {
+        for Theme { name, palette: p, .. } in new_themes() {
             check(name, "text on the accent", p.on_accent, p.accent, 4.5);
             check(name, "dim text on a key", p.text_dim, p.key, 4.5);
             for (what, colour) in [("Ctrl", p.command), ("Super", p.positive), ("Alt", p.notice), ("Fn", p.layer)] {
@@ -499,7 +538,7 @@ mod tests {
 
     #[test]
     fn high_contrast_keeps_its_promise() {
-        let Theme { name, palette: p } = BUILT_IN.iter().find(|theme| theme.name == "high-contrast").unwrap();
+        let Theme { name, palette: p, .. } = BUILT_IN.iter().find(|theme| theme.name == "high-contrast").unwrap();
         // Everything written on keys: labels, dim text, Ctrl's and Super's hints.
         for under in [p.key, p.key_special, p.key_hover, p.key_pressed] {
             for (what, text) in [("text", p.text), ("dim text", p.text_dim), ("Ctrl's hints", p.command), ("Super's hints", p.positive)] {
@@ -544,14 +583,6 @@ mod tests {
         let navy = Rgba(0, 0, 128, 255);
         let p = LIGHT.with_accent(navy);
         assert_eq!((p.accent, p.on_accent), (navy, LIGHT.on_accent));
-    }
-
-    #[test]
-    fn the_settings_page_lists_every_theme() {
-        let page = include_str!("../kcm/ui/GeneralTab.qml");
-        for theme in BUILT_IN {
-            assert!(page.contains(&format!("value: \"{}\"", theme.name)), "{} is not in GeneralTab.qml", theme.name);
-        }
     }
 
     #[test]

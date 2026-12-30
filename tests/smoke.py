@@ -1756,6 +1756,157 @@ def run_checks(binary, data):
         saved = (t.home / ".config/nebulakeys/config").read_text().splitlines()
         check("Theme and accent are saved", [l for l in saved if l.startswith(("theme", "accent"))], ["theme = dusk", "accent = #00ff88"])
 
+    # Themes of the user's own, in files.
+    def theme_file(t, name, text):
+        folder = t.home / ".config/nebulakeys/themes"
+        folder.mkdir(exist_ok=True)
+        (folder / f"{name}.theme").write_text(text)
+
+    def until(t, key, want):
+        """The key's colour once it is `want`, or after five seconds."""
+        end = time.monotonic() + 5
+        while colour(t, key) != want and time.monotonic() < end:
+            t.run(0.1)
+            time.sleep(0.05)
+        return colour(t, key)
+
+    def saved_theme(t):
+        t.save()
+        lines = (t.home / ".config/nebulakeys/config").read_text().splitlines()
+        return [l for l in lines if l.startswith("theme")]
+
+    with app(config="theme = my ocean\n") as t:
+        t.focus()
+        t.click("shift")
+        t.point(*t.pos("space"))
+        t.run(0.2)
+        check("A theme without its file looks like dark", colour(t, "a"), "#2e3644")
+        theme_file(t, "my ocean", "name = Ocean\nbase = light\nkey = #99ccff\naccent = #ffff00\n")
+        check("Its file is noticed", until(t, "a", "#99ccff"), "#99ccff")
+        check("... with the base's colours for the rest, and readable text", (colour(t, "ctrl"), colour(t, "shift"), ink(t, "shift")), ("#ecf0f5", "#ffff00", "#000000"))
+        theme_file(t, "my ocean", "base = nonsense\nkey = blue\n\x01\nkey = #336699\n= =\n")
+        check("A broken file: the good lines count", until(t, "a", "#336699"), "#336699")
+        log = (t.home / "status").read_text()
+        check("... and the log names the bad ones", [f"my ocean.theme:{n}:" in log for n in range(1, 6)], [True, True, True, False, True])
+        theme_file(t, "my ocean", "key = #ff0000\n" + "# too long\n" * 10000)
+        check("A huge file is no theme", until(t, "a", "#2e3644"), "#2e3644")
+        theme_file(t, "my ocean", "key = #112233\n")
+        check("A good one works again", until(t, "a", "#112233"), "#112233")
+        (t.home / ".config/nebulakeys/themes/my ocean.theme").unlink()
+        check("A removed file means dark", until(t, "a", "#2e3644"), "#2e3644")
+        check("... but the config keeps the name", saved_theme(t), ["theme = my ocean"])
+    with app() as t:
+        t.focus()
+        t.point(*t.pos("space"))
+        theme_file(t, "mine", "key = #445566\n")
+        theme_file(t, "light", "key = #ddeeff\n")
+        (t.home / "config.theme").write_text("key = #ff0000\n")
+        set_config(t, theme="mine")
+        check("A theme file can be chosen", colour(t, "a"), "#445566")
+        set_config(t, theme="light")
+        check("A file named as a built-in theme adjusts it", (colour(t, "a"), colour(t, "ctrl")), ("#ddeeff", "#ecf0f5"))
+        set_config(t, theme="../../../config")
+        check("A path is no theme", colour(t, "a"), "#2e3644")
+        env = {k: v for k, v in t.env.items() if k != "WAYLAND_SOCKET"}
+
+        def output(option):
+            done = subprocess.run([t.process.args[0], option], env=env, capture_output=True, text=True, timeout=5, check=False)
+            return done.stdout.splitlines()
+
+        check("--themes lists the files last", (output("--themes")[0], output("--themes")[-2:]), ("dark\tDark", ["system-colors\tMatch system theme", "mine\tmine"]))
+        folder = t.home / ".config/nebulakeys/themes"
+        check("--themes-folder leaves a folder in use alone", (output("--themes-folder"), len(list(folder.iterdir()))), ([str(folder)], 2))
+        shutil.rmtree(folder)
+        output("--themes-folder")
+        check("... and starts a new one with an example", [p.name for p in folder.iterdir()], ["example.theme"])
+        check("... which is listed", output("--themes")[-1], "example\tExample")
+
+    with app(config="theme = mine\n") as t:
+        file = t.home / ".config/nebulakeys/themes/mine.theme"
+        theme_file(t, "mine", "key = #112233\n")
+        t.focus()
+        t.point(*t.pos("space"))
+        until(t, "a", "#112233")
+        theme_file(t, "mine", "key = #332211\n")
+        check("An edit of the same length is noticed", until(t, "a", "#332211"), "#332211")
+        # As an editor does it: emptied, then written. The last check was just
+        # now, so the next one, two seconds later, finds it empty.
+        t.run(1.4)
+        theme_file(t, "mine", "")
+        seen = set()
+        for _ in range(12):
+            t.run(0.1)
+            seen.add(colour(t, "a"))
+        theme_file(t, "mine", "key = #112233\n")
+        check("A file emptied for a moment doesn't flash dark", (seen, until(t, "a", "#112233")), ({"#332211"}, "#112233"))
+        file.unlink()
+        os.mkfifo(file)
+        check("A pipe is no theme", until(t, "a", "#2e3644"), "#2e3644")
+        t.events.clear()
+        t.click("a")
+        t.run(0.2)
+        check("... and the keyboard doesn't wait for it", t.events, [("text", "a")])
+        t.point(*t.pos("space"))
+        file.unlink()
+        theme_file(t, "mine", "key = #112233\n")
+        until(t, "a", "#112233")
+
+        # Hidden, the keyboard doesn't look at the file, and showing it does.
+        def loads():
+            return (t.home / "status").read_text().count("mine.theme:1:")
+
+        t.command("--hide")
+        t.run(2.5)
+        theme_file(t, "mine", "?\nkey = #445566\n")
+        t.run(4.5)
+        check("The file isn't watched while hidden", loads(), 0)
+        t.command("--show")
+        t.run(0.8)
+        t.point(*t.pos("space"))
+        t.run(0.2)
+        check("Showing the keyboard reads it at once", (loads(), colour(t, "a")), (1, "#445566"))
+
+    with app(config="theme = mine\n", panel=True, screen=(1280, 800)) as t:
+        theme_file(t, "mine", "key = #112233\n")
+        t.focus()
+        until(t, "a", "#112233")
+        t.command("--hide")
+        t.run(2.5)
+        theme_file(t, "mine", "key = #445566\n")
+        # Not t.lock(), which needs a keyboard that is showing.
+        commits = t.commits
+        t.bus.lock(True)
+        end = time.monotonic() + 5
+        while t.commits == commits and time.monotonic() < end:
+            t.run(0.1)
+        t.run(0.2)
+        check("The lock screen's keyboard has the theme as it is now", (t.commits > commits, colour(t, "a")), (True, "#445566"))
+
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8") as file:
+        file.write("theme = mine\n")
+        file.flush()
+        with app(config="theme = mine\n", env={"NK_GREETER": "1", "NK_GREETER_CONFIG": file.name}) as t:
+            theme_file(t, "mine", "key = #ff0000\n")
+            t.focus()
+            t.point(*t.pos("space"))
+            t.run(2.6)
+            named = 'no usable theme called "mine"' in (t.home / "status").read_text()
+            check("The login screen has no user's themes", (named, colour(t, "a")), (True, "#2e3644"))
+
+    with app(config="theme =\n") as t:
+        t.focus()
+        t.run(0.2)
+        quiet = "no usable theme" not in (t.home / "status").read_text()
+        check("No theme name means dark, and is saved as that", (quiet, colour(t, "a"), saved_theme(t)), (True, "#2e3644", ["theme = dark"]))
+
+    # A theme that changes one modifier keeps the white text it reads well with.
+    with app(config="theme = blue\n") as t:
+        theme_file(t, "blue", "ctrl = #1040c0\n")
+        t.focus()
+        t.click("ctrl")
+        t.point(*t.pos("space"))
+        check("A dark Ctrl keeps its white label", (until(t, "ctrl", "#1040c0"), ink(t, "ctrl")), ("#1040c0", "#ffffff"))
+
     # A lit key keeps its colour under the pointer and the finger: its label
     # is only readable on that. A number field lights 123 by itself, and the
     # press that pins the pad there leaves it lit.

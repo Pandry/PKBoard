@@ -24,6 +24,8 @@ mod sink;
 mod split;
 mod swipe;
 mod theme;
+mod theme_file;
+mod themes;
 mod tray;
 mod typing;
 mod uinput;
@@ -85,7 +87,7 @@ pub enum Msg {
     },
 }
 
-const USAGE: &str = "Usage: nebulakeys [--toggle | --show | --hide | --reload | --forget | --tutorial | --quit | --login-screen-status | --version]\n\
+const USAGE: &str = "Usage: nebulakeys [--toggle | --show | --hide | --reload | --forget | --tutorial | --quit | --login-screen-status | --themes | --themes-folder | --version]\n\
 With no option, starts the keyboard (or shows it if already running).";
 
 /// NebulaKeys only runs under KDE: a manual launch anywhere else is a
@@ -120,17 +122,36 @@ fn main() {
             println!("{}", status.as_str());
             std::process::exit(if status == login::Status::Enabled { 0 } else { 1 });
         }
+        // For the settings page: each theme's name in the config, a tab, and
+        // its name for people.
+        Some("--themes") => {
+            for theme in themes::list() {
+                println!("{}\t{}", theme.value, theme.title);
+            }
+            return;
+        }
+        // Where the user's own themes go, made if need be.
+        Some("--themes-folder") => match themes::prepare_folder() {
+            Ok(folder) => {
+                println!("{}", folder.display());
+                return;
+            }
+            Err(err) => {
+                eprintln!("nebulakeys: could not make the themes folder: {err}");
+                std::process::exit(1);
+            }
+        },
         Some("--render-png") => {
             // Hidden: draw the keyboard (default settings) to a PNG, e.g. for the README.
             let mut args = std::env::args().skip(2);
             let Some(path) = args.next() else {
-                let themes: Vec<&str> = config::ThemeChoice::names().collect();
+                let themes: Vec<String> = themes::list().into_iter().map(|theme| theme.value).collect();
                 eprintln!("usage: nebulakeys --render-png FILE [{}] [typed-word]", themes.join("|"));
                 std::process::exit(2);
             };
-            let theme = args.next().and_then(|t| config::ThemeChoice::parse(&t)).unwrap_or_default();
+            let theme = args.next().unwrap_or_else(|| "dark".to_string());
             let word = args.next().unwrap_or_default();
-            std::process::exit(if app::render_png(&path, theme, &word) { 0 } else { 1 });
+            std::process::exit(if app::render_png(&path, &theme, &word) { 0 } else { 1 });
         }
         Some("-h" | "--help") => {
             println!("{USAGE}");

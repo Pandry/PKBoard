@@ -33,7 +33,7 @@ It is a fork of [PointKeys](https://github.com/dlnkd/pointkeys) by dlnkd, with d
 - **Gestures:** swipe across the letters to type a word (off by default), slide on Space to move the text cursor, swipe left on ⌫ to delete a word, and hold an arrow to keep the cursor moving. Hold a letter for its alternates — accents, or a symbol — with a corner hint at the one you get when you just let go.
 - **Alt codes,** the Windows way: with Alt armed, tap digits — a leading `0` reads the ANSI page, a bare code the OEM page, and `+` starts a Unicode hex code. The character appears in the strip as you type the digits.
 - **Click and vibration feedback** for key presses (off by default).
-- **Themes:** eight built in, and **Match system theme**, which uses your KDE color scheme and changes with it. Any of them can take an accent color of your own.
+- **Themes:** eight built in, and **Match system theme**, which uses your KDE color scheme and changes with it. Any of them can take an accent color of your own, and you can write themes yourself.
 - **A settings page** in System Settings → Keyboard → NebulaKeys, with everything above — and a **Replay tutorial** button for the first-run tour.
 - **A tray icon** (show or hide, Settings…, About, Quit). You can also bind `--toggle`, `--show`, `--hide` and `--quit` to keyboard shortcuts.
 
@@ -53,6 +53,47 @@ Choose another under **Theme** in the settings (General tab). **Match system the
 <td><img src="docs/theme-breeze-dark.png" alt="Match system theme with the Breeze Dark color scheme"><br>Match system theme: Breeze Dark</td>
 </tr>
 </table>
+
+### Your own themes
+
+A theme is a text file in `~/.config/nebulakeys/themes` whose name ends in `.theme`. **Open the folder for your own themes** in the settings (General tab) makes the folder, with an example that has every color. Three lines are enough, as in `ocean.theme`:
+
+```ini
+name = Ocean
+base = dark
+accent = #2ec4b6
+```
+
+It appears under **Theme** as Ocean; in the config file it is `theme = ocean`, after the file. Save a change to the file and the keyboard follows within about two seconds. `name` is what the settings show, and `base` is the built-in theme that gives every color you leave out: `dark` (if you leave out `base` too), `light`, `black`, `high-contrast`, `sand`, `rose`, `forest` or `dusk`. Lines that start with `#` are comments. Colors are `#rrggbb`:
+
+| Key | What it colors | In dark |
+|---|---|---|
+| `panel` | The panel behind the keys | `#12161d` |
+| `key` | Letters, digits and Space | `#2e3644` |
+| `special_key` | Tab, Enter, arrows and the modifiers | `#242b37` |
+| `hovered_key` | A key under the mouse | `#3e485a` |
+| `pressed_key` | A key held down | `#58657e` |
+| `strip` | The suggestions and buttons on top, and the menus | `#1e242f` |
+| `text` | Text and icons | `#ecf0f6` |
+| `dim_text` | Hints, headings and quieter icons | `#96a0b0` |
+| `accent` | Active Shift, the chosen item, outlines and the swipe trail | `#3d7bd9` |
+| `accent_text` | Text on the accent | `#ffffff` |
+| `ctrl` | Active Ctrl, and its shortcut hints | `#c22828` |
+| `super` | Active Super, and its shortcut hints | `#5ac87d` |
+| `alt` | Active Alt | `#c86e1e` |
+| `fn` | Active Fn | `#9e60d6` |
+| `modifier_text` | Text on active Ctrl, Super, Alt and Fn | `#ffffff` |
+
+For a light theme, start from a light one. To put a light `key` on a dark base, change `key`, `special_key` and `strip` together: all three share one `text`, which can't be readable on light and dark at once. Give `hovered_key` and `pressed_key` light colors too, so that the text stays readable there.
+
+Where you change what is behind a text but leave out the text's own color, NebulaKeys turns that text black or white if it would be hard to read there, and leaves it alone if neither is better. For `text` and `dim_text` the keys at rest and the strip decide: changing only `hovered_key`, `pressed_key` or `panel` never changes them. What you set yourself stays as you wrote it, and so do the shortcut hints that active Ctrl and Super put on the keys: they are drawn in `ctrl` and `super`, so pick those to show up on your keys too.
+
+- **A file named as a built-in theme** adjusts that one: `dark.theme` with only `panel = #000000` in it is Dark with a black panel.
+- **Mistakes** cost only their own line. The keyboard's log names the file and the line: `journalctl --user -b | grep nebulakeys:` shows it.
+- **If the file is gone** or can't be read, the keyboard uses Dark but remembers your choice, and switches back once the file is there again.
+- **For every user of a computer,** put themes in `/usr/local/share/nebulakeys/themes`, or `/usr/share/nebulakeys/themes` from a package. A user's own file with the same name comes first. The login screen (`/etc/nebulakeys/config`) sees only these.
+
+The files can be up to 64 KB, and the settings list the first 100. `nebulakeys --themes` lists every theme.
 
 ## How to use it
 
@@ -220,7 +261,7 @@ Then choose NebulaKeys in System Settings → Keyboard → Virtual Keyboard. To 
 ./install/install.sh --udev --uninstall   # removes just the udev rule
 ```
 
-Your settings and learned words are kept. To remove them too, delete `~/.config/nebulakeys` and `~/.local/share/nebulakeys`.
+Your settings, themes and learned words are kept. To remove them too, delete `~/.config/nebulakeys` and `~/.local/share/nebulakeys`.
 
 ## Layout of the code
 
@@ -246,6 +287,8 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `src/predict.rs` | Word suggestions ranked by frequency, next-word suggestions, and learning |
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
 | `src/icons.rs` | Icon-theme lookups for key labels (the Super key's launcher logo, media-row glyphs) via `freedesktop-icons` and `resvg` |
+| `src/themes.rs` | Which themes there are, and the one in use: finds the theme files and notices when one changes |
+| `src/theme_file.rs` | Reads a theme file, and writes the example |
 | `src/theme.rs` | The built-in themes, one entry each; the accent color; and the Match system theme option, made from the KDE color scheme. If a scheme puts keys too close to the panel color or makes text hard to read, it adjusts them |
 | `src/feedback.rs` | Click sound and vibration on key press |
 | `src/keys.rs` | Sends key presses through KWin's fake-input protocol, or through `uinput.rs` if KWin doesn't offer it |
@@ -264,7 +307,7 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `install/` | `install.sh` (installs and registers with KWin), the optional uinput udev rule, and `package.sh` (builds the release tarball) |
 | `kcm/` | The System Settings page (C++/QML, built by `install.sh` when the KDE development packages are there) |
 
-`nebulakeys --render-png FILE [theme] [typed-word]` (themes by their config names, such as `dark` or `system-colors`; without a FILE it lists them) draws the keyboard with default settings to a PNG file. `docs/screenshot.png` was made with `--render-png docs/screenshot.png dark hel`, and the `docs/theme-*.png` images the same way with `light` or `system-colors` (with that color scheme active). `NK_TOUR_STEP=N` renders the tour's card N instead. The other `docs/*.png` images are screenshots of the running keyboard.
+`nebulakeys --render-png FILE [theme] [typed-word]` (themes by their config names, such as `dark`, `system-colors` or a file of yours; without a FILE it lists them) draws the keyboard with default settings to a PNG file. `docs/screenshot.png` was made with `--render-png docs/screenshot.png dark hel`, and the `docs/theme-*.png` images the same way with `light` or `system-colors` (with that color scheme active). `NK_TOUR_STEP=N` renders the tour's card N instead. The other `docs/*.png` images are screenshots of the running keyboard.
 
 `cargo test` types every character through real XKB layouts and checks the result: US, US-International, German (with and without dead keys), French, Swedish, Russian, and setups with more than one layout, each with Caps Lock on and off. It also checks which layouts get the extra key left of Z. Finally, it simulates clicks through `src/typing.rs` on real layouts: Shift and Shift lock, Caps Lock, Ctrl shortcuts, AltGr, Backspace, dead keys, suggestions, next words, and what gets learned.
 

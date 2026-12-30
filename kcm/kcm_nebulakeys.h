@@ -9,6 +9,8 @@
 #include <QMap>
 #include <QVariantMap>
 
+class QProcess;
+
 // The System Settings page for NebulaKeys. It edits the same plain
 // "key = value" config file the keyboard reads (~/.config/nebulakeys/config)
 // and tells the running keyboard to reload it on save.
@@ -31,6 +33,12 @@ class NebulaKeysModule : public KQuickConfigModule
     // Login-screen state: "enabled", "disabled",
     // "needs-system-install", "unsupported" (no Plasma Login Manager).
     Q_PROPERTY(QString loginScreen READ loginScreen NOTIFY loginScreenChanged)
+    // Every theme, as [{value, text}]: the keyboard's own list, with the
+    // user's theme files.
+    Q_PROPERTY(QVariantList themes READ themes NOTIFY themesChanged)
+    // The list could not be read, or the folder not opened, the last time.
+    Q_PROPERTY(bool themesFailed READ themesFailed NOTIFY themesFailedChanged)
+    Q_PROPERTY(bool themesFolderFailed READ themesFolderFailed NOTIFY themesFolderFailedChanged)
 
 public:
     NebulaKeysModule(QObject *parent, const KPluginMetaData &data);
@@ -46,6 +54,9 @@ public:
     bool tabletModeAvailable() const;
     bool touchAvailable() const;
     QString loginScreen() const;
+    QVariantList themes() const;
+    bool themesFailed() const;
+    bool themesFolderFailed() const;
 
     // Installed apps for the media-key editor's "app" type:
     // [{id, name, icon}] from the XDG applications dirs.
@@ -56,6 +67,11 @@ public:
     Q_INVOKABLE void forgetLearned();
     // --show / --hide / --quit the running keyboard.
     Q_INVOKABLE void sendCommand(const QString &command);
+    // Read the themes again: a file may have come or gone. The answer comes
+    // later, so a keyboard that hangs doesn't freeze the page.
+    Q_INVOKABLE void refreshThemes();
+    // Open the folder for the user's themes, made if need be.
+    Q_INVOKABLE void openThemesFolder();
     // Switch the login-screen keyboard via the pkexec helper.
     Q_INVOKABLE void setLoginScreen(bool on);
 
@@ -67,11 +83,21 @@ Q_SIGNALS:
     void settingsChanged();
     void runningChanged();
     void loginScreenChanged();
+    void themesChanged();
+    void themesFailedChanged();
+    void themesFolderFailedChanged();
 
 private:
     // Every key in the config file, including ones this page doesn't set.
     QMap<QString, QString> readConfig() const;
+    // Take the keyboard's answer to `--themes`; empty if there was none.
+    void takeThemes(const QString &answer);
 
     QVariantMap m_settings;
+    QVariantList m_themes;
+    bool m_themesFailed = false;
+    bool m_themesFolderFailed = false;
+    // Asking the keyboard for its themes; null when not.
+    QProcess *m_themesProbe = nullptr;
     QString m_version;
 };
