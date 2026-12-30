@@ -63,6 +63,7 @@ use crate::icons::Icons;
 use crate::keymap::SystemKeymap;
 use crate::keys::Keys;
 use crate::language::{self, Language};
+use crate::language_menu::LanguageMenu;
 use crate::layout::{self, Action, Key, Kind, Rect, SUGGESTION_SLOTS, Target};
 use crate::modifiers::Latch;
 use crate::predict::{self, Predictor};
@@ -71,7 +72,8 @@ use crate::sink::{Notice, Sent, Sink};
 use crate::split::{Place, Room};
 use crate::theme::{DARK, LIGHT, Palette};
 use crate::typing::{Output, Typing, Unconfirmed};
-use crate::{Msg, ipc, kde, swipe, tray};
+use crate::vocabulary::Vocabulary;
+use crate::{Msg, ipc, kde, language_choice, plasma_keyboard, swipe, tray, word_files};
 use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
 
 const BTN_LEFT: u32 = 0x110;
@@ -300,6 +302,8 @@ enum HoldKind {
     /// The spacebar: firing starts the cursor slide; released first it's
     /// a tap, so the key types on release like a modifier's.
     Cursor,
+    /// The globe: firing opens the language menu; a tap switches layouts.
+    Language,
     /// The move grip: staying inside the deadzone until the timer fires
     /// opens the layout switcher; a drag out of it becomes the move.
     Layout,
@@ -486,6 +490,7 @@ pub struct App {
     swipe: Option<Swipe>,
     /// The layout switcher the move grip's hold opened.
     mode_menu: Option<ModeMenu>,
+    language_menu: Option<LanguageMenu>,
     /// Fn is armed and row 0 currently shows F1–F12 (see `layout_hits`).
     fn_armed: bool,
     /// The tail row currently carries the split's two spacebars.
@@ -610,10 +615,16 @@ pub struct App {
     /// Modifiers, Caps, the word being typed: what a click types.
     typing: Typing,
 
-    predictor: Predictor,
-    /// The language of `predictor`: the layout's.
-    language: Language,
-    /// Running as the keyboard: `language` follows the layout. Pictures are of
+    vocabulary: Vocabulary,
+    /// The languages `vocabulary` has, or will once they are loaded.
+    languages: Vec<Language>,
+    /// Languages whose list turned out to have no words, so far.
+    wordless: Vec<Language>,
+    /// There are words for more than one language: a choice to offer.
+    language_choice: bool,
+    /// KDE answered about its layouts, so it can switch them.
+    kde_layouts: bool,
+    /// Running as the keyboard: `languages` follow the settings. Pictures are of
     /// English words.
     follow_language: bool,
     /// The suggestions in rank order; `suggestion_index` lays them out
@@ -792,7 +803,7 @@ impl Dispatch2<ZwpInputMethodV1, App> for ImData {
             zwp_input_method_v1::Event::Activate { id } => {
                 app.stop_repeat_of_old_field();
                 app.sink.activate(id);
-                app.typing.sensitive = false;
+                app.typing.set_sensitive(false);
                 app.field_purpose = 0;
                 app.adaptive_off = false;
                 app.reset_field();
@@ -842,7 +853,7 @@ impl Dispatch2<ZwpInputMethodContextV1, App> for ImContextData {
                 if sensitive != app.typing.sensitive {
                     app.stop_repeat_of_old_field();
                 }
-                app.typing.sensitive = sensitive;
+                app.typing.set_sensitive(sensitive);
                 // Every content_type event lands here — the field's kind
                 // may have an adaptive pane for it.
                 let purpose = app.sink.content_purpose().unwrap_or(0);
@@ -894,26 +905,6 @@ pub enum Mode {
 /// Render the keyboard with default settings to a PNG (no window, tray or uinput).
 pub fn render_png(path: &str, theme: ThemeChoice, word: &str) -> bool {
     run(Mode::Render { path: path.to_string(), theme, word: word.to_string() })
-}
-
-/// The word files of `language`. `learn`: with what was learned.
-fn word_files(language: Language, learn: bool) -> predict::Paths {
-    let data_file = |name: &str| {
-        std::iter::once(data_dir())
-            .chain(crate::config::system_data_dirs())
-            .map(|d| d.join(name))
-            .chain(std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("../../data").join(name))))
-            .find(|path| path.exists())
-    };
-    let learned = |name: &str| if learn { data_dir().join(name) } else { std::path::PathBuf::from("/dev/null") };
-    let words = data_file(&language.file("words"));
-    predict::Paths {
-        hunspell: if words.is_none() { language.hunspell() } else { None },
-        words,
-        next: data_file(&language.file("next")),
-        learned: learned(&language.file("learned")),
-        learned_next: learned(&language.file("learned_next")),
-    }
 }
 
 /// Returns false if the keyboard couldn't start or a render failed.
@@ -986,6 +977,7 @@ pub fn run(mode: Mode) -> bool {
         Mode::Keyboard { .. } => {
             listening = ipc::listen(tx.clone());
             kde::watch_layout(tx.clone());
+            kde::watch_on_screen_languages(tx.clone());
             kde::watch_color_scheme(tx.clone());
             kde::watch_clipboard(tx.clone());
             if input_panel.is_some() {
@@ -1014,7 +1006,7 @@ pub fn run(mode: Mode) -> bool {
         }
     }
     // Rendering uses the plain dictionary, never words learned from your typing.
-    let mut predictor = Predictor::load(word_files(language::ENGLISH, keyboard));
+    let mut predictor = Predictor::load(word_files::paths(language::ENGLISH, keyboard));
     if predictor.is_empty() {
         eprintln!("nebulakeys: no words.txt found; suggestions disabled");
     }
@@ -1088,6 +1080,7 @@ pub fn run(mode: Mode) -> bool {
         popup: None,
         swipe: None,
         mode_menu: None,
+        language_menu: None,
         fn_armed: false,
         split_tail: false,
         resize_tap_at: None,
@@ -1161,10 +1154,14 @@ pub fn run(mode: Mode) -> bool {
             typing.set_auto_caps(config.auto_caps);
             typing.set_double_space(config.double_space_period);
             typing.set_altcodes(config.altcodes);
+            typing.set_password_screen(crate::config::greeter());
             typing
         },
-        predictor,
-        language: language::ENGLISH,
+        vocabulary: Vocabulary::new(language::ENGLISH, predictor),
+        languages: vec![language::ENGLISH],
+        wordless: Vec::new(),
+        language_choice: false,
+        kde_layouts: false,
         follow_language: keyboard,
         suggestions: vec![None; SUGGESTION_SLOTS],
         undo_slots: None,
@@ -1215,7 +1212,7 @@ pub fn run(mode: Mode) -> bool {
         }
         let _ = app.conn.flush();
     }
-    app.predictor.save();
+    app.vocabulary.save();
     app.config.save();
     if listening {
         // Last: a waiting new instance takes over once it is gone.
@@ -1291,7 +1288,7 @@ impl App {
                 // A word typed before Forget must not return in a new pair.
                 self.reset_field();
                 // This language's, then every other's.
-                let forgot = self.predictor.forget();
+                let forgot = self.vocabulary.forget();
                 if let Err(err) = forgot.and(predict::forget_files(&data_dir())) {
                     kde::alert(
                         "NebulaKeys couldn't forget everything",
@@ -1407,6 +1404,7 @@ impl App {
                 self.config.theme = saved.theme;
                 self.config.suggestions = saved.suggestions;
                 self.config.learning = saved.learning;
+                self.config.languages = saved.languages;
                 self.config.function_row = saved.function_row;
                 self.config.auto_show = saved.auto_show;
                 self.config.auto_show_tablet_only = saved.auto_show_tablet_only;
@@ -1452,11 +1450,12 @@ impl App {
                 self.typing.set_auto_caps(saved.auto_caps);
                 self.typing.set_double_space(saved.double_space_period);
                 self.typing.set_altcodes(saved.altcodes);
-                self.predictor.set_use_learned(saved.learning);
+                self.vocabulary.set_use_learned(saved.learning);
                 if pairing_changed {
                     // A word typed before the switch mustn't pair with one after it.
                     self.reset_field();
                 }
+                self.update_languages();
                 if !self.config.auto_show {
                     self.auto_shown = false;
                     self.cancel_auto_hide();
@@ -1505,22 +1504,29 @@ impl App {
                     self.below_menu = true;
                 }
             }
-            Msg::Dictionary(language, mut predictor) => {
-                // Unless the layout changed again.
-                if language == self.language {
-                    // Only now: it may have been forgotten in the meantime.
-                    predictor.load_learned();
-                    predictor.set_use_learned(self.config.learning);
-                    self.predictor = *predictor;
-                    self.update_suggestions();
+            Msg::Dictionaries(loaded) => {
+                for (language, mut words) in loaded {
+                    if words.is_empty() {
+                        eprintln!("nebulakeys: no words for {}: its list is empty or damaged", language.name());
+                        self.wordless.push(language);
+                        continue;
+                    }
+                    words.set_use_learned(self.config.learning);
+                    self.vocabulary.add(language, words);
                 }
+                // Without the ones that have no words.
+                self.update_languages();
+                self.vocabulary.keep(&self.languages);
+                self.update_suggestions();
             }
+            Msg::LanguagesChanged => self.update_languages(),
             Msg::Group(group) => {
                 self.group = group;
+                self.kde_layouts = true;
                 if let Some(km) = self.keymap.as_mut() {
                     km.set_group(group);
                 }
-                self.update_language();
+                self.update_languages();
                 self.refresh_rows();
                 self.dirty = true;
             }
@@ -1542,7 +1548,10 @@ impl App {
     fn refresh_rows(&mut self) {
         let iso = self.keymap.as_mut().is_some_and(|km| km.needs_iso_key());
         let altgr = self.keymap.as_ref().is_some_and(|km| km.level3_code() == Some(layout::MOD_ALT_R));
-        let rows = Self::alpha_rows(&self.config, iso, altgr);
+        let mut rows = Self::alpha_rows(&self.config, iso, altgr);
+        if self.offers_languages() {
+            layout::add_language_key(&mut rows);
+        }
         if rows != self.alpha {
             // Cancel before dropping modifiers that the new layout lacks.
             self.touch_cancel();
@@ -1725,6 +1734,9 @@ impl App {
         self.hide();
         self.config.start_visible = start_visible;
         self.screen_locked = true;
+        self.typing.set_password_screen(true);
+        // Without the globe.
+        self.refresh_rows();
         self.create_lock_panel(output);
     }
 
@@ -1775,6 +1787,8 @@ impl App {
         }
         self.drop_lock_panel();
         self.screen_locked = false;
+        self.typing.set_password_screen(crate::config::greeter());
+        self.refresh_rows();
         let start_visible = self.config.start_visible;
         if start_visible {
             self.show();
@@ -1804,6 +1818,9 @@ impl App {
             }
             return;
         }
+        // A setting or a dictionary may have changed while it was hidden.
+        self.update_languages();
+        self.refresh_rows();
         self.fit_to_output();
         if self.docked() {
             // Same machinery as the lock-screen panel: KWin docks it at
@@ -1900,6 +1917,7 @@ impl App {
         // These take every press while open. Locking hides the keyboard
         // through here too, and the lock screen can't draw the picker.
         self.mode_menu = None;
+        self.language_menu = None;
         self.clip_menu = None;
         self.clip_down = None;
         // A hidden keyboard drops the tour; hiding counts as having
@@ -1936,7 +1954,7 @@ impl App {
         self.frame_pending = false;
         self.config.start_visible = false;
         self.config_dirty = true;
-        self.predictor.save();
+        self.vocabulary.save();
         self.update_tray();
     }
 
@@ -2046,7 +2064,7 @@ impl App {
         // A tap off the keyboard moved focus: the switcher goes too,
         // and the tour counts as seen rather than resuming mid-card.
         self.clip_down = None;
-        if self.mode_menu.take().is_some() || self.clip_menu.take().is_some() {
+        if self.mode_menu.take().is_some() || self.language_menu.take().is_some() || self.clip_menu.take().is_some() {
             self.dirty = true;
         }
         if self.tutorial.is_some() {
@@ -2230,8 +2248,8 @@ impl App {
         }
         for learning in self.unconfirmed.confirmed(|words| self.sink.shows_words(words, reported)) {
             match learning {
-                Output::Learn(word) => self.predictor.learn(&word),
-                Output::LearnPair(previous, word) => self.predictor.learn_pair(&previous, &word),
+                Output::Learn(word) => self.vocabulary.learn(&word),
+                Output::LearnPair(previous, word) => self.vocabulary.learn_pair(&previous, &word),
                 _ => continue,
             }
             self.schedule_learned_save();
@@ -2249,34 +2267,99 @@ impl App {
         let timer = Timer::from_duration(Duration::from_secs(3));
         let _ = self.loop_handle.insert_source(timer, |_, _, app: &mut App| {
             app.learned_save_pending = false;
-            app.predictor.save();
+            app.vocabulary.save();
             TimeoutAction::Drop
         });
     }
 
-    /// Follow the layout to another language's words. They load in the
+    /// Follow the settings that choose the languages. New ones load in the
     /// background: a big dictionary takes a moment, and typing goes on.
-    fn update_language(&mut self) {
+    fn update_languages(&mut self) {
+        self.choose_languages();
+        // An open menu shows the choice, and picks from it.
+        if self.language_menu.is_some() {
+            self.language_menu = Some(self.new_language_menu());
+            self.dirty = true;
+        }
+    }
+
+    /// Whether there are words for `language`, as far as we know: a list can
+    /// turn out to be empty.
+    fn has_words(&self, language: Language) -> bool {
+        word_files::exist(language) && !self.wordless.contains(&language)
+    }
+
+    fn choose_languages(&mut self) {
+        self.language_choice = Language::all().filter(|language| self.has_words(*language)).nth(1).is_some();
         let Some(keymap) = &self.keymap else { return };
-        let language = Language::of_layout(&keymap.layout_name());
-        if language == self.language || !self.follow_language {
+        if !self.follow_language {
             return;
         }
-        self.predictor.save();
-        // Half a word in one language is none in the other.
-        self.reset_field();
-        self.language = language;
-        self.predictor = Predictor::empty(word_files(language, true));
+        let (layouts, active) = (keymap.layout_names(), keymap.group as usize);
+        let sources = language_choice::sources(&self.config.languages, plasma_keyboard::languages(), &layouts, active);
+        let choice = language_choice::resolve(&sources, |language| self.has_words(language));
+        if choice.languages == self.languages {
+            return;
+        }
+        let missing: Vec<Language> = choice.languages.iter().copied().filter(|language| !self.vocabulary.has(*language)).collect();
+        if !missing.is_empty() || choice.languages.len() != self.languages.len() {
+            let codes: Vec<&str> = choice.languages.iter().map(|language| language.code).collect();
+            eprintln!("nebulakeys: languages: {}, chosen by {}", codes.join(", "), choice.source);
+            // Half a word in one language may be none in the others.
+            self.reset_field();
+        }
+        self.languages = choice.languages;
+        self.vocabulary.keep(&self.languages);
         self.update_suggestions();
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let mut predictor = Predictor::dictionary(word_files(language, true));
-            if predictor.is_empty() {
-                eprintln!("nebulakeys: no word list or Hunspell dictionary for \"{}\"; suggesting English words", language.code);
-                predictor = Predictor::dictionary(word_files(language::ENGLISH, true));
-            }
-            let _ = tx.send(Msg::Dictionary(language, Box::new(predictor)));
-        });
+        if !missing.is_empty() {
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::Dictionaries(word_files::load(&missing)));
+            });
+        }
+    }
+
+    /// Whether to show the globe: it has something to do, and somebody
+    /// logged in to do it for.
+    fn offers_languages(&self) -> bool {
+        (self.language_choice || self.can_switch_layout()) && !self.locked() && !crate::config::greeter()
+    }
+
+    fn can_switch_layout(&self) -> bool {
+        self.kde_layouts && self.keymap.as_ref().is_some_and(|km| km.layout_count() > 1)
+    }
+
+    /// The globe's hold, or its tap when there is one layout.
+    fn open_language_menu(&mut self) {
+        self.feedback.tick();
+        self.language_menu = Some(self.new_language_menu());
+        self.dirty = true;
+    }
+
+    fn new_language_menu(&self) -> LanguageMenu {
+        LanguageMenu::new(&self.config.languages, &self.languages, Language::all().filter(|language| self.has_words(*language)))
+    }
+
+    /// Where the language menu and its cells are, if it is open.
+    fn language_menu_place(&self) -> Option<(Rect, Vec<Rect>)> {
+        let menu = self.language_menu.as_ref()?;
+        let globe = |t: Target| matches!(t, Target::Key(r, i) if self.rows.get(r).and_then(|row| row.get(i)).is_some_and(|key| key.kind == Kind::Language));
+        let key = self.hits.iter().find(|(_, t)| globe(*t))?.0;
+        let (w, h) = self.size();
+        Some(menu.place(key, (w as f32, h as f32)))
+    }
+
+    fn language_cell(&self, pos: (f64, f64)) -> Option<usize> {
+        self.language_menu_place()?.1.iter().position(|cell| cell.contains(pos.0 as f32, pos.1 as f32))
+    }
+
+    /// Tick or untick a language. The menu stays, showing the result.
+    fn pick_language(&mut self, cell: usize) {
+        let Some(menu) = &self.language_menu else { return };
+        self.config.languages = menu.pick(cell);
+        self.config_dirty = true;
+        self.feedback.tick();
+        self.update_languages();
     }
 
     fn update_suggestions(&mut self) {
@@ -2288,9 +2371,9 @@ impl App {
             slots.resize(SUGGESTION_SLOTS, None);
             slots
         } else if !word.is_empty() {
-            self.predictor.arrange(word, self.typing.previous(), &self.suggestions)
+            self.vocabulary.arrange(word, self.typing.previous(), &self.suggestions)
         } else if let Some(previous) = self.typing.previous() {
-            let mut next: Vec<Option<String>> = self.predictor.next_words(previous, SUGGESTION_SLOTS).into_iter().map(Some).collect();
+            let mut next: Vec<Option<String>> = self.vocabulary.next_words(previous, SUGGESTION_SLOTS).into_iter().map(Some).collect();
             next.resize(SUGGESTION_SLOTS, None);
             next
         } else {
@@ -2699,6 +2782,8 @@ impl App {
         }
         self.hover = None;
         self.pressed = None;
+        // Its globe may be gone, and an unseen menu would take a press.
+        self.language_menu = None;
         // The rebuild put the mode row at index 0; `layout_hits` re-arms
         // the F-row swap if Fn is still on.
         self.fn_armed = false;
@@ -2969,6 +3054,7 @@ impl App {
             let hold = app.hold.take();
             match hold.map(|hold| hold.kind) {
                 Some(HoldKind::Popup(pending)) => app.open_alternates(row, index, pending),
+                Some(HoldKind::Language) => app.open_language_menu(),
                 Some(HoldKind::Cursor) => {
                     let step = app.hits.iter().find(|(_, t)| *t == Target::Key(row, index)).map(|hit| hit.0.h * 0.6).unwrap_or(24.0) as f64;
                     app.cursor_slide = Some(CursorSlide {
@@ -3068,7 +3154,7 @@ impl App {
             && !self.typing.sensitive
             && !self.locked()
             && !crate::config::greeter()
-            && !self.predictor.is_empty()
+            && !self.vocabulary.is_empty()
             && pending.typed.chars().count() == 1
             && pending.typed.chars().all(char::is_alphabetic)
             && !self.on_held_key(*row, *index)
@@ -3122,9 +3208,9 @@ impl App {
             }
         }
         let path: Vec<swipe::Point> = swipe.points.iter().map(|p| (p.0 / unit.0, p.1 / unit.1)).collect();
-        let joins = self.predictor.joins(self.typing.word());
+        let joins = self.vocabulary.joins(self.typing.word());
         let previous = Some(self.typing.word()).filter(|word| !word.is_empty() && !joins).or(self.typing.previous());
-        let words = self.predictor.swipe(&path, &letters, previous, SUGGESTION_SLOTS + 1);
+        let words = self.vocabulary.swipe(&path, &letters, self.typing.word(), previous, SUGGESTION_SLOTS + 1);
         dlog(format!("swipe: {} points, {} words", path.len(), words.len()));
         let out = self.typing.swipe(&swipe.typed, words, joins);
         self.send_quiet(out);
@@ -3178,7 +3264,7 @@ impl App {
         // the grip, an alternates popup above its key. On the split's
         // hole-y region their cells would fall through to the window
         // behind; fold them in while one is up.
-        let overlay = self.mode_menu.is_some() || self.popup.is_some() || self.clip_menu.is_some();
+        let overlay = self.mode_menu.is_some() || self.language_menu.is_some() || self.popup.is_some() || self.clip_menu.is_some();
         if panels == self.region_panels && overlay == self.region_overlay {
             return;
         }
@@ -3197,6 +3283,7 @@ impl App {
                 // grip, an alternates popup above its key, the tour card.
                 for rect in [
                     self.mode_menu_rect().map(|m| m.0),
+                    self.language_menu_place().map(|m| m.0),
                     self.popup_strip().map(|p| p.0),
                     self.clip_menu_layout().map(|m| m.0),
                     self.tutorial_layout().map(|t| t.card),
@@ -3335,6 +3422,9 @@ impl App {
                 out += &format!("{} {} {}\n", name, (rect.x + rect.w / 2.0) as i32, (rect.y + rect.h / 2.0) as i32);
             }
         }
+        for (i, cell) in self.language_menu_place().map(|m| m.1).into_iter().flatten().enumerate() {
+            out += &format!("lang:{i} {} {}\n", (cell.x + cell.w / 2.0) as i32, (cell.y + cell.h / 2.0) as i32);
+        }
         let _ = std::fs::write(path, out);
     }
 
@@ -3363,6 +3453,7 @@ impl App {
             Kind::Char => self.keymap.as_mut().and_then(|km| km.label(key.code, false, false)).unwrap_or_else(|| key.code.to_string()),
             Kind::Space => "space".into(),
             Kind::Symbols => if self.pane_active.is_some() { "abc" } else { "?123" }.into(),
+            Kind::Language => "globe".into(),
             Kind::Pane(name) => name.clone(),
             Kind::Text(text) => text.clone(),
             Kind::Resize => "resize".into(),
@@ -3857,6 +3948,7 @@ impl App {
                                 (p.key_special, "?123".to_string())
                             }
                         }
+                        Kind::Language => (p.key_special, "@globe".to_string()),
                         // A media row action — its theme icon is drawn
                         // after the match; this is the label fallback.
                         Kind::Action(action) => {
@@ -4116,6 +4208,10 @@ impl App {
                 }
                 self.draw_icon(pixmap, glyph, x + cell * f * i as f32, y, cell * f, h, f, p.suggestion, color);
             }
+        }
+
+        if let (Some(place), Some(menu)) = (self.language_menu_place(), &self.language_menu) {
+            menu.paint(&mut self.renderer, pixmap, &p, place, f, font_px * 0.72);
         }
 
         // The clipboard picker: a column of recent copies under the
@@ -4459,6 +4555,15 @@ impl App {
                 self.renderer.fill_polygon(pixmap, &octagon(r * 0.72, std::f32::consts::FRAC_PI_8), dim);
                 self.renderer.fill_polygon(pixmap, &octagon(r * 0.32, 0.0), bg);
             }
+            "@globe" => {
+                // Its outline, equator and two meridians.
+                let r = r * 1.1;
+                for half in [r, r * 0.45] {
+                    let (w, h) = (half * 2.0, r * 2.0);
+                    self.renderer.stroke_round_rect(pixmap, cx - half, cy - r, w, h, half, r * 0.16, color);
+                }
+                self.renderer.line(pixmap, (cx - r, cy), (cx + r, cy), r * 0.16, color);
+            }
             "☺" => {
                 // The emoji key: a solid smiley — circle face with the eyes
                 // and smile cut back out in the key's own fill, like ⌫.
@@ -4519,6 +4624,17 @@ impl App {
             if self.clip_menu_layout().is_some_and(|(r, ..)| !r.contains(px, py)) {
                 self.clip_menu = None;
                 self.clip_down = None;
+            }
+            self.dirty = true;
+            return;
+        }
+        // In the language menu a press on a cell arms it, and the release
+        // ticks it; a press elsewhere closes the menu.
+        if self.language_menu.is_some() {
+            let armed = self.language_cell(self.pointer_pos);
+            self.language_menu = self.language_menu.take().filter(|_| armed.is_some());
+            if let Some(menu) = &mut self.language_menu {
+                menu.armed = armed;
             }
             self.dirty = true;
             return;
@@ -4604,6 +4720,14 @@ impl App {
                         }
                         let (out, _) = self.compute_key(r, i, false);
                         self.send(out);
+                    }
+                    return;
+                }
+                if kind == Kind::Language {
+                    if right {
+                        self.open_language_menu();
+                    } else {
+                        self.start_hold(r, i, HoldKind::Language);
                     }
                     return;
                 }
@@ -5057,6 +5181,7 @@ impl App {
     fn start_tutorial(&mut self) {
         self.clip_menu = None;
         self.mode_menu = None;
+        self.language_menu = None;
         self.popup = None;
         self.tutorial = Some(0);
         self.tutorial_press = None;
@@ -5221,6 +5346,12 @@ impl App {
                 // The move grip's hold opened the switcher — its tap does
                 // nothing (it isn't `rows[0][0]`'s key).
                 HoldKind::Layout => {}
+                // Without a second layout, the menu is all there is.
+                HoldKind::Language if on_key && self.can_switch_layout() => {
+                    self.feedback.tick();
+                    kde::next_layout();
+                }
+                HoldKind::Language if on_key => self.open_language_menu(),
                 _ if on_key => {
                     self.perform_key(hold.row, hold.index, false);
                 }
@@ -5236,6 +5367,11 @@ impl App {
             self.mode_menu = None;
             let (mode, split, _) = MODE_MENU[i];
             self.apply_layout(mode, split);
+        }
+        if let Some(cell) = self.language_menu.as_mut().and_then(|menu| menu.armed.take())
+            && self.language_cell(self.pointer_pos) == Some(cell)
+        {
+            self.pick_language(cell);
         }
         // A pick goes out instead of the held-back press; back on the key
         // commits the press as a tap; off both is an escape — nothing.
@@ -5318,6 +5454,7 @@ impl App {
         }
         self.popup = None;
         self.mode_menu = None;
+        self.language_menu = None;
         self.clip_menu = None;
         self.clip_down = None;
         self.cancel_clipboard_hold();
@@ -5388,6 +5525,7 @@ impl App {
         }
         self.popup = None;
         self.mode_menu = None;
+        self.language_menu = None;
         self.clip_menu = None;
         self.clip_down = None;
         self.cancel_clipboard_hold();
@@ -6016,7 +6154,7 @@ impl KeyboardHandler for App {
             Some(mut km) => {
                 km.set_group(self.group);
                 self.keymap = Some(km);
-                self.update_language();
+                self.update_languages();
                 self.refresh_rows();
             }
             None => eprintln!("nebulakeys: could not parse the system keymap"),
@@ -6046,7 +6184,7 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Leave { .. } => {
                     self.clip_down = None;
-                    if self.mode_menu.take().is_some() || self.clip_menu.take().is_some() {
+                    if self.mode_menu.take().is_some() || self.language_menu.take().is_some() || self.clip_menu.take().is_some() {
                         self.dirty = true;
                     }
                     if self.drag.is_none() {

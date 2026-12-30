@@ -1,5 +1,5 @@
-//! Which language the current keyboard layout types, for the word list to
-//! suggest and swipe from, and spelling words without their accents.
+//! The languages there may be words for, by the names XKB layouts and locales
+//! give them, and spelling words without their accents.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,9 +60,46 @@ const LAYOUTS: &[(&str, &str, &str)] = &[
 
 impl Language {
     /// The language of the layout XKB calls `name`, such as "Italian (no
-    /// dead keys)". English if it isn't one with words to look for.
-    pub fn of_layout(name: &str) -> Language {
-        LAYOUTS.iter().find(|(start, _, _)| name.starts_with(start)).map_or(ENGLISH, |&(_, code, region)| Language { code, region })
+    /// dead keys)". `None` if it isn't one with words to look for.
+    pub fn of_layout(name: &str) -> Option<Language> {
+        if name.starts_with("English") {
+            return Some(ENGLISH);
+        }
+        LAYOUTS.iter().find(|(start, _, _)| name.starts_with(start)).map(|&(_, code, region)| Language { code, region })
+    }
+
+    /// The language of a locale: "it_IT", "it", "pt-BR", "de_AT.UTF-8". A
+    /// region without an entry here gets the language's own.
+    pub fn of_locale(locale: &str) -> Option<Language> {
+        let mut parts = locale.trim().split(['_', '-', '.', '@']);
+        let (code, region) = (parts.next()?, parts.next().unwrap_or(""));
+        if code.eq_ignore_ascii_case(ENGLISH.code) {
+            return Some(ENGLISH);
+        }
+        let known = || LAYOUTS.iter().filter(|(_, known, _)| known.eq_ignore_ascii_case(code));
+        let found = known().find(|(_, _, known)| known.eq_ignore_ascii_case(region)).or_else(|| known().min_by_key(|l| l.0.contains('(')));
+        found.map(|&(_, code, region)| Language { code, region })
+    }
+
+    /// Every language, each in one region.
+    pub fn all() -> impl Iterator<Item = Language> {
+        let first = |i: usize| LAYOUTS[..i].iter().all(|(_, code, _)| *code != LAYOUTS[i].1);
+        std::iter::once(ENGLISH).chain((0..LAYOUTS.len()).filter(move |&i| first(i)).filter_map(|i| Language::of_locale(LAYOUTS[i].1)))
+    }
+
+    /// What `of_locale` reads back: "it_IT".
+    pub fn locale(&self) -> String {
+        if self.region.is_empty() { self.code.into() } else { format!("{}_{}", self.code, self.region) }
+    }
+
+    /// Its English name, without the region.
+    pub fn name(&self) -> &'static str {
+        let layouts = LAYOUTS.iter().filter(|(_, code, _)| *code == self.code);
+        // Breton only has "French (Breton".
+        layouts
+            .map(|(name, _, _)| *name)
+            .min_by_key(|name| name.contains('('))
+            .map_or("English", |name| name.rsplit('(').next().unwrap_or(name))
     }
 
     /// The name of this language's `name` file: "words" -> "words.it.txt".
@@ -183,12 +220,41 @@ mod tests {
             ("Portuguese", "pt", "PT"),
             ("Portuguese (Brazil)", "pt", "BR"),
             ("German (Austria, no dead keys)", "de", "AT"),
-            // Nothing to go by: what it was before there were others.
-            ("Belgian", "en", "US"),
-            ("", "en", "US"),
         ] {
-            assert_eq!(Language::of_layout(name), Language { code, region }, "{name}");
+            assert_eq!(Language::of_layout(name), Some(Language { code, region }), "{name}");
         }
+        // Nothing to go by.
+        assert_eq!(["Belgian", ""].map(Language::of_layout), [None, None]);
+    }
+
+    #[test]
+    fn locales_name_their_language() {
+        for (locale, found) in [
+            ("it_IT", "it_IT"),
+            ("it", "it_IT"),
+            ("IT", "it_IT"),
+            ("pt_BR", "pt_BR"),
+            ("pt-br", "pt_BR"),
+            ("pt_AO", "pt_PT"),
+            ("de_AT.UTF-8", "de_AT"),
+            ("en_GB", "en_US"),
+            ("br", "br_FR"),
+            ("eo", "eo"),
+        ] {
+            assert_eq!(Language::of_locale(locale).map(|l| l.locale()).as_deref(), Some(found), "{locale}");
+        }
+        assert_eq!(["", "ja_JP", "auto", "italian"].map(Language::of_locale), [None; 4]);
+    }
+
+    #[test]
+    fn every_language_is_listed_once_by_name() {
+        let all: Vec<Language> = Language::all().collect();
+        let mut codes: Vec<&str> = all.iter().map(|l| l.code).collect();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes.len(), all.len());
+        assert!(all.iter().all(|l| Language::of_locale(&l.locale()) == Some(*l) && !l.name().contains('(')));
+        assert_eq!(["en", "pt", "br"].map(|code| Language::of_locale(code).unwrap().name()), ["English", "Portuguese", "Breton"]);
     }
 
     #[test]
@@ -207,7 +273,7 @@ mod tests {
         for name in ["de_AT.dic", "de_AT.aff", "de_DE_frami.dic", "de_DE_frami.aff", "del_IN.dic", "del_IN.aff", "it_IT.dic"] {
             fs::write(dir.join(name), "").unwrap();
         }
-        let find = |layout| Language::of_layout(layout).hunspell_in(std::slice::from_ref(&dir));
+        let find = |layout| Language::of_layout(layout).unwrap().hunspell_in(std::slice::from_ref(&dir));
         let found = [find("German"), find("German (Austria)"), find("German (Switzerland)"), find("Italian"), find("Greek")];
         fs::remove_dir_all(&dir).unwrap();
         // Italian lacks its rules.

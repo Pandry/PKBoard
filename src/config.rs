@@ -77,6 +77,9 @@ pub struct Config {
     pub suggestions: bool,
     /// Learn from typing to rank suggestions (only while suggestions are on).
     pub learning: bool,
+    /// The languages to suggest and swipe words in, such as `it,en`. `auto`
+    /// goes by the desktop's settings (see `language_choice`).
+    pub languages: String,
     pub function_row: bool,
     /// Show when a text field gets focus, and hide again when it loses it.
     pub auto_show: bool,
@@ -179,6 +182,7 @@ impl Default for Config {
             opacity: 0.88,
             suggestions: true,
             learning: true,
+            languages: crate::language_choice::AUTOMATIC.to_string(),
             function_row: false,
             auto_show: true,
             auto_show_tablet_only: false,
@@ -233,6 +237,12 @@ fn xdg_dir(value: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, 
 
 fn xdg_config_home() -> PathBuf {
     xdg_dir(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"), ".config")
+}
+
+/// The user's configuration folder, then the system's, most important first.
+pub fn xdg_config_dirs() -> Vec<PathBuf> {
+    let system = std::env::var_os("XDG_CONFIG_DIRS").filter(|dirs| !dirs.is_empty()).unwrap_or_else(|| "/etc/xdg".into());
+    std::iter::once(xdg_config_home()).chain(std::env::split_paths(&system).filter(|dir| dir.is_absolute())).collect()
 }
 
 fn xdg_data_home() -> PathBuf {
@@ -310,6 +320,7 @@ impl Config {
                 "opacity" => config.opacity = value.parse::<f32>().unwrap_or(config.opacity).clamp(0.3, 1.0),
                 "suggestions" => config.suggestions = value == "true",
                 "learning" => config.learning = value == "true",
+                "languages" => config.languages = value.to_string(),
                 "function_row" => config.function_row = value == "true",
                 "auto_show" => config.auto_show = value == "true",
                 "auto_show_tablet_only" => config.auto_show_tablet_only = value == "true",
@@ -365,7 +376,7 @@ impl Config {
         }
         let _ = fs::create_dir_all(config_dir());
         let text = format!(
-            "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\ntheme = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
+            "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nlanguages = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\ntheme = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
 altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nswipe_typing = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nsplit_inset = {}\nsplit_lift = {}\nmode = {}\ndock_layout = {}\n",
             self.x,
             self.y,
@@ -376,6 +387,7 @@ altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval 
             self.opacity,
             self.suggestions,
             self.learning,
+            self.languages,
             self.function_row,
             self.auto_show,
             self.auto_show_tablet_only,

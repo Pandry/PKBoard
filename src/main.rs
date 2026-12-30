@@ -11,9 +11,12 @@ mod kde;
 mod keymap;
 mod keys;
 mod language;
+mod language_choice;
+mod language_menu;
 mod layout;
 mod login;
 mod modifiers;
+mod plasma_keyboard;
 mod predict;
 mod render;
 mod sink;
@@ -23,6 +26,8 @@ mod theme;
 mod tray;
 mod typing;
 mod uinput;
+mod vocabulary;
+mod word_files;
 
 pub enum Msg {
     Toggle,
@@ -38,8 +43,10 @@ pub enum Msg {
     /// The desktop's KDE colour scheme changed (None: not available).
     SystemColors(Option<theme::Palette>),
     Group(u32),
-    /// The words of a language, loaded.
-    Dictionary(language::Language, Box<predict::Predictor>),
+    /// The words of some languages, loaded.
+    Dictionaries(Vec<(language::Language, predict::Predictor)>),
+    /// KDE's choice of languages for on-screen keyboards changed.
+    LanguagesChanged,
     /// The tray menu is opening: drop the keyboard below it.
     TrayMenuOpened,
     /// KDE's tablet mode changed (KWin TabletModeManager).

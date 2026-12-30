@@ -59,8 +59,8 @@ impl Letters {
     }
 }
 
-/// The words `path` could mean, as indices into `words`, best first. `words`
-/// are each a word in lowercase without accents and how it is written: a
+/// The words `path` could mean, best first: each its index in `words` and its
+/// score. `words` are each a word in lowercase without accents and how it is written: a
 /// finger may go to "ü" or to "u" for "über". `weight` is the logarithm of how likely one is.
 pub fn rank<'a>(
     path: &[Point],
@@ -68,7 +68,7 @@ pub fn rank<'a>(
     words: impl Iterator<Item = (&'a str, &'a str)>,
     weight: impl Fn(usize) -> f32,
     limit: usize,
-) -> Vec<usize> {
+) -> Vec<(usize, f32)> {
     let (Some(&start), Some(&end)) = (path.first(), path.last()) else { return Vec::new() };
     let drawn_length = length(path);
     let drawn = resample(path, drawn_length);
@@ -101,7 +101,7 @@ pub fn rank<'a>(
     }
     found.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     found.truncate(limit);
-    found.into_iter().map(|(i, _)| i).collect()
+    found
 }
 
 fn distance(a: Point, b: Point) -> f32 {
@@ -148,10 +148,10 @@ fn mismatch(a: &[Point; SAMPLES], b: &[Point; SAMPLES]) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    fn qwerty() -> Letters {
+    pub fn qwerty() -> Letters {
         let mut letters = Letters::default();
         for (y, (indent, row)) in [(0.0, "qwertyuiop"), (0.25, "asdfghjkl"), (0.75, "zxcvbnm")].into_iter().enumerate() {
             for (x, letter) in row.chars().enumerate() {
@@ -172,9 +172,9 @@ mod tests {
     }
 
     /// Repeatable noise: roughly normal, with a spread of 1.
-    struct Noise(u64);
+    pub struct Noise(pub u64);
     impl Noise {
-        fn next(&mut self) -> f32 {
+        pub fn next(&mut self) -> f32 {
             (0..12)
                 .map(|_| {
                     self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -187,7 +187,7 @@ mod tests {
 
     /// A hand's version of a word: letters missed by `miss` keys, corners
     /// cut, and a wobble on the way.
-    fn draw(letters: &Letters, word: &str, miss: f32, noise: &mut Noise) -> Vec<Point> {
+    pub fn draw(letters: &Letters, word: &str, miss: f32, noise: &mut Noise) -> Vec<Point> {
         let mut corners = Vec::new();
         letters.path(word, &mut corners).unwrap();
         for p in &mut corners {
@@ -225,8 +225,8 @@ mod tests {
             }
             let ranked = rank(&path, &letters, words.iter().map(|w| (w.0.as_str(), w.0.as_str())), |i| words[i].1, 5);
             total += 1;
-            first += usize::from(ranked.first().is_some_and(|&i| words[i].0 == *word));
-            shown += usize::from(ranked.iter().any(|&i| words[i].0 == *word));
+            first += usize::from(ranked.first().is_some_and(|&(i, _)| words[i].0 == *word));
+            shown += usize::from(ranked.iter().any(|&(i, _)| words[i].0 == *word));
         }
         (first as f32 / total as f32, shown as f32 / total as f32)
     }
@@ -251,7 +251,8 @@ mod tests {
         letters.set('t', (4.0, 0.0));
         letters.set('o', (8.0, 0.0));
         letters.set('é', (1.0, 0.0));
-        assert_eq!(rank(&[(4.0, 0.0), (8.0, 0.0)], &letters, ["two", "to", "t"].map(|w| (w, w)).into_iter(), |_| 0.0, 5), [1]);
+        let ranked = rank(&[(4.0, 0.0), (8.0, 0.0)], &letters, ["two", "to", "t"].map(|w| (w, w)).into_iter(), |_| 0.0, 5);
+        assert_eq!(ranked.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [1]);
     }
 
     #[test]
@@ -260,7 +261,7 @@ mod tests {
         letters.set('ü', (10.0, 0.0));
         let words = [("fur", "für"), ("four", "four")];
         for u in [(6.0, 0.0), (10.0, 0.0)] {
-            assert_eq!(rank(&[(3.25, 1.0), u, (3.0, 0.0)], &letters, words.into_iter(), |_| 0.0, 1), [0], "{u:?}");
+            assert_eq!(rank(&[(3.25, 1.0), u, (3.0, 0.0)], &letters, words.into_iter(), |_| 0.0, 1)[0].0, 0, "{u:?}");
         }
         // Without that key, only the plain one.
         assert!(rank(&[(3.25, 1.0), (10.0, 0.0), (3.0, 0.0)], &qwerty(), words.into_iter().take(1), |_| 0.0, 1).is_empty());

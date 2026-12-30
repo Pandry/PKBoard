@@ -50,6 +50,27 @@ struct Next {
     base: f32,
 }
 
+/// The share of all words that one of an unranked dictionary is taken to have
+/// next to another language's, as a logarithm: about what the words people
+/// type have. Its real share is unknown.
+const UNRANKED_SHARE: f32 = -8.0;
+
+/// A completion, and what to rank it by.
+pub struct Completion {
+    pub word: String,
+    /// How likely it is right after the previous word, if it is a likely one.
+    pub next: Option<f32>,
+    pub score: f32,
+}
+
+impl Completion {
+    /// Best first: likely next words, then the rest.
+    pub fn order(&self, other: &Completion) -> std::cmp::Ordering {
+        // None sorts below Some.
+        other.next.partial_cmp(&self.next).unwrap_or(std::cmp::Ordering::Equal).then(other.score.total_cmp(&self.score))
+    }
+}
+
 /// Where the predictor's files are.
 pub struct Paths {
     /// Dictionary with frequencies (`words.txt`).
@@ -71,6 +92,8 @@ pub struct Predictor {
     joining: HashSet<String>,
     /// `words` says how common each word is: it is a list of ours.
     ranked: bool,
+    /// The logarithm of all of `words` together, on the scale of their `base`.
+    total: f32,
     /// Keyed by index into `words`, so each word is stored once.
     next: HashMap<u32, Vec<Next>>,
     learned: HashMap<String, u32>,
@@ -90,12 +113,13 @@ impl Predictor {
         predictor
     }
 
-    /// No words, until the dictionary is loaded. Forgetting works.
-    pub fn empty(paths: Paths) -> Self {
+    /// No words yet.
+    fn empty(paths: Paths) -> Self {
         Predictor {
             words: Vec::new(),
             joining: HashSet::new(),
             ranked: true,
+            total: 0.0,
             next: HashMap::new(),
             learned: HashMap::new(),
             learned_next: HashMap::new(),
@@ -125,6 +149,9 @@ impl Predictor {
             predictor.words = found.words.iter().map(|(word, is_base)| Word::new(word, base(word, *is_base))).collect();
         }
         predictor.words.sort_by(|a, b| a.key().cmp(b.key()));
+        // f64: tens of thousands of small counts add up to a big one.
+        let total: f64 = predictor.words.iter().map(|w| (w.base as f64).exp()).sum();
+        predictor.total = if predictor.ranked { total.max(1.0).ln() as f32 } else { -UNRANKED_SHARE };
         predictor.load_next();
         predictor
     }
@@ -216,10 +243,35 @@ impl Predictor {
         word.base + 4.0 * (1.0 + used).ln()
     }
 
+    /// The logarithm of all words' counts together: `score` less this can be
+    /// compared with another language's.
+    pub fn total(&self) -> f32 {
+        self.total
+    }
+
+    /// The logarithm of the share `word` has of all words, if it is one.
+    pub fn share(&self, word: &str) -> Option<f32> {
+        let (_, word) = self.split_joining(word);
+        Some(self.words[self.lookup(word)?].base - self.total)
+    }
+
+    /// The dictionary entry for a finished word, as typed.
+    fn lookup(&self, word: &str) -> Option<usize> {
+        self.find(word).or_else(|| self.find_key(word))
+    }
+
     /// Up to `limit` completions of `typed`, best first, matching its case.
     /// After the finished word `previous`, words likely to follow it come
     /// first (best next word first), then the rest by frequency.
     pub fn suggest(&self, typed: &str, previous: Option<&str>, limit: usize) -> Vec<String> {
+        let mut matches = self.completions(typed, previous);
+        matches.sort_by(Completion::order);
+        matches.truncate(limit);
+        matches.into_iter().map(|completion| completion.word).collect()
+    }
+
+    /// Every completion of `typed`, in no order.
+    pub fn completions(&self, typed: &str, previous: Option<&str>) -> Vec<Completion> {
         let (joining, typed) = self.split_joining(typed);
         let key = unaccented(typed);
         if key.is_empty() {
@@ -229,7 +281,7 @@ impl Predictor {
         let accented = spelled != key;
         let next = previous.map(|previous| self.next_scores(previous)).unwrap_or_default();
         let start = self.words.partition_point(|w| w.key() < key.as_str());
-        let mut matches: Vec<(String, Option<f32>, f32)> = self.words[start..]
+        self.words[start..]
             .iter()
             .enumerate()
             .take_while(|(_, w)| w.key().starts_with(&key))
@@ -237,16 +289,14 @@ impl Predictor {
             .filter(|(_, w)| !accented || lower(&w.form).starts_with(&spelled))
             .map(|(i, w)| (match_case(typed, &w.form), next.get(&(start + i)).copied(), self.score(w)))
             .filter(|(shown, _, _)| clicks_saved(typed, shown) >= MIN_CLICKS_SAVED)
-            .collect();
-        // None sorts below Some, so likely next words come first.
-        matches.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(b.2.total_cmp(&a.2)));
-        matches.truncate(limit);
-        matches.into_iter().map(|(shown, _, _)| format!("{joining}{shown}")).collect()
+            .map(|(shown, next, score)| Completion { word: format!("{joining}{shown}"), next, score })
+            .collect()
     }
 
-    /// Up to `limit` words a swipe along `path` could mean, best first. What
-    /// you use counts for less than in `suggest`: the path says more.
-    pub fn swipe(&self, path: &[swipe::Point], letters: &swipe::Letters, previous: Option<&str>, limit: usize) -> Vec<String> {
+    /// Up to `limit` words a swipe along `path` could mean, best first, each
+    /// with its score. What you use counts for less than in `suggest`: the
+    /// path says more.
+    pub fn swipe(&self, path: &[swipe::Point], letters: &swipe::Letters, previous: Option<&str>, limit: usize) -> Vec<(String, f32)> {
         let next = previous.map(|previous| self.next_scores(previous)).unwrap_or_default();
         let weight = |i: usize| {
             let word = &self.words[i];
@@ -256,7 +306,7 @@ impl Predictor {
             word.base + if self.ranked { used } else { 2.0 * used } + next.get(&i).map_or(0.0, |score| 1.0 + 0.3 * score.min(10.0))
         };
         let ranked = swipe::rank(path, letters, self.words.iter().map(|w| (w.key(), &*w.form)), weight, limit);
-        ranked.into_iter().map(|i| self.words[i].form.to_string()).collect()
+        ranked.into_iter().map(|(i, score)| (self.words[i].form.to_string(), score)).collect()
     }
 
     /// Suggestions for `typed` in `previous.len()` fixed slots. A word already
@@ -271,9 +321,21 @@ impl Predictor {
     /// Up to `limit` words to suggest after the finished word `previous`,
     /// best first: common next words, boosted by the ones you type after it.
     pub fn next_words(&self, previous: &str, limit: usize) -> Vec<String> {
+        self.scored_next_words(previous, limit).into_iter().map(|(word, _)| word).collect()
+    }
+
+    /// `next_words`, each with its score.
+    pub fn scored_next_words(&self, previous: &str, limit: usize) -> Vec<(String, f32)> {
         let mut ranked: Vec<(usize, f32)> = self.next_scores(previous).into_iter().collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        ranked.into_iter().take(limit).map(|(i, _)| self.words[i].form.to_string()).collect()
+        ranked.into_iter().take(limit).map(|(i, score)| (self.words[i].form.to_string(), score)).collect()
+    }
+
+    /// `total`, for the scores of the words after `previous`.
+    pub fn next_total(&self, previous: &str) -> f32 {
+        let (_, previous) = self.split_joining(previous);
+        let next = self.lookup(previous).and_then(|prev| self.next.get(&(prev as u32)));
+        next.map_or(0.0, |next| next.iter().map(|next| next.base.exp()).sum::<f32>().ln())
     }
 
     /// Words likely to follow `previous` (index into `words` -> score):
@@ -281,7 +343,7 @@ impl Predictor {
     fn next_scores(&self, previous: &str) -> HashMap<usize, f32> {
         let mut scores: HashMap<usize, f32> = HashMap::new();
         let (_, previous) = self.split_joining(previous);
-        let Some(prev) = self.find(previous).or_else(|| self.find_key(previous)) else { return scores };
+        let Some(prev) = self.lookup(previous) else { return scores };
         for next in self.next.get(&(prev as u32)).into_iter().flatten() {
             scores.insert(next.word as usize, next.base);
         }
@@ -378,7 +440,7 @@ pub fn forget_files(dir: &std::path::Path) -> Result<(), String> {
 /// Put `ranked` (best first) into `previous.len()` slots, leaving each
 /// previously shown word where it was if it is still in `ranked`. Matching
 /// ignores case, so "hello" can become "HELLO" in place as the typed case changes.
-fn keep_slots(previous: &[Option<String>], ranked: Vec<String>) -> Vec<Option<String>> {
+pub fn keep_slots(previous: &[Option<String>], ranked: Vec<String>) -> Vec<Option<String>> {
     let mut ranked: Vec<Option<String>> = ranked.into_iter().map(Some).collect();
     let mut slots: Vec<Option<String>> = previous
         .iter()

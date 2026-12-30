@@ -24,7 +24,7 @@ It is a fork of [PointKeys](https://github.com/dlnkd/pointkeys) by dlnkd, with d
 - **Wide space bar.** Leaving out the right Ctrl and right Super keys makes more room for Space. ↑ is directly above ↓, with right Shift next to it. The resize grip is in the bottom-right corner and × is in the top-right corner.
 - **Word suggestions,** ranked by how common the word is and by what you type. They fill the strip from the middle out, and a suggestion keeps its place while you keep typing, so it doesn't move away from the pointer.
 - **Next-word suggestions.** After a word and a space, it shows words that often come next, such as "to", "many" and "much" after "how". It also learns which words you type after which. If none of them is the word you want, start typing it: completions that often follow the previous word come first.
-- **Your languages.** Suggestions and swipe typing use the language of the current layout: add layouts in System Settings → Keyboard, and switch as usual. English and Italian have a word list of their own. Other languages use the Hunspell dictionary your distribution installs (such as `hunspell-de` or `hunspell-fr`), which doesn't say how common a word is, so suggestions start out rougher and get better as you type. Without either, the words are English.
+- **Your languages, several at once.** Suggestions and swipe typing use all your languages together, so you can write Italian and English without switching (see [Your languages](#your-languages)). English and Italian have a word list of their own. Other languages use the Hunspell dictionary your distribution installs (such as `hunspell-de` or `hunspell-fr`), which doesn't say how common a word is, so suggestions start out rougher and get better as you type.
 - Only dictionary words are learned, and only in text fields that tell NebulaKeys what kind of field they are and what text is in them, once that text shows the word. So nothing is learned in a password field, or in a terminal, where a password at a `sudo` or `ssh` prompt looks like any other text. That needs NebulaKeys to be KWin's virtual keyboard: without it, nothing is learned. Nothing is learned on the lock screen either, or with **Suggest words as I type** off. Turn off **Learn from my typing** in the settings (Typing tab) for suggestions from the built-in dictionary only: nothing new is learned, and what was learned is kept but not used. **Forget learned words** clears it.
 - **Smart typing:** the first letter of a sentence is capitalized for you, and a double space types `.` and starts the next word with a capital.
 - **Emoji picker** — tap ☺ in the strip. The categories are on the left, and your recently used come first.
@@ -73,6 +73,19 @@ The first time NebulaKeys runs it opens with a short tour of the unusual bits. Y
 | Type an alt code | Arm or lock Alt, then tap digits: `Alt`+`1` types ☺ (the OEM page), `Alt`+`0`+`1`+`7`+`6` types ° (the ANSI page). `Alt`+`+` opens a hex run for any Unicode point — the strip shows the character as you type. Any non-digit key commits it. |
 | Type a letter's accents | Long-press the letter and slide up to the one you want — letting go on the key types the letter itself. The corner hint names the suggested pick when **Hint at touch & hold alternates** is on (Typing tab); symbols already on the board aren't in the popup unless **Hint at symbols already on the board** is too. |
 
+### Your languages
+
+There are two separate things: the **languages** whose words are suggested and swiped, and the **layout**, which decides what is on the keys.
+
+| To do this | Do this |
+|---|---|
+| Write in two languages | Nothing to switch: with English and Italian both chosen, swipe or type either. The word before tells NebulaKeys which one is likelier. |
+| Choose the languages | **Hold** 🌐, left of Space, and tick them. The menu stays open until you tap outside it, and lists every language that has words. |
+| Let NebulaKeys choose | Pick **Automatic** in that menu (the default). It uses the languages you chose in System Settings → Keyboard → On-Screen Keyboard, together with the current layout's. If you chose none there, or your desktop doesn't have that page, it uses the languages of all your keyboard layouts. The menu puts a ring around what it found; tapping any language keeps those, ticked. |
+| Switch the keyboard layout | **Tap** 🌐, if you have more than one layout in System Settings → Keyboard. KDE switches, so the tray and your real keyboard follow. With one layout, a tap opens the language menu instead. |
+
+Choosing a language adds its words, not its keys: on a US layout, swipe `perche` for "perché", or hold a letter for its accents. The 🌐 key isn't on the lock screen or the login screen.
+
 ### Panes and the clipboard
 
 | To do this | Do this |
@@ -89,7 +102,7 @@ The first time NebulaKeys runs it opens with a short tour of the unusual bits. Y
 |---|---|
 | Move the text cursor | Hold Space and slide left or right. The slide speeds up as it gets longer. |
 | Delete a word | Hold ⌫ and slide left — each full slide deletes a word. |
-| Swipe a word | Turn on swipe typing (Gestures tab), then slide from letter to letter and lift. The word goes in with a space after it. If it's the wrong one, tap another in the strip, or press ⌫ once to delete it whole in apps that show NebulaKeys their text. The words are in the layout's language. Not on the split layout or in password fields. |
+| Swipe a word | Turn on swipe typing (Gestures tab), then slide from letter to letter and lift. The word goes in with a space after it. If it's the wrong one, tap another in the strip, or press ⌫ once to delete it whole in apps that show NebulaKeys their text. The words are in [your languages](#your-languages). Not on the split layout or in password fields. |
 | Move the cursor | Tap an arrow key, or hold it to keep moving. With Shift it selects, with Ctrl it goes by words. The speed is the key repeat setting (Advanced tab). |
 | Send Home, End, PgUp or PgDn | Tap `fn`, then an arrow key. A setting (Gestures tab) makes holding an arrow do this instead of repeating. |
 | Type punctuation fast | Hold `.` and slide to `,` `;` `:` `!` `?` `'` `…`; letting go on the key types the period. |
@@ -109,9 +122,9 @@ The first time NebulaKeys runs it opens with a short tour of the unusual bits. Y
 
 Everything else — theme, opacity, docked layout, adaptive panes, the top row, symbols presets, key previews, smart typing, modifier taps, hold-alternates, gesture toggles, click sound and vibration, and the timing knobs — is in **System Settings → Keyboard → NebulaKeys**, also reachable from the tray's **Settings…**. The five tabs are General (layout and behavior), Keys, Typing, Gestures & Feedback, and Advanced.
 
-Settings are saved in `~/.config/nebulakeys/config`: position, size, mode, opacity, suggestions, learning, the top row, adaptive panes, smart typing, gesture toggles, theme, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
+Settings are saved in `~/.config/nebulakeys/config`: position, size, mode, opacity, suggestions, learning, languages, the top row, adaptive panes, smart typing, gesture toggles, theme, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
 
-What it learns is saved in `~/.local/share/nebulakeys` (or `$XDG_DATA_HOME/nebulakeys`): words you type in `learned.txt`, and pairs of words in `learned_next.txt`.
+What it learns is saved in `~/.local/share/nebulakeys` (or `$XDG_DATA_HOME/nebulakeys`): words you type in `learned.txt`, and pairs of words in `learned_next.txt`. Languages other than English have their own, such as `learned.it.txt`. A word that two of your languages share is learned in both.
 
 If a monitor change leaves the keyboard off the screen, it moves back onto the screen, and gets smaller if needed.
 
@@ -213,7 +226,12 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `src/main.rs` | Command-line options; passes commands to a running instance; starts the app |
 | `src/app.rs` | Wayland setup, pointer input, moving and resizing, key repeat, drawing — including the panes, the clipboard picker, the mode switcher and the first-run tour. Passes the output of `typing.rs` to `sink.rs` |
 | `src/sink.rs` | Decides where output goes: the input method when a text field has focus, key presses otherwise. Includes the fallbacks for apps that silently drop or ignore input-method requests |
-| `src/language.rs` | Which language a layout types, its files, and accents |
+| `src/language.rs` | The languages, by layout name or locale, and accents |
+| `src/language_choice.rs` | Which languages are in use: the first of an ordered list of sources that names one |
+| `src/plasma_keyboard.rs` | One of those sources: the choice on KDE's On-Screen Keyboard page |
+| `src/language_menu.rs` | The menu that chooses languages on the keyboard |
+| `src/word_files.rs` | Finds and loads each language's word lists |
+| `src/vocabulary.rs` | The words of all languages in use as one list, ranked together |
 | `src/hunspell.rs` | Reads the words of an installed Hunspell dictionary |
 | `src/swipe.rs` | Swipe typing: finds the words a finger's path over the letters fits best |
 | `src/typing.rs` | Decides what a click types: modifiers, Caps Lock, the current and previous word, accepted suggestions, alt codes, and what gets learned. It has no Wayland code, so it can be tested directly |

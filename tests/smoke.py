@@ -28,6 +28,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import fakebus
+
 
 def encode(*args):
     data = bytearray()
@@ -69,7 +71,7 @@ def keymap(layout):
 class Display:
     """One private Wayland display per test. Supports only NebulaKeys' required requests."""
 
-    def __init__(self, exe, data, layout="us", config="", screen=None, env=None, dictionaries=None):
+    def __init__(self, exe, data, layout="us", config="", screen=None, env=None, dictionaries=None, plasma=None, layouts=0, panel=False):
         self.tmp = tempfile.TemporaryDirectory(prefix="pk-test-")
         self.home = Path(self.tmp.name)
         self.out = self.home / ".local/share/nebulakeys"
@@ -88,11 +90,17 @@ class Display:
         # pinned off so a sentence start can't arm Shift mid-test. A test's
         # own config line still wins: later assignments override.
         cfg.write_text("auto_caps = false\n" + config)
+        # A bus with KDE's layout switcher and screen locker, or none.
+        self.bus = fakebus.KdeBus(self.home / "no-bus", layouts) if layouts or panel else None
+        # KDE's own on-screen keyboard's settings, or none.
+        if plasma is not None:
+            self.choose_in_kde(plasma)
         self.socket, child = socket.socketpair()
         self.env = {
             "PATH": f"{self.home}/bin:/usr/bin:/bin",
             "LANG": "C.UTF-8",
             "HOME": str(self.home),
+            "XDG_CONFIG_DIRS": str(self.home / "etc"),
             "XDG_RUNTIME_DIR": str(self.home),
             "WAYLAND_SOCKET": str(child.fileno()),
             "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + str(self.home / "no-bus"),
@@ -128,6 +136,9 @@ class Display:
             "org_kde_kwin_fake_input": 4,
         }
         self.globals["zwp_input_method_v1"] = 1
+        # KWin's panel at the bottom: the docked and the lock screen's keyboard.
+        if panel:
+            self.globals["zwp_input_panel_v1"] = 1
         self.screen = screen
         if screen:
             self.globals["wl_output"] = 2
@@ -182,6 +193,8 @@ class Display:
         for fd in [*self.fds, *self.pools.values(), *[b[0] for b in self.buffers.values()]]:
             os.close(fd)
         self.socket.close()
+        if self.bus:
+            self.bus.close()
         self.log.close()
         self.tmp.cleanup()
 
@@ -271,6 +284,9 @@ class Display:
             self.resize_screen(*self.screen)
         elif kind == "zwlr_layer_shell_v1" and op == 0:
             self.name(args[0], "layer")
+        elif kind == "zwp_input_panel_v1" and op == 0:
+            self.name(args[0], "input_panel_surface")
+            self.configured = True  # it gets no configure
         elif kind == "layer":
             if op == 0:
                 self.size = args
@@ -338,6 +354,18 @@ class Display:
         self.send("xdg_output", 0, 0, 0)
         self.send("xdg_output", 1, width, height)
         self.send("wl_output", 2)
+
+    def lock(self, locked=True):
+        """Lock or unlock the screen, and wait for the keyboard to follow."""
+        surface = self.ids["wl_surface"]
+        commits = self.commits
+        self.bus.lock(locked)
+        end = time.monotonic() + 5
+        while self.commits == commits or self.ids["wl_surface"] == surface:
+            if time.monotonic() > end:
+                raise RuntimeError("The keyboard didn't follow the screen lock.")
+            self.run(0.05)
+        self.run(0.2)
 
     def focus(self, text="", pos=None, purpose=0, anchor=None):
         self.ctx += 1
@@ -451,6 +479,12 @@ class Display:
         self.run(0.1)
         return {p.name: p.read_text().strip().splitlines() for p in self.out.glob("learned*.txt")}
 
+
+    def choose_in_kde(self, text):
+        """Change KDE's On-Screen Keyboard page, which tells who listens."""
+        (self.home / ".config/plasmakeyboardrc").write_text(text, encoding="utf-8")
+        if self.bus:
+            self.bus.signal("/plasmakeyboardrc", "org.kde.kconfig.notify", "ConfigChanged", "a{saay}", bytes(8))
 
     def ran(self):
         """What the stand-in programs were started with."""
@@ -1594,7 +1628,7 @@ def run_checks(binary, data):
         t.focus()
         t.click("a")
         t.run(0.3)
-        check("The login screen has no gear", (shown, t.ran(), t.events), (False, [], [("text", "A")]))
+        check("The login screen has no gear", (shown, t.ran(), t.events), (False, [], [("text", "a")]))
 
     for wide in [False, True]:
         with app(config="width = 1600\n" if wide else "") as t:
@@ -1718,6 +1752,57 @@ def run_checks(binary, data):
         release(t)
         check("Holding a letter still offers accents", [len(text) for _, text in t.events], [1])
 
+    # What a password is made of goes out as tapped, with the settings at their
+    # defaults: no capital at its start or after ". ", no period for two spaces.
+    # The login and lock screens' fields may not say that they are passwords.
+    defaults = "auto_caps = true\n"
+    greeter = {"NK_GREETER": "1"}
+    for title, purpose, kw in [
+        ("A password", 8, {}),
+        ("The login screen", 0, {"env": greeter}),
+        ("The lock screen", 0, {"panel": True, "screen": (1280, 800)}),
+    ]:
+        with app(config=defaults, **kw) as t:
+            if t.bus:
+                t.lock()
+            t.focus(purpose=purpose)
+            for key in ["a", "space", "space", "b", ".", "space", "c"]:
+                t.click(key)
+            typed = "".join(e[1] if e[0] == "text" else "<" for e in t.events)
+            check(f"{title}, typed as tapped", typed, "a  b. c")
+    with app(config=defaults) as t:
+        t.focus()
+        for key, text in [("a", "A"), ("space", "A "), ("space", "A. "), ("b", "A. B")]:
+            t.click(key)
+            t.report(text)
+        check(
+            "A normal field gets capitals and periods",
+            t.events,
+            [("text", "A"), ("text", " "), ("delete", -1, 1), ("text", ". "), ("text", "B")],
+        )
+    # A field may report its text before it says what it is.
+    for text_first in [False, True]:
+        for tapped in [False, True]:
+            with app(config=defaults) as t:
+                if tapped:
+                    t.click("shift")
+                t.ctx += 1
+                t.name(t.ctx, "context")
+                t.send("zwp_input_method_v1", 0, t.ctx)
+                for text in [text_first, not text_first]:
+                    if text:
+                        t.send(t.ctx, 0, "", 0, 0)
+                    else:
+                        t.send(t.ctx, 2, 0, 8)
+                t.send(t.ctx, 4, 9)
+                t.run(0.1)
+                t.click("a")
+                check(
+                    f"A password's first letter, text reported first: {text_first}, Shift tapped: {tapped}",
+                    t.events,
+                    [("text", "A" if tapped else "a")],
+                )
+
     # The layout chooses the language. Its words load in the background.
     def texts(t):
         return [e[1] for e in t.events if e[0] == "text"]
@@ -1772,6 +1857,241 @@ def run_checks(binary, data):
         t.run(0.6)
         swipe(t, "world")
         check("Without a dictionary there is still English", texts(t), ["world "])
+
+    # Two languages at once, on one US layout.
+    def both(t, touch=False):
+        """Swipes English and Italian words."""
+        t.run(0.6)
+        t.events.clear()
+        for word in ["world", "perche", "thanks", "buongiorno"]:
+            swipe(t, word, touch)
+            t.report("".join(texts(t)))
+        return texts(t)
+
+    mixed = ["world ", "perché ", "thanks ", "buongiorno "]
+    ids = [f"org.kde.plasma.keyboard.{name}/mobile-qwerty" for name in ("en_US", "it_IT")]
+    for title, chosen in [
+        ("KDE's older setting", "[General]\nenabledLocales=en_US,it_IT\n"),
+        ("KDE's newer setting", "[General]\nenabledLocales=de_DE\nenabledKeyboardLayoutIds=" + ",".join(ids) + "\n"),
+    ]:
+        with app(config=swiping, plasma=chosen) as t:
+            t.focus()
+            check(f"{title} swipes both languages", both(t), mixed)
+            t.type("buongior", "".join(mixed))
+            t.click(0)
+            check(f"{title} suggests both languages", texts(t)[-1], "no ")
+            t.report("".join(texts(t)))
+            t.save()
+            learned = [(t.out / name).read_text().split()[::2] for name in ("learned.txt", "learned.it.txt")]
+            apart = ["world" in learned[0], "perché" in learned[0], "world" in learned[1], "perché" in learned[1]]
+            check(f"{title}: words are learned in their language", apart, [True, False, False, True])
+    with app(config=swiping, plasma="[General]\nenabledLocales=it_IT\n") as t:
+        t.focus()
+        check("The layout's language joins KDE's choice", both(t), mixed)
+        t.choose_in_kde("[General]\nenabledLocales=\n")
+        t.save()
+        t.command("--show")
+        t.run(0.6)
+        t.events.clear()
+        t.entered = False
+        swipe(t, "perche")
+        check("Showing the keyboard reads KDE's choice again", texts(t) != ["perché "], True)
+    with app(layout="us,it", config=swiping) as t:
+        t.focus()
+        check("Every layout's language counts", both(t), mixed)
+
+    # The keyboard's own menu. By name: Automatic, English, Italian.
+    for touch in [False, True]:
+        by = "touch" if touch else "mouse"
+        with app(config=swiping) as t:
+            t.focus()
+            t.click("globe", touch=touch)
+            t.click("lang:2", touch=touch)
+            t.click("esc", touch=touch)
+            check(f"Ticking Italian by {by}", both(t, touch), mixed)
+            saved = (t.home / ".config/nebulakeys/config").read_text()
+            check(f"The choice is saved, {by}", "languages = en_US,it_IT\n" in saved, True)
+        with app(config=saved) as t:
+            t.focus()
+            check(f"The choice survives a restart, {by}", both(t, touch), mixed)
+            t.click("globe", hold=0.65, touch=touch)
+            t.click("lang:0", touch=touch)
+            t.click("esc", touch=touch)
+            t.report("")
+            t.events.clear()
+            swipe(t, "perche", touch)
+            saved = "languages = auto\n" in (t.home / ".config/nebulakeys/config").read_text()
+            check(f"Automatic goes back, {by}", (saved, texts(t) != ["perché "]), (True, True))
+    with app() as t:
+        t.focus()
+        t.click("globe")
+        t.click("a")
+        t.click("a")
+        check("A press outside only closes the language menu", t.events, [("text", "a")])
+    with app(env={"NK_GREETER": "1"}) as t:
+        t.focus()
+        t.pos("space")
+        check("No globe on the login screen", "globe" in t.hits(), False)
+
+    with app(screen=(1280, 800), panel=True) as t:
+        t.focus()
+        t.pos("globe")
+        t.click("globe")
+        t.lock()
+        locked = t.hits()
+        check("No globe or menu on the lock screen", [name in locked for name in ("space", "globe", "lang:0")], [True, False, False])
+        t.click("a")
+        check("The lock screen's first key counts", t.events, [("text", "a")])
+        t.lock(False)
+        check("The globe is back after unlocking", "globe" in t.hits(), True)
+
+    # The menu shows what is chosen, whatever changes it.
+    german = {f"de_{region}.{end}": text for region in ("DE", "AT") for end, text in [("aff", "SET UTF-8\n"), ("dic", "2\nschön\nstraße\n")]}
+
+    def languages_of(t):
+        text = (t.home / ".config/nebulakeys/config").read_text()
+        return next((line.split(" = ")[1] for line in text.splitlines() if line.startswith("languages")), "auto")
+
+    def ticked(t, *cells):
+        """Whether each cell of the menu is filled as the active Automatic was."""
+
+        def pixel(name):
+            x, y = (v // 256 for v in t.pos(name))
+            _, _, stride, data = t.image
+            at = y * stride + (x - 55) * 4
+            return data[at : at + 4]
+
+        return [pixel(cell) == accent for cell in cells]
+
+    with app(plasma="[General]\nenabledLocales=en_US,it_IT\n") as t:
+        t.focus()
+        t.run(0.4)
+        t.click("globe")
+        t.point(5 * 256, 5 * 256)
+        t.run(0.2)
+        x, y = (v // 256 for v in t.pos("lang:0"))
+        accent = t.image[3][y * t.image[2] + (x - 55) * 4 :][:4]
+        check("Automatic is ticked, not what it found", ticked(t, "lang:0", "lang:1", "lang:2"), [True, False, False])
+        t.click("lang:2")
+        t.run(0.3)
+        chosen = [languages_of(t)]
+        check("A tap on a language in use ticks all of them", ticked(t, "lang:0", "lang:1", "lang:2"), [False, True, True])
+        for cell in ("lang:2", "lang:1"):
+            t.click(cell)
+            t.run(0.3)
+            chosen.append(languages_of(t))
+        check("Then taps untick, the last one to Automatic", chosen, ["en_US,it_IT", "en_US", "auto"])
+        check("Automatic is ticked again", ticked(t, "lang:0", "lang:1", "lang:2"), [True, False, False])
+
+    with app() as t:
+        t.focus()
+        t.click("globe")
+        t.focus(purpose=3)
+        t.run(0.2)
+        t.click("5")
+        check("A number field closes the menu", t.events, [("text", "5")])
+
+    # By name: Automatic, English, German, Italian.
+    with app(layouts=1, dictionaries=german) as t:
+        t.focus()
+        t.click("globe")
+        t.choose_in_kde("[General]\nenabledLocales=it_IT\n")
+        t.run(0.5)
+        t.click("lang:2")
+        t.run(0.3)
+        check("An open menu follows KDE's page", languages_of(t), "it_IT,en_US,de_DE")
+
+    with app(layout="de", config=swiping, layouts=1, dictionaries=german, plasma="[General]\nenabledLocales=de_DE\n") as t:
+        t.focus()
+        t.run(0.6)
+        swipe(t, "schon")
+        t.report("schön ")
+        t.click(".")
+        t.report("schön.")
+        t.choose_in_kde("[General]\nenabledLocales=de_AT\n")
+        t.run(0.6)
+        swipe(t, "strase")
+        t.report("schön.straße ")
+        t.click(".")
+        t.report("schön.straße.")
+        check("Both regions' words are swiped", [text.strip() for text in texts(t) if len(text) > 2], ["schön", "straße"])
+        check("Another region keeps what was learned", t.save().get("learned.de.txt"), ["schön 1", "straße 1"])
+
+    # A dictionary without words.
+    with app(config="languages = de_DE,it_IT\n", dictionaries={"de_DE.aff": "", "de_DE.dic": ""}) as t:
+        t.focus()
+        t.run(0.4)
+        log = (t.home / "status").read_text()
+        check("The log names a language without words", "no words for German" in log, True)
+        t.click("globe")
+        t.run(0.1)
+        check("The menu leaves it out", "lang:2" in t.hits() and "lang:3" not in t.hits(), True)
+
+    # The menu on a split, as wide as the screen and mostly see-through.
+    def inside(cells, x, y, w, h):
+        return all(x < cx < x + w and y < cy < y + h for cx, cy in cells)
+
+    for inset, lift in [(0, 0), (300, 400), (449, 737)]:
+        place = f"split_inset = {inset}\nsplit_lift = {lift}\n"
+        for touch in [False, True]:
+            by = f"{inset} in and {lift} up, " + ("touch" if touch else "mouse")
+            with app(config=split + place, screen=(1920, 1080)) as t:
+                t.focus()
+                t.pos("globe")
+                halves = [*t.region]
+                t.click("globe", hold=0.65, touch=touch)
+                cells = [at for name, at in t.hits().items() if name.startswith("lang:")]
+                opened = (len(cells), t.region[:2] == halves, len(t.region))
+                check(f"The language menu on the split, {by}", opened, (3, True, 3))
+                x, y, w, h = t.region[-1]
+                check(f"All of it takes presses, {by}", inside(cells, x, y, w, h), True)
+                check(f"It is on the screen, {by}", x >= 0 and y >= 0 and x + w <= 1920 and y + h <= 343, True)
+                t.click("lang:2", touch=touch)
+                t.run(0.3)
+                check(f"It ticks, {by}", (languages_of(t), len(t.region)), ("en_US,it_IT", 3))
+                t.focus(purpose=3)
+                t.run(0.3)
+                check(f"A number field closes it, {by}", "lang:0" in t.hits(), False)
+                t.click("5", touch=touch)
+                t.focus()
+                t.run(0.3)
+                check(f"The halves are back without it, {by}", (t.events, t.region, t.margin), ([("text", "5")], halves, (0, 0, lift, 0)))
+    with app(config="mode = docked\nsplit = true\n", screen=(1920, 1080), panel=True) as t:
+        t.focus()
+        t.click("globe", hold=0.65, touch=True)
+        cells = [at for name, at in t.hits().items() if name.startswith("lang:")]
+        check("The language menu on the docked split", (len(cells), inside(cells, 0, 0, *t.image[:2]), t.region), (3, True, None))
+        t.click("lang:2", touch=True)
+        t.run(0.3)
+        check("It ticks on the docked split", languages_of(t), "en_US,it_IT")
+        t.click("?123", touch=True)
+        t.click("?123", touch=True)
+        t.run(0.3)
+        check("The first press outside closes it, the second counts", ("lang:0" in t.hits(), "abc" in t.hits()), (False, True))
+
+    # KDE switches the layout; the letters follow.
+    with app(layout="us,de", layouts=2) as t:
+        t.focus()
+        t.run(0.3)
+        before = "y" in t.hits() and t.pos("y")
+        for touch in [False, True]:
+            t.click("globe", touch=touch)
+            t.run(0.3)
+        t.click("globe")
+        t.run(0.3)
+        check("A tap on the globe asks KDE for the next layout", t.bus.calls.count("switchToNextLayout"), 3)
+        check("The letters follow the layout", (t.pos("z"), t.events), (before, []))
+        # KDE's list of layouts changed: its first one is in use again.
+        t.bus.group = 0
+        t.bus.signal("/Layouts", "org.kde.KeyboardLayouts", "layoutListChanged")
+        t.run(0.3)
+        check("The letters follow a new list of layouts", t.pos("y"), before)
+        t.click("globe", hold=0.65)
+        check("Holding the globe opens the menu", "lang:0" in t.hits(), True)
+    with app(config=swiping, layouts=1) as t:
+        t.focus()
+        t.choose_in_kde("[General]\nenabledLocales=en_US,it_IT\n")
+        check("A change on KDE's page counts at once", both(t), mixed)
 
     # Purpose 8 is a password.
     for purpose, kept in [(8, False), (0, True)]:

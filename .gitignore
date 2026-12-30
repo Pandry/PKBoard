@@ -5,3 +5,4 @@
 /kcm/build
 /kcm-build
 /debian
+tests/__pycache__/

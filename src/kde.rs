@@ -37,19 +37,58 @@ fn run_layout(tx: &Sender<Msg>) -> zbus::Result<bool> {
     let conn = zbus::blocking::Connection::session()?;
     let proxy = zbus::blocking::Proxy::new(&conn, "org.kde.keyboard", "/Layouts", "org.kde.KeyboardLayouts")?;
     // Subscribe first, so a switch between the two calls isn't missed.
-    let signals = proxy.receive_signal("layoutChanged")?;
+    let signals = proxy.receive_all_signals()?;
     let group: u32 = proxy.call("getLayout", &())?;
     if tx.send(Msg::Group(group)).is_err() {
         return Ok(true);
     }
-    for signal in signals {
-        if let Ok(group) = signal.body().deserialize::<u32>()
-            && tx.send(Msg::Group(group)).is_err()
-        {
+    // layoutChanged, or layoutListChanged: a new list starts at its first
+    // layout, and no layoutChanged says so.
+    for _ in signals {
+        let group: u32 = proxy.call("getLayout", &())?;
+        if tx.send(Msg::Group(group)).is_err() {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Switch to KDE's next keyboard layout. KWin tells the tray icon and, by
+/// `watch_layout`, us.
+pub fn next_layout() {
+    std::thread::spawn(|| {
+        let result = (|| -> zbus::Result<()> {
+            let conn = zbus::blocking::Connection::session()?;
+            let proxy = zbus::blocking::Proxy::new(&conn, "org.kde.keyboard", "/Layouts", "org.kde.KeyboardLayouts")?;
+            proxy.call("switchToNextLayout", &())
+        })();
+        if let Err(err) = result {
+            eprintln!("nebulakeys: could not switch the keyboard layout ({err})");
+        }
+    });
+}
+
+/// Watch for changes to KDE's On-Screen Keyboard page. It sends them the way
+/// KConfigWatcher expects, from no fixed sender. Without a bus, showing the
+/// keyboard reads the file again anyway.
+pub fn watch_on_screen_languages(tx: Sender<Msg>) {
+    std::thread::spawn(move || {
+        let _ = (|| -> zbus::Result<()> {
+            let conn = zbus::blocking::Connection::session()?;
+            let rule = zbus::MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .path("/plasmakeyboardrc")?
+                .interface("org.kde.kconfig.notify")?
+                .member("ConfigChanged")?
+                .build();
+            for _ in zbus::blocking::MessageIterator::for_match_rule(rule, &conn, None)?.flatten() {
+                if tx.send(Msg::LanguagesChanged).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        })();
+    });
 }
 
 /// Watch the screen locker (org.freedesktop.ScreenSaver: Active means locked),

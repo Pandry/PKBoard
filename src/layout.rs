@@ -15,6 +15,8 @@ pub enum Kind {
     Modifier(&'static str),
     /// The "?123"/"ABC" symbols-page toggle (where Caps Lock used to sit).
     Symbols,
+    /// The globe left of Space: the next layout, and held, the languages.
+    Language,
     /// Switches to another pane by name (`?123` back to symbols, `emoji`…).
     Pane(String),
     /// The resize grip, in the bottom-right corner.
@@ -291,9 +293,12 @@ pub fn split_tail(row: Vec<Key>) -> Vec<Key> {
     for key in row {
         if !halved && key.code == KEY_SPACE {
             halved = true;
-            let half = key.width / 2.0;
-            out.push(Key { width: half, ..key.clone() });
-            out.push(Key { width: key.width - half, ..key });
+            // The globe took its place from the bar's left end. The halves
+            // part where they would without it, near the board's middle.
+            let globe = out.last().filter(|key: &&Key| key.kind == Kind::Language).map_or(0.0, |globe| globe.width);
+            let half = (key.width + globe) / 2.0;
+            out.push(Key { width: half - globe, ..key.clone() });
+            out.push(Key { width: half, ..key });
         } else {
             out.push(key);
         }
@@ -767,6 +772,16 @@ pub fn rows(iso: bool, altgr: bool, symbols: bool) -> Layout {
         .collect(),
     ];
     Layout { rows, weights: ROW_WEIGHTS.to_vec() }
+}
+
+/// Put the globe key left of Space, which makes room for it.
+pub fn add_language_key(layout: &mut Layout) {
+    if let Some(row) = layout.rows.last_mut()
+        && let Some(space) = row.iter().position(|key| key.kind == Kind::Space)
+    {
+        row[space].width -= 1.0;
+        row.insert(space, Key { code: 0, width: 1.0, kind: Kind::Language });
+    }
 }
 
 /// Codes of the main-block keys every keyboard has (used to prefer them when
@@ -1294,15 +1309,18 @@ mod tests {
     }
 
     /// Pull the halves as close as `split_overhang` allows: no key may cross
-    /// the middle, on any letter layout or top row.
+    /// the middle, on any letter layout or top row, with the globe or not.
     #[test]
     fn split_overhang_keeps_keys_on_their_side() {
-        use super::{MEDIA_ROW_DEFAULT, PAD, SPLIT_GAP, UNITS, media_row, rows, split_overhang, split_tail, targets};
+        use super::{MEDIA_ROW_DEFAULT, PAD, SPLIT_GAP, UNITS, add_language_key, media_row, rows, split_overhang, split_tail, targets};
         let media = ["mute", "mute sleep search", "mute sleep search f1 f2", MEDIA_ROW_DEFAULT];
         for (iso, altgr, list) in [(false, false, 0), (true, false, 1), (false, true, 2), (true, true, 3)] {
-            for function_row in [false, true] {
+            for (function_row, globe) in [(false, false), (true, false), (false, true), (true, true)] {
                 let mut layout = rows(iso, altgr, true);
                 layout.rows[0] = media_row(media[list]);
+                if globe {
+                    add_language_key(&mut layout);
+                }
                 let overhang = split_overhang(&layout, function_row);
                 let last = layout.len() - 1;
                 layout.rows[last] = split_tail(layout.rows[last].clone());
@@ -1310,9 +1328,20 @@ mod tests {
                 let width = basis + 2.0 * overhang * unit + 1.0;
                 for (rect, target) in targets(width, 343.0, function_row, false, SPLIT_GAP, true, &[0.0; 5], &layout, Some(basis)) {
                     let mid = width / 2.0;
-                    assert!(rect.x + rect.w <= mid || rect.x >= mid, "{iso} {altgr} {function_row} {target:?} {rect:?}");
+                    assert!(rect.x + rect.w <= mid || rect.x >= mid, "{iso} {altgr} {function_row} {globe} {target:?} {rect:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_globe_keeps_the_halves_no_further_apart() {
+        use super::{add_language_key, rows, split_overhang};
+        for (iso, altgr) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut layout = rows(iso, altgr, true);
+            let without = split_overhang(&layout, false);
+            add_language_key(&mut layout);
+            assert_eq!(split_overhang(&layout, false), without, "{iso} {altgr}");
         }
     }
 

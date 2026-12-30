@@ -1,0 +1,386 @@
+//! The words of every language in use, as one list: a `Predictor` each, whose
+//! answers are ranked together.
+//!
+//! Each word counts by its share of its own language, so a word list made
+//! from more text doesn't win for that. The previous word tells which language
+//! you are in: words of one it is unlikely in count for less. With a single
+//! language, the answers are its predictor's, unchanged.
+//!
+//! A word that several languages have is offered once, at its best rank, and
+//! learned in each of them: guessing whose it was could be wrong.
+
+use crate::language::Language;
+use crate::predict::{Completion, Predictor, keep_slots};
+use crate::swipe;
+
+/// The most a previous word can count against a language, as a logarithm
+/// (e^3 = 20 times less likely): people do mix them.
+const CONTEXT: f32 = 3.0;
+/// The logarithm of the share of a word a language doesn't have.
+const UNKNOWN: f32 = -16.0;
+
+pub struct Vocabulary {
+    /// The order only settles draws.
+    parts: Vec<(Language, Predictor)>,
+}
+
+impl Vocabulary {
+    pub fn new(language: Language, words: Predictor) -> Self {
+        Vocabulary { parts: vec![(language, words)] }
+    }
+
+    pub fn has(&self, language: Language) -> bool {
+        self.parts.iter().any(|(held, _)| *held == language)
+    }
+
+    /// Add a language's dictionary, unless it is already there. What was
+    /// learned is read only now: some of it may have been forgotten since
+    /// the dictionary was read, and another region of the language, which
+    /// shares the file, may have more to save.
+    pub fn add(&mut self, language: Language, mut dictionary: Predictor) {
+        if !self.has(language) {
+            self.save();
+            dictionary.load_learned();
+            self.parts.push((language, dictionary));
+        }
+    }
+
+    /// Keep only `languages`, in that order. While none of them is loaded,
+    /// everything stays.
+    pub fn keep(&mut self, languages: &[Language]) {
+        let place = |language: Language| languages.iter().position(|wanted| *wanted == language);
+        if self.parts.iter().any(|(language, _)| place(*language).is_some()) {
+            for (_, words) in self.parts.iter_mut().filter(|(language, _)| place(*language).is_none()) {
+                words.save();
+            }
+            self.parts.retain(|(language, _)| place(*language).is_some());
+            self.parts.sort_by_key(|(language, _)| place(*language));
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parts.iter().all(|(_, words)| words.is_empty())
+    }
+
+    /// Whether `typed` joins the next word without a space: "l'".
+    pub fn joins(&self, typed: &str) -> bool {
+        self.parts.iter().any(|(_, words)| words.joins(typed))
+    }
+
+    /// Suggestions for `typed` in fixed slots (see `Predictor::arrange`).
+    pub fn arrange(&self, typed: &str, previous_word: Option<&str>, previous: &[Option<String>]) -> Vec<Option<String>> {
+        if let [(_, words)] = self.parts.as_slice() {
+            return words.arrange(typed, previous_word, previous);
+        }
+        let mut all: Vec<Completion> = Vec::new();
+        for ((_, words), context) in self.parts.iter().zip(self.context(previous_word)) {
+            let next_total = previous_word.map_or(0.0, |previous| words.next_total(previous));
+            all.extend(words.completions(typed, previous_word).into_iter().map(|completion| Completion {
+                next: completion.next.map(|next| next - next_total + context),
+                score: completion.score - words.total() + context,
+                ..completion
+            }));
+        }
+        all.sort_by(Completion::order);
+        keep_slots(previous, each_once(all.into_iter().map(|completion| completion.word)))
+    }
+
+    /// Up to `limit` words to suggest after the finished word `previous`.
+    pub fn next_words(&self, previous: &str, limit: usize) -> Vec<String> {
+        if let [(_, words)] = self.parts.as_slice() {
+            return words.next_words(previous, limit);
+        }
+        let mut all = Vec::new();
+        for ((_, words), context) in self.parts.iter().zip(self.context(Some(previous))) {
+            let shift = context - words.next_total(previous);
+            all.extend(words.scored_next_words(previous, limit).into_iter().map(|(word, score)| (word, score + shift)));
+        }
+        best(all, limit)
+    }
+
+    /// Up to `limit` words a swipe along `path` could mean, best first.
+    /// `typed` is what is before it without a space: after "l'", only the
+    /// languages that join words so have a say.
+    pub fn swipe(&self, path: &[swipe::Point], letters: &swipe::Letters, typed: &str, previous: Option<&str>, limit: usize) -> Vec<String> {
+        let joins = self.joins(typed);
+        let mut all = Vec::new();
+        for ((_, words), context) in self.parts.iter().zip(self.context(previous)) {
+            if !joins || words.joins(typed) {
+                let shift = context - words.total();
+                all.extend(words.swipe(path, letters, previous, limit).into_iter().map(|(word, score)| (word, score + shift)));
+            }
+        }
+        best(all, limit)
+    }
+
+    /// How much the word `previous` counts against each language: nothing for
+    /// the one it is likeliest in.
+    fn context(&self, previous: Option<&str>) -> Vec<f32> {
+        let share = |words: &Predictor| previous.and_then(|previous| words.share(previous)).unwrap_or(UNKNOWN).max(UNKNOWN);
+        let shares: Vec<f32> = self.parts.iter().map(|(_, words)| share(words)).collect();
+        let most = shares.iter().copied().fold(UNKNOWN, f32::max);
+        shares.into_iter().map(|share| (share - most).max(-CONTEXT)).collect()
+    }
+
+    pub fn learn(&mut self, word: &str) {
+        self.each(|words| words.learn(word));
+    }
+
+    pub fn learn_pair(&mut self, previous: &str, word: &str) {
+        self.each(|words| words.learn_pair(previous, word));
+    }
+
+    pub fn set_use_learned(&mut self, on: bool) {
+        self.each(|words| words.set_use_learned(on));
+    }
+
+    pub fn save(&mut self) {
+        self.each(Predictor::save);
+    }
+
+    /// Forget what was learned in every language here. The error names a file
+    /// that couldn't be written; the others are still cleared.
+    pub fn forget(&mut self) -> Result<(), String> {
+        let mut result = Ok(());
+        for (_, words) in &mut self.parts {
+            result = result.and(words.forget());
+        }
+        result
+    }
+
+    fn each(&mut self, act: impl Fn(&mut Predictor)) {
+        self.parts.iter_mut().for_each(|(_, words)| act(words));
+    }
+}
+
+/// The `limit` best words, each once.
+fn best(mut words: Vec<(String, f32)>, limit: usize) -> Vec<String> {
+    words.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut words = each_once(words.into_iter().map(|(word, _)| word));
+    words.truncate(limit);
+    words
+}
+
+fn each_once(words: impl Iterator<Item = String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    words.filter(|word| seen.insert(word.clone())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::predict::Paths;
+    use crate::swipe::tests::{Noise, draw, qwerty};
+    use std::path::{Path, PathBuf};
+
+    fn part(code: &str, learned: &Path) -> (Language, Predictor) {
+        let data = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data"));
+        let language = Language::of_locale(code).unwrap();
+        let words = Predictor::load(Paths {
+            words: Some(data.join(language.file("words"))),
+            hunspell: None,
+            next: Some(data.join(language.file("next"))),
+            learned: learned.join(language.file("learned")),
+            learned_next: learned.join(language.file("learned_next")),
+        });
+        (language, words)
+    }
+
+    fn vocabulary(codes: &[&str], learned: &Path) -> Vocabulary {
+        Vocabulary { parts: codes.iter().map(|code| part(code, learned)).collect() }
+    }
+
+    fn both() -> Vocabulary {
+        vocabulary(&["en", "it"], Path::new("/nonexistent"))
+    }
+
+    fn strip(words: &Vocabulary, typed: &str, previous: Option<&str>) -> Vec<String> {
+        words.arrange(typed, previous, &vec![None; 5]).into_iter().flatten().collect()
+    }
+
+    /// Languages with made-up lists, as (code, words, next words). One without
+    /// counts has only a dictionary.
+    fn made_up(name: &str, parts: &[(&str, &str, &str)]) -> Vocabulary {
+        let dir = std::env::temp_dir().join(format!("nebulakeys-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: String, text: &str| {
+            std::fs::write(dir.join(&name), text).unwrap();
+            Some(dir.join(name))
+        };
+        let read = |&(code, words, next): &(&str, &str, &str)| {
+            let counted = words.contains(' ');
+            if !counted {
+                file(format!("{code}.aff"), "SET UTF-8\n");
+            }
+            let list = file(format!("{code}.dic"), words);
+            let paths = Paths {
+                words: list.clone().filter(|_| counted),
+                hunspell: list.filter(|_| !counted),
+                next: file(format!("{code}.next"), next),
+                learned: "/nonexistent/learned".into(),
+                learned_next: "/nonexistent/learned_next".into(),
+            };
+            (Language::of_locale(code).unwrap(), Predictor::load(paths))
+        };
+        let parts = parts.iter().map(read).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        Vocabulary { parts }
+    }
+
+    /// English counts are from ten thousand times more text than Italian ones.
+    /// "a" is as common in both, so it doesn't tell the language.
+    fn unequal(name: &str) -> Vocabulary {
+        let english = "the 890000\na 100000\nzone 5000\ntable 1000\ncote 1000\n";
+        let italian = "a 10\ntango 40\nzebra 10\ncoté 40\n";
+        made_up(name, &[("en", english, "a zone:1000000 table:1000\n"), ("it", italian, "a tango:60 zebra:40\n")])
+    }
+
+    #[test]
+    fn a_list_from_more_text_does_not_win_for_that() {
+        let words = unequal("share");
+        assert_eq!(strip(&words, "ta", None), ["tango", "table"]);
+        let letters = qwerty();
+        let path = draw(&letters, "cote", 0.0, &mut Noise(7));
+        assert_eq!(words.swipe(&path, &letters, "", None, 2), ["coté", "cote"]);
+    }
+
+    #[test]
+    fn nor_does_it_among_next_words() {
+        let words = unequal("next");
+        assert_eq!(words.next_words("a", 4), ["zone", "tango", "zebra", "table"]);
+        assert_eq!(strip(&words, "ta", Some("a")), ["tango", "table"]);
+    }
+
+    #[test]
+    fn a_word_without_a_count_ranks_between_common_and_rare_ones() {
+        let words = made_up("unranked", &[("en", "the 1000000\ntable 100000\ntabard 3\n", ""), ("it", "1\ntaberna\n", "")]);
+        assert_eq!(strip(&words, "tab", None), ["table", "taberna", "tabard"]);
+    }
+
+    #[test]
+    fn one_language_answers_as_its_predictor() {
+        let none = Path::new("/nonexistent");
+        let (words, (_, predictor)) = (vocabulary(&["en"], none), part("en", none));
+        for (typed, previous) in [("h", None), ("m", Some("how")), ("dont", None)] {
+            assert_eq!(strip(&words, typed, previous), predictor.suggest(typed, previous, 5));
+        }
+        assert_eq!(words.next_words("how", 5), predictor.next_words("how", 5));
+    }
+
+    #[test]
+    fn both_languages_are_suggested_and_a_shared_word_once() {
+        let words = both();
+        assert_eq!(strip(&words, "buongior", None)[0], "buongiorno");
+        assert_eq!(strip(&words, "tomorro", None)[0], "tomorrow");
+        // "in" and "come" are in both lists.
+        for typed in ["i", "com"] {
+            let all: Vec<String> = words.arrange(typed, None, &vec![None; 5000]).into_iter().flatten().collect();
+            let once: std::collections::HashSet<&String> = all.iter().collect();
+            assert_eq!(once.len(), all.len(), "{typed}");
+        }
+        assert_eq!(words.next_words("grazie", 1), ["per"]);
+        assert_eq!(words.next_words("how", 1), ["to"]);
+    }
+
+    #[test]
+    fn the_previous_word_tells_the_language() {
+        let words = both();
+        let first = |typed: &str, previous| strip(&words, typed, previous).swap_remove(0);
+        // Neither word is a listed next word of the ones before it.
+        assert_eq!(first("per", Some("yesterday")), "person");
+        assert_ne!(first("per", Some("ieri")), "person");
+        // A name says nothing.
+        assert_eq!(words.context(Some("xqzzyv")), [0.0, 0.0]);
+        assert_eq!(words.context(Some("buongiorno")), [-CONTEXT, 0.0]);
+    }
+
+    #[test]
+    fn elisions_are_italian_only() {
+        let words = both();
+        assert!(words.joins("l'") && !words.joins("don'"));
+        assert_eq!(strip(&words, "dont", None)[0], "don't");
+        assert_eq!(strip(&words, "l'acq", None)[0], "l'acqua");
+        // After "l'", the path of "house" can only mean an Italian word.
+        let letters = qwerty();
+        let path = draw(&letters, "house", 0.0, &mut Noise(7));
+        assert_eq!(words.swipe(&path, &letters, "", None, 1), ["house"]);
+        assert!(!words.swipe(&path, &letters, "l'", None, 6).contains(&"house".to_string()));
+    }
+
+    #[test]
+    fn words_are_learned_in_every_language_that_has_them() {
+        let dir = std::env::temp_dir().join(format!("nebulakeys-vocabulary-{}", std::process::id()));
+        let mut words = vocabulary(&["en", "it"], &dir);
+        for word in ["world", "l'acqua", "come", "xqzzyv"] {
+            words.learn(word);
+        }
+        words.learn_pair("come", "stai");
+        // Dropping a language saves it first.
+        words.keep(&[Language::of_locale("it").unwrap()]);
+        words.save();
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        let learned = [read("learned.txt"), read("learned.it.txt"), read("learned_next.txt"), read("learned_next.it.txt")];
+        let mut words = vocabulary(&["en", "it"], &dir);
+        let forgot = words.forget();
+        let left = [read("learned.txt"), read("learned.it.txt"), read("learned_next.it.txt")].concat();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(learned, ["come 1\nworld 1\n", "acqua 1\ncome 1\n", "", "come stai 1\n"]);
+        assert_eq!((forgot, left.as_str()), (Ok(()), ""));
+    }
+
+    #[test]
+    fn regions_share_what_was_learned() {
+        let dir = std::env::temp_dir().join(format!("nebulakeys-regions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("list"), "gut 5\nservus 5\n").unwrap();
+        let [germany, austria] = ["de_DE", "de_AT"].map(|code| Language::of_locale(code).unwrap());
+        let dictionary = || {
+            let [learned, learned_next] = ["learned", "learned_next"].map(|name| dir.join(name));
+            Predictor::dictionary(Paths { words: Some(dir.join("list")), hunspell: None, next: None, learned, learned_next })
+        };
+        let mut words = Vocabulary::new(germany, dictionary());
+        let loaded = dictionary();
+        // Typed while the other region's list was loading.
+        words.learn("gut");
+        words.add(austria, loaded);
+        words.keep(&[austria]);
+        words.learn("servus");
+        words.save();
+        let learned = std::fs::read_to_string(dir.join("learned")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(learned, "gut 1\nservus 1\n");
+    }
+
+    #[test]
+    fn languages_stay_until_others_are_loaded() {
+        let none = Path::new("/nonexistent");
+        let [en, it] = ["en", "it"].map(|code| Language::of_locale(code).unwrap());
+        let mut words = vocabulary(&["en"], none);
+        words.keep(&[it]);
+        assert!(words.has(en));
+        words.add(it, part("it", none).1);
+        words.keep(&[it, en]);
+        assert_eq!(words.parts.iter().map(|(language, _)| *language).collect::<Vec<_>>(), [it, en]);
+        words.keep(&[it]);
+        assert!(!words.has(en));
+    }
+
+    #[test]
+    fn sloppy_swipes_find_words_of_both_languages() {
+        let (words, letters) = (both(), qwerty());
+        for code in ["words.txt", "words.it.txt"] {
+            let text = std::fs::read_to_string(format!("{}/data/{code}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let common = text.lines().filter_map(|line| line.split_once(' ')).map(|(word, _)| word).filter(|word| !word.ends_with('*'));
+            let (mut noise, mut first, mut shown, mut total) = (Noise(7), 0, 0, 0);
+            for word in common.take(3000).step_by(40).filter(|word| word.len() > 2) {
+                let path = draw(&letters, &crate::language::unaccented(word), 0.25, &mut noise);
+                let found = words.swipe(&path, &letters, "", None, 5);
+                total += 1;
+                first += usize::from(found.first().is_some_and(|found| found == word));
+                shown += usize::from(found.iter().any(|found| found == word));
+            }
+            let (first, shown) = (first as f32 / total as f32, shown as f32 / total as f32);
+            assert!(first > 0.7 && shown > 0.9, "{code}: first {first}, among five {shown}");
+        }
+    }
+}

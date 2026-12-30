@@ -119,6 +119,11 @@ impl SystemKeymap {
         self.keymap.layout_get_name(self.group).to_string()
     }
 
+    /// Every layout's name, in the order KDE has them.
+    pub fn layout_names(&self) -> Vec<String> {
+        self.keymap.layouts().map(str::to_string).collect()
+    }
+
     pub fn set_group(&mut self, group: u32) {
         self.group = if group < self.layout_count() { group } else { 0 };
         self.refresh_level3();

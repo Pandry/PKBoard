@@ -54,6 +54,9 @@ pub struct Typing {
     previous: Option<String>,
     /// A password or other sensitive field: learn nothing.
     pub sensitive: bool,
+    /// The screen itself asks for a password: the lock or login screen, whose
+    /// fields may not say that they are sensitive.
+    password_screen: bool,
     /// The last thing typed was an accepted suggestion and the space after
     /// it, so punctuation typed next replaces that space ("hello ." -> "hello.").
     auto_space: bool,
@@ -86,6 +89,8 @@ pub struct Typing {
     /// A sentence boundary was just typed: arm Shift after the key's
     /// modifiers clear (see `sentence_start`).
     cap_next: bool,
+    /// Shift is on because of `auto_caps`, not a tap.
+    auto_shift: bool,
     /// Digits typed while Alt is armed stack into an altcode — the OEM
     /// page by default, the ANSI page with a leading zero, or raw hex
     /// once `+` opens that run. A non-digit key — or Alt again — commits
@@ -223,8 +228,35 @@ impl Typing {
         self.mods.active().iter().any(|&m| layout::is_shift(m))
     }
 
+    /// What is typed here is a password, or may be one: it goes out exactly
+    /// as tapped, with no automatic capitals or periods.
+    pub fn is_password(&self) -> bool {
+        self.sensitive || self.password_screen
+    }
+
+    /// The field said what it is: `sensitive` or not. Some fields report their
+    /// text first, and an empty one has armed Shift by then.
+    pub fn set_sensitive(&mut self, sensitive: bool) {
+        self.sensitive = sensitive;
+        self.drop_auto_shift();
+    }
+
+    /// Set `password_screen`.
+    pub fn set_password_screen(&mut self, on: bool) {
+        self.password_screen = on;
+        self.drop_auto_shift();
+    }
+
+    /// Where passwords are typed, only a Shift the user tapped counts.
+    fn drop_auto_shift(&mut self) {
+        if self.is_password() && std::mem::take(&mut self.auto_shift) {
+            self.mods.consume(layout::MOD_SHIFT_L);
+        }
+    }
+
     /// Clear one-shot modifiers; locked ones stay.
     pub fn clear_mods(&mut self) {
+        self.auto_shift = false;
         self.mods.clear_one_shot();
     }
 
@@ -268,8 +300,10 @@ impl Typing {
 
     /// A sentence start (an empty field, after ". "/"! "/"? ", or a
     /// newline): `auto_caps` one-shots Shift for the next letter. Never disarms.
+    /// Not in a password.
     pub fn sentence_start(&mut self) {
-        if self.auto_caps && !self.shift_active() && !self.caps() {
+        if self.auto_caps && !self.is_password() && !self.shift_active() && !self.caps() {
+            self.auto_shift = true;
             self.mods.arm(layout::MOD_SHIFT_L);
         }
     }
@@ -285,6 +319,13 @@ impl Typing {
         let mut out = vec![Output::Key { code, held: Vec::new() }];
         out.extend(self.end_word(false));
         out
+    }
+
+    /// The user pressed a modifier: from here on Shift is as they set it.
+    fn touched_modifier(&mut self, code: u16) {
+        if layout::is_shift(code) {
+            self.auto_shift = false;
+        }
     }
 
     /// Turn off modifiers whose key is no longer on the keyboard (AltGr after
@@ -317,6 +358,7 @@ impl Typing {
     /// Shift). On the rest a long press cycles off → one-shot → locked →
     /// off: the "hold to arm" gesture for fire-once keys like Super.
     pub fn long_press(&mut self, code: u16) -> Vec<Output> {
+        self.touched_modifier(code);
         // Fn never emits — a long press cycles arm → lock → off like a
         // fire-once key's.
         if !self.tap_cycles(code) || code == layout::KEY_FN {
@@ -341,6 +383,7 @@ impl Typing {
     /// A finger rests on a modifier while others type: on until it lifts.
     /// Not a lock, so a held Shift is not caps under tap mode.
     pub fn hold_modifier(&mut self, code: u16) {
+        self.touched_modifier(code);
         self.mods.hold(code);
     }
 
@@ -475,6 +518,7 @@ impl Typing {
         // A second space right after a word: ". " instead.
         let double_space = text == " "
             && self.double_space
+            && !self.is_password()
             && self.last_space.is_some_and(|(before, at)| at.elapsed() < DOUBLE_SPACE && (before.is_alphanumeric() || before == '\''));
         if double_space {
             self.last_space = None;
@@ -648,8 +692,8 @@ impl Typing {
             return out;
         }
         match &key.kind {
-            // Spacer cells pad a grid; they type nothing.
-            Kind::Resize | Kind::Blank | Kind::Header(_) => return out,
+            // Spacer cells pad a grid; they type nothing. Nor does the globe.
+            Kind::Resize | Kind::Blank | Kind::Header(_) | Kind::Language => return out,
             // A media row action: the app runs it, the field sees nothing.
             Kind::Action(action) => {
                 out.push(Output::Action(action.clone()));
@@ -662,6 +706,7 @@ impl Typing {
                 // on the next key. The rest send the modifier alone, as
                 // a click always has. The two Shift keys are one button.
                 let code = layout::canonical_modifier(key.code);
+                self.touched_modifier(code);
                 if self.tap_cycles(code) {
                     if self.mods.is_one_shot(code) {
                         // A tap on an armed modifier: inside the window a
@@ -1980,6 +2025,60 @@ mod tests {
         // And it spends on the next letter.
         assert_eq!(t.type_keys(&[KEY_H, KEY_I]), "Hi");
         assert!(!t.typing.shift_active());
+    }
+
+    /// Both ways to say that a password is typed here.
+    const PASSWORD: [fn(&mut Typing, bool); 2] = [Typing::set_sensitive, Typing::set_password_screen];
+
+    #[test]
+    fn a_password_gets_no_capitals_or_periods() {
+        for set_password in PASSWORD {
+            let mut t = Test::new("us");
+            t.typing.set_auto_caps(true);
+            t.typing.set_double_space(true);
+            set_password(&mut t.typing, true);
+            t.typing.sentence_start();
+            assert_eq!(t.type_keys(&[KEY_A, KEY_SPACE, KEY_SPACE, KEY_A, KEY_DOT, KEY_SPACE, KEY_A]), "a  a. a");
+            t.click(KEY_ENTER);
+            assert!(!t.typing.shift_active());
+            // The next field that isn't one has both again.
+            set_password(&mut t.typing, false);
+            t.typing.field_reset(None);
+            t.typing.sentence_start();
+            assert_eq!(t.type_keys(&[KEY_H, KEY_I, KEY_SPACE]), "Hi ");
+            assert!(matches!(t.click(KEY_SPACE)[..], [Output::Replace { .. }, ..]));
+            assert!(t.typing.shift_held());
+        }
+    }
+
+    #[test]
+    fn a_field_that_turns_out_to_be_a_password_drops_only_automatic_shift() {
+        for set_password in PASSWORD {
+            let mut t = Test::new("us");
+            t.tap_mode();
+            t.typing.set_auto_caps(true);
+            t.typing.sentence_start();
+            set_password(&mut t.typing, true);
+            assert!(!t.typing.shift_active());
+
+            // Tapped before the report, or tapped off and on again after it.
+            for tapped_first in [true, false] {
+                set_password(&mut t.typing, false);
+                if tapped_first {
+                    t.click(MOD_SHIFT_L);
+                    t.typing.sentence_start();
+                } else {
+                    t.typing.sentence_start();
+                    t.typing.mod_tap_at = None;
+                    t.click(MOD_SHIFT_L);
+                    assert!(!t.typing.shift_active());
+                    t.click(MOD_SHIFT_L);
+                }
+                set_password(&mut t.typing, true);
+                assert!(t.typing.shift_held(), "tapped first: {tapped_first}");
+                t.typing.clear_mods();
+            }
+        }
     }
 
     #[test]

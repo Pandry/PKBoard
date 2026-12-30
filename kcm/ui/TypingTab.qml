@@ -57,6 +57,10 @@ Item {
             checked: kcm.settings.learning === true
             onToggled: kcm.set("learning", checked)
         }
+        FormCard.FormTextDelegate {
+            text: i18n("Languages")
+            description: i18n("Hold the globe key on the keyboard to choose them. On Automatic, they are the ones on the On-Screen Keyboard page, or else those of your keyboard layouts.")
+        }
         FormCard.FormButtonDelegate {
             text: i18n("Forget learned words…")
             icon.name: "edit-clear-history"
