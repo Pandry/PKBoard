@@ -116,6 +116,11 @@ pub struct Config {
     pub split: bool,
     /// The thumb clusters' gap in split mode, in key units.
     pub split_gap: f32,
+    /// Where the floating split's halves were dragged to (see
+    /// `split::Place`): 0 is at the side edges, and at the bottom. Kept as
+    /// asked for; a screen with less room only shows them closer.
+    pub split_inset: i32,
+    pub split_lift: i32,
     /// `floating` is a movable overlay; `docked` is a bottom panel KWin
     /// manages, like the lock-screen keyboard.
     pub mode: String,
@@ -192,6 +197,8 @@ impl Default for Config {
             adaptive_layouts: true,
             split: false,
             split_gap: crate::layout::SPLIT_GAP,
+            split_inset: 0,
+            split_lift: 0,
             mode: "floating".to_string(),
             auto_caps: true,
             double_space_period: true,
@@ -320,6 +327,8 @@ impl Config {
                 "adaptive_layouts" => config.adaptive_layouts = value == "true",
                 "split" => config.split = value == "true",
                 "split_gap" => config.split_gap = value.parse::<f32>().unwrap_or(config.split_gap).clamp(0.0, 8.0),
+                "split_inset" => config.split_inset = value.parse().unwrap_or(config.split_inset),
+                "split_lift" => config.split_lift = value.parse().unwrap_or(config.split_lift),
                 "mode" => config.mode = value.to_string(),
                 "auto_caps" => config.auto_caps = value == "true",
                 "double_space_period" => config.double_space_period = value == "true",
@@ -357,7 +366,7 @@ impl Config {
         let _ = fs::create_dir_all(config_dir());
         let text = format!(
             "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\ntheme = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
-altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nswipe_typing = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nmode = {}\ndock_layout = {}\n",
+altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nswipe_typing = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nsplit_inset = {}\nsplit_lift = {}\nmode = {}\ndock_layout = {}\n",
             self.x,
             self.y,
             self.width,
@@ -403,6 +412,8 @@ altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval 
             self.adaptive_layouts,
             self.split,
             self.split_gap,
+            self.split_inset,
+            self.split_lift,
             self.mode,
             self.dock_layout,
         );

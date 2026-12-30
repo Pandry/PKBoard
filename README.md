@@ -98,7 +98,7 @@ The first time NebulaKeys runs it opens with a short tour of the unusual bits. Y
 
 | To do this | Do this |
 |---|---|
-| Move the keyboard | Drag the ✛ grip in the strip. **Hold** it for the mode menu: slide to floating, floating split, docked or docked split, and let go. |
+| Move the keyboard | Drag the ✛ grip in the strip. On the floating split, up and down moves both halves, and sideways moves them towards each other or apart. **Hold** it for the mode menu: slide to floating, floating split, docked or docked split, and let go. |
 | Resize the keyboard | Drag the arrow grip in the bottom-right corner. The top-left corner stays in place, and keys may stretch from half to one-and-a-half times square. To resize freely, drag the grip with the right mouse button. |
 | Hide the keyboard | Click `×` (top-right corner), use the tray icon, or run `nebulakeys --toggle`. |
 | Use another monitor | The keyboard opens on the monitor with the pointer, and can't be dragged to another one. Hide it, move the pointer to the other monitor, and show it again. |

@@ -301,6 +301,33 @@ pub fn split_tail(row: Vec<Key>) -> Vec<Key> {
     out
 }
 
+/// The row's middle, snapped to a key edge, in key units: keys past it
+/// shift right by the cluster gap. A boundary exactly at the middle goes
+/// left — the fifteen-key function row splits 7/8 there, keeping
+/// volumedown/volumeup together on the right.
+fn split_point(row: &[Key]) -> f32 {
+    let half: f32 = row.iter().map(|k| k.width).sum::<f32>() / 2.0;
+    let mut acc = 0.0;
+    for key in row {
+        if acc + key.width / 2.0 >= half {
+            return acc;
+        }
+        acc += key.width;
+    }
+    f32::MAX
+}
+
+/// How far, in key units, the split letter `layout`'s keys reach past the
+/// board's middle at most: rows split at a key's edge, seldom exactly there.
+pub fn split_overhang(layout: &Layout, function_row: bool) -> f32 {
+    let last = layout.len().saturating_sub(1);
+    let reach = |(r, row): (usize, &Vec<Key>)| {
+        let at = if r == last { split_point(&split_tail(row.clone())) } else { split_point(row) };
+        (at - UNITS / 2.0).abs()
+    };
+    layout.iter().enumerate().skip(usize::from(!function_row)).filter(|(_, row)| !row.is_empty()).map(reach).fold(0.0, f32::max)
+}
+
 /// `split_gap` > 0 gives the thumb clusters a gap that many key units
 /// wide. `docked` moves the resize grip into the strip's top corner.
 /// `sugg_px` is each suggestion slot's wanted width in logical pixels
@@ -370,20 +397,7 @@ pub fn targets(
     let mut y = PAD + strip_h;
     for (r, row) in layout.iter().enumerate().skip(first_row) {
         let h = row_unit * layout.weights.get(r).copied().unwrap_or(1.0);
-        // The row's middle, snapped to a key edge: keys past it shift
-        // right by the cluster gap. A boundary exactly at the middle
-        // goes left — the fifteen-key function row splits 7/8 there,
-        // keeping volumedown/volumeup together on the right.
-        let half: f32 = row.iter().map(|k| k.width).sum::<f32>() / 2.0;
-        let mut acc = 0.0;
-        let mut split_at = f32::MAX;
-        for key in row {
-            if acc + key.width / 2.0 >= half {
-                split_at = acc;
-                break;
-            }
-            acc += key.width;
-        }
+        let split_at = split_point(row);
         let mut xu = 0.0;
         for (i, key) in row.iter().enumerate() {
             let x = PAD + xu * unit + if xu >= split_at { gap_px } else { 0.0 };
@@ -1276,6 +1290,29 @@ mod tests {
             let (resize, hide) = (find(Target::Resize), find(Target::Hide));
             assert!((resize.x + resize.w - rightmost).abs() < 1e-2 && (resize.y + resize.h - bottom).abs() < 1e-2);
             assert!((hide.x + hide.w - rightmost).abs() < 1e-2 && t.iter().all(|(r, _)| r.y >= hide.y));
+        }
+    }
+
+    /// Pull the halves as close as `split_overhang` allows: no key may cross
+    /// the middle, on any letter layout or top row.
+    #[test]
+    fn split_overhang_keeps_keys_on_their_side() {
+        use super::{MEDIA_ROW_DEFAULT, PAD, SPLIT_GAP, UNITS, media_row, rows, split_overhang, split_tail, targets};
+        let media = ["mute", "mute sleep search", "mute sleep search f1 f2", MEDIA_ROW_DEFAULT];
+        for (iso, altgr, list) in [(false, false, 0), (true, false, 1), (false, true, 2), (true, true, 3)] {
+            for function_row in [false, true] {
+                let mut layout = rows(iso, altgr, true);
+                layout.rows[0] = media_row(media[list]);
+                let overhang = split_overhang(&layout, function_row);
+                let last = layout.len() - 1;
+                layout.rows[last] = split_tail(layout.rows[last].clone());
+                let (basis, unit) = (936.0, (936.0 - 2.0 * PAD) / UNITS);
+                let width = basis + 2.0 * overhang * unit + 1.0;
+                for (rect, target) in targets(width, 343.0, function_row, false, SPLIT_GAP, true, &[0.0; 5], &layout, Some(basis)) {
+                    let mid = width / 2.0;
+                    assert!(rect.x + rect.w <= mid || rect.x >= mid, "{iso} {altgr} {function_row} {target:?} {rect:?}");
+                }
+            }
         }
     }
 

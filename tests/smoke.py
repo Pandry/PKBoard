@@ -123,6 +123,7 @@ class Display:
             "wl_compositor": 4,
             "wl_shm": 1,
             "zwlr_layer_shell_v1": 4,
+            "zwp_relative_pointer_manager_v1": 1,
             "wl_seat": 7,
             "org_kde_kwin_fake_input": 4,
         }
@@ -146,6 +147,8 @@ class Display:
         self.image = None
         self.commits = 0
         self.margin = None
+        self.regions = {}
+        self.region = None
         self.ctx = 0xFEFFFFFF
         try:
             self.run(8, start=True)
@@ -253,6 +256,16 @@ class Display:
         elif kind == "wl_compositor" and op == 0:
             self.name(args[0], "wl_surface")
             self.entered = self.configured = False
+        elif kind == "wl_compositor" and op == 1:
+            self.name(args[0], "wl_region")
+            self.regions[args[0]] = []
+        elif kind == "wl_region":
+            if op == 0:
+                self.send(1, 1, obj)
+            if op == 1:
+                self.regions[obj].append(args)
+        elif kind == "zwp_relative_pointer_manager_v1" and op == 1:
+            self.name(args[0], "relative_pointer")
         elif kind == "zxdg_output_manager_v1" and op == 1:
             self.name(args[0], "xdg_output")
             self.resize_screen(*self.screen)
@@ -261,6 +274,8 @@ class Display:
         elif kind == "layer":
             if op == 0:
                 self.size = args
+            if op == 1:
+                self.anchor = args[0]
             if op == 3:
                 self.margin = struct.unpack("=4i", body)
             if op == 7:
@@ -285,6 +300,8 @@ class Display:
                 self.attached = args[0]
             if op == 3:
                 self.frames.append(args[0])
+            if op == 5:
+                self.region = self.regions.get(args[0])
             if op == 6:
                 if not self.configured:
                     self.configured = True
@@ -521,6 +538,44 @@ def fingers(t, *steps):
             t.send("wl_touch", 1, 52, 70, step[1])
         t.send("wl_touch", 3)
         t.run(0.03)
+
+
+def drag_grip(t, how, *steps):
+    """Drag the move grip by (right, down) steps on the screen, counted from
+    where the drag starts: just past the deadzone. "mouse" sends relative
+    motion too, as KWin does; "stylus" is a pointer that only sends positions."""
+
+    def origin():
+        """The surface's top-left corner on the screen."""
+        top, _, bottom, left = t.margin
+        return left, t.screen[1] - bottom - t.size[1] if t.anchor & 2 else top
+
+    def go(x, y, relative=None):
+        left, top = origin()
+        x, y = (x - left) * 256, (y - top) * 256
+        if how == "touch":
+            t.send("wl_touch", 2, 60, 2, x, y)
+            t.send("wl_touch", 3)
+        else:
+            if relative:
+                dx, dy = (int(v * 256) for v in relative)
+                t.send("relative_pointer", 0, 0, 0, dx, dy, dx, dy)
+            t.point(x, y)
+        t.run(0.03)
+
+    left, top = origin()
+    x, y = (v // 256 for v in t.pos("grip"))
+    x, y = x + left, y + top
+    hold(t, "grip", touch=how == "touch")
+    # Across the deadzone, straight up.
+    y -= 14
+    go(x, y, (0, -14) if how == "mouse" else None)
+    at = (0, 0)
+    for step in steps:
+        go(x + step[0], y + step[1], (step[0] - at[0], step[1] - at[1]) if how == "mouse" else None)
+        at = step
+    release(t, touch=how == "touch")
+    t.run(0.15)
 
 
 def refocus(t):
@@ -1256,6 +1311,8 @@ def run_checks(binary, data):
         t.press_again()
         check("Keyboard moves under a resting mouse", (moved_to, t.events), ((350, 0, 0, 400), [("text", "s")]))
 
+    place_of_plain = place + "split_inset = 70\nsplit_lift = 90\n"
+
     # A drag can also change which key lies under a stationary mouse.
     # Exercise both sources of absolute motion, with and without a fresh
     # pointer position before the click.
@@ -1301,6 +1358,232 @@ def run_checks(binary, data):
                     (t.margin, t.events),
                     ((top, 0, 0, 400), [("text", letter)]),
                 )
+
+    # The floating split's halves move as mirror images.
+    split = "mode = floating\nsplit = true\nx = 45\ny = 45\n"
+    saved = ("x", "y", "split_inset", "split_lift")
+
+    def config_of(t):
+        text = (t.home / ".config/nebulakeys/config").read_text()
+        return text, {k: v for k, v in (line.split(" = ", 1) for line in text.splitlines()) if k in saved}
+
+    def shift(t, before):
+        """How far the halves' keys moved: the left's right, the right's left."""
+        now = t.hits()
+        moved = {
+            (now[k][0] - before[k][0]) * (1 if k in "esc tab 1 q a z 6" else -1)
+            for k in ("esc", "tab", "1", "q", "a", "z", "6", "7", "p", "m", "enter", "right", "hide", "move")
+        }
+        return moved.pop() if len(moved) == 1 else moved
+
+    def edges(t):
+        """The input region's outer edges, from the screen's, and its gap."""
+        (x, _, w, _), (x2, _, w2, _) = t.region
+        return x, t.screen[0] - x2 - w2, x2 - x - w
+
+    for how in ("mouse", "stylus", "touch"):
+        touch = how == "touch"
+        with app(config=split, screen=(1920, 1080)) as t:
+            t.focus()
+            before = dict(t.hits())
+            check(f"Split starts at the edges, {how}", (t.size, t.margin, edges(t)[:2]), ((1920, 343), (0, 0, 0, 0), (0, 0)))
+            surface = t.ids["wl_surface"]
+            # The timer that looks for an off-screen keyboard saves too.
+            t.run(0.7)
+            drag_grip(t, how, (-60, -40), (-200, -300))
+            check(
+                f"Split drag inwards and up, {how}",
+                (shift(t, before), t.margin, edges(t)[:2], t.ids["wl_surface"] == surface),
+                (200, (0, 0, 300, 0), (200, 200), True),
+            )
+            for key in ("q", "p"):
+                t.click(key, touch=touch)
+            check(f"Split keys type after the move, {how}", t.events, [("text", "q"), ("text", "p")])
+            text, place = config_of(t)
+            check(f"Split place is saved, {how}", place, {"x": "45", "y": "45", "split_inset": "200", "split_lift": "300"})
+            # Hidden and shown again, and after a restart.
+            t.save()
+            t.command("--show")
+            t.run(0.5)
+            check(f"Split place after hide and show, {how}", (shift(t, before), t.margin), (200, (0, 0, 300, 0)))
+            # Past every limit and part of the way back: the grip is under
+            # the pointer again.
+            drag_grip(t, how, (-900, -900), (30, 20))
+            check(f"Split drag past the limits and back, {how}", (shift(t, before), t.margin), (170, (0, 0, 280, 0)))
+            drag_grip(t, how, (-900, -900))
+            check(
+                f"Split halves stop short of each other, {how}",
+                (edges(t)[:2], 15 < edges(t)[2] < 25, t.margin),
+                ((449, 449), True, (0, 0, 1080 - 343, 0)),
+            )
+            t.events.clear()
+            for key in ("6", "7", "h", "j"):
+                t.click(key, touch=touch)
+            check(f"Split keys type at the closest gap, {how}", t.events, [("text", c) for c in "67hj"])
+            drag_grip(t, how, (900, 900))
+            check(f"Split drag back to the edges, {how}", (shift(t, before), t.margin), (0, (0, 0, 0, 0)))
+        with app(config=text, screen=(1920, 1080)) as t:
+            check(f"Split place after a restart, {how}", (shift(t, before), t.margin), (200, (0, 0, 300, 0)))
+
+        with app(config=place_of_plain, screen=(1280, 800)) as t:
+            t.focus()
+            drag_grip(t, how, (-100, -50))
+            check(
+                f"Plain floating drag, {how}",
+                (t.margin, config_of(t)[1]),
+                ((350, 0, 0, 300), {"x": "300", "y": "350", "split_inset": "70", "split_lift": "90"}),
+            )
+
+    # The grip's hold, a popup and a pane on halves that were moved.
+    moved = split + "split_inset = 300\nsplit_lift = 400\n"
+    with app(config=moved, screen=(1920, 1080)) as t:
+        t.focus()
+        before = dict(t.hits())
+        hold(t, "grip", touch=True)
+        t.run(0.7)
+        release(t, touch=True)
+        check("Holding the moved grip opens the mode menu", (len(t.region), t.margin), (3, (0, 0, 400, 0)))
+        t.click("a", touch=True)
+        check("The mode menu closes again", len(t.region), 2)
+        t.events.clear()
+        hold(t, "e", touch=True)
+        t.run(0.7)
+        check("A popup on the moved split takes touches", len(t.region), 3)
+        release(t, touch=True)
+        t.events.clear()
+        t.click("?123", touch=True)
+        t.run(0.2)
+        # Whole, in line with the left half, so its abc key is where ?123 was.
+        check(
+            "The symbols open where the left half is",
+            (t.size, t.margin, t.hits()["abc"][0] + 300, t.hits()["abc"][1], t.region),
+            ((936, 343), (1080 - 400 - 343, 0, 0, 300), *before["?123"], None),
+        )
+        drag_grip(t, "touch", (50, 30))
+        check("Dragging the symbols", t.margin, (1080 - 370 - 343, 0, 0, 350))
+        t.click("abc", touch=True)
+        t.run(0.2)
+        check("The letters are back in halves", (shift(t, before), t.size, t.margin), (50, (1920, 343), (0, 0, 370, 0)))
+        # A smaller screen, and the first one again.
+        t.resize_screen(1280, 800)
+        t.screen = (1280, 800)
+        t.run(0.3)
+        small = (edges(t)[0] == edges(t)[1] < 140, 15 < edges(t)[2] < 25, t.margin)
+        t.resize_screen(1920, 1080)
+        t.screen = (1920, 1080)
+        t.run(0.3)
+        check("Split fits a smaller screen", small, (True, True, (0, 0, 370, 0)))
+        check("Split goes back on the larger one", (edges(t)[:2], t.margin), ((350, 350), (0, 0, 370, 0)))
+
+    # Off the left edge of the left half, in several steps.
+    with app(config=moved, screen=(1920, 1080)) as t:
+        t.focus()
+        t.click("?123", touch=True)
+        t.run(0.2)
+        drag_grip(t, "touch", (20, 0), (40, 10), (60, 30), (50, 30))
+        check("Dragging the symbols in steps", t.margin, (1080 - 370 - 343, 0, 0, 350))
+
+    # A finger moves the split up a row under a mouse that rests on Q.
+    with app(config=moved, screen=(1920, 1080)) as t:
+        t.focus()
+        t.point(*t.pos("q"))
+        t.run(0.1)
+        drag_grip(t, "touch", (0, t.hits()["q"][1] - t.hits()["a"][1]))
+        t.press_again()
+        check("Moved split under a resting mouse", t.events, [("text", "a")])
+
+    def slide(t, x, y):
+        t.send("wl_touch", 2, 60, 2, int(x * 256), int(y * 256))
+        t.send("wl_touch", 3)
+        t.run(0.05)
+
+    # A field of another kind takes the focus during a drag. The drag ends:
+    # the number pad and the halves each have a place of their own.
+    for first, then in [(3, 0), (0, 3)]:
+        with app(config=moved, screen=(1920, 1080)) as t:
+            t.focus(purpose=first)
+            t.run(0.2)
+            x, y = (v / 256 for v in t.pos("grip"))
+            hold(t, "grip", touch=True)
+            slide(t, x, y - 14)
+            slide(t, x - 50, y - 64)
+            t.focus(purpose=then)
+            t.run(0.2)
+            for i in range(4):
+                slide(t, x - 60 - 5 * i, y - 70 - 5 * i)
+            release(t, touch=True)
+            if then:
+                t.focus()
+                t.run(0.2)
+            lift, inset = (450, 350) if then else (400, 300)
+            check(
+                "Dragging the " + ("halves" if then else "number pad") + " while the field changes",
+                (t.size, t.margin, edges(t)[:2]),
+                ((1920, 343), (0, 0, lift, 0), (inset, inset)),
+            )
+
+    # The screen shrinks during a drag: fitted once the finger lifts.
+    for name, config in [("split", split), ("plain", place_of_plain)]:
+        with app(config=config, screen=(1920, 1080)) as t:
+            t.focus()
+            x, y = (v / 256 for v in t.pos("grip"))
+            hold(t, "grip", touch=True)
+            slide(t, x, y - 14)
+            slide(t, x, y + (-714 if name == "split" else 286))
+            t.resize_screen(1280, 800)
+            t.screen = (1280, 800)
+            t.run(0.2)
+            release(t, touch=True)
+            t.run(0.2)
+            check(
+                f"Screen shrinks during a drag, {name}",
+                (t.size, t.margin),
+                ((1280, 343), (0, 0, 800 - 343, 0)) if name == "split" else ((800, 300), (500, 0, 0, 400)),
+            )
+
+    def resize_grip(t):
+        """The strip's, the first `resize` in the dump: the tail row has a dead one."""
+        lines = t.hits_file.read_text().splitlines()
+        return next(tuple(map(int, line.split()[1:])) for line in lines if line.startswith("resize "))
+
+    # Up: the region grows along, but not past the top of the screen.
+    for up, height in [(60, 403), (500, 1080 - 400)]:
+        with app(config=moved, screen=(1920, 1080)) as t:
+            t.focus()
+            x, y = resize_grip(t)
+            fingers(t, ("down", 2, (x * 256, y * 256)))
+            slide(t, x, y - up)
+            fingers(t, ("up", 2))
+            t.run(0.2)
+            check(
+                f"Resizing the split up by {up}",
+                (t.size, t.margin, [(top, h) for _, top, _, h in t.region]),
+                ((1920, height), (0, 0, 400, 0), [(0, height)] * 2),
+            )
+
+    # A lift from a taller screen: the height follows the finger, 20 down,
+    # and stays there while the finger does.
+    with app(config=split + "split_lift = 700\n", screen=(1920, 800)) as t:
+        t.focus()
+        x, y = resize_grip(t)
+        fingers(t, ("down", 2, (x * 256, y * 256)))
+        heights = []
+        for i in range(5):
+            top = 800 - t.margin[2] - t.size[1]
+            slide(t, x + i % 2, y + 20 - top)
+            heights.append(t.size[1])
+        fingers(t, ("up", 2))
+        check("Resizing the split under a still finger", (heights, t.margin), ([323] * 5, (0, 0, 800 - 343, 0)))
+
+    with app(config=moved, screen=(1920, 1080)) as t:
+        t.focus()
+        gap = edges(t)[2]
+        x, y = resize_grip(t)
+        fingers(t, ("down", 2, (x * 256, y * 256)))
+        slide(t, x - 100, y)
+        fingers(t, ("up", 2))
+        t.run(0.2)
+        check("Resizing the moved split", (edges(t)[:2], 60 < gap - edges(t)[2] < 110, t.margin), ((300, 300), True, (0, 0, 400, 0)))
 
     with app() as t:
         t.click("gear")

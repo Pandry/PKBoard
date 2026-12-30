@@ -68,6 +68,7 @@ use crate::modifiers::Latch;
 use crate::predict::{self, Predictor};
 use crate::render::{Renderer, Rgba, rgba_to_argb};
 use crate::sink::{Notice, Sent, Sink};
+use crate::split::{Place, Room};
 use crate::theme::{DARK, LIGHT, Palette};
 use crate::typing::{Output, Typing, Unconfirmed};
 use crate::{Msg, ipc, kde, swipe, tray};
@@ -247,6 +248,11 @@ enum Drag {
     /// (tablets, touchscreens, VM pointers): `grab` is where the handle was
     /// taken, surface-local.
     MoveAbsolute { grab: (f64, f64) },
+    /// The floating split's halves, moved by relative deltas like `Move`.
+    /// `start` is where they were.
+    SplitMove { offset: (f64, f64), start: Place },
+    /// The same by absolute positions, like `MoveAbsolute`.
+    SplitMoveAbsolute { grab: (f64, f64), start: Place },
     /// Moves the bottom-right corner, where the grip is. The top-left corner
     /// stays put, so surface-local positions stay valid. Keeps square keys
     /// unless `free`. On the floating split sideways scales the clusters
@@ -468,6 +474,8 @@ pub struct App {
     hover: Option<Target>,
     pressed: Option<Target>,
     drag: Option<Drag>,
+    /// The output changed during a drag: fit the panel to it afterwards.
+    fit_pending: bool,
     /// The held key's repeat timer, and the key's code.
     repeat: Option<(RegistrationToken, u16)>,
     /// A key being held: released before `LONG_PRESS` it's a click/tap.
@@ -622,16 +630,13 @@ pub struct App {
     tray: Option<ksni::blocking::Handle<tray::Tray>>,
     renderer: Renderer,
     hits: Vec<(Rect, Target)>,
-    /// Whether the surface's input region is the split keys' union —
-    /// set by `apply_input_region`, reset when the surface is remade.
-    region_split: bool,
+    /// The split's panels, and their height, that the surface's input
+    /// region was last made of — set by `apply_input_region`, reset when
+    /// the surface is remade.
+    region_panels: Option<([(f32, f32); 2], u32)>,
     /// Whether an overlay (popup, mode menu) was folded into the input
     /// region the last time it was applied — a state change recomputes.
     region_overlay: bool,
-    /// The docked surface's input region when the key area is narrower
-    /// than the output: `Some((x, width))` — clicks in the margins pass
-    /// through like the split gap's.
-    region_area: Option<(f32, f32)>,
     /// The first-run tour's current step — while `Some`, every press is
     /// swallowed and only the card's Skip/Next buttons act.
     tutorial: Option<usize>,
@@ -1077,6 +1082,7 @@ pub fn run(mode: Mode) -> bool {
         hover: None,
         pressed: None,
         drag: None,
+        fit_pending: false,
         repeat: None,
         hold: None,
         popup: None,
@@ -1167,9 +1173,8 @@ pub fn run(mode: Mode) -> bool {
         tray,
         renderer: Renderer::new(),
         hits: Vec::new(),
-        region_split: false,
+        region_panels: None,
         region_overlay: false,
-        region_area: None,
         tutorial: None,
         tutorial_press: None,
         tutorial_want: false,
@@ -1605,8 +1610,8 @@ impl App {
 
     /// Where the key layout sits inside the surface, as `(x, width)`:
     /// on an unsplit `centered` dock, a `dock_width`-wide column nudged
-    /// by `dock_x`; the whole surface floating, on a split dock and on
-    /// a `full` dock.
+    /// by `dock_x`; from half to half on the floating split; the whole
+    /// surface floating, on a split dock and on a `full` dock.
     fn key_area(&self) -> (f32, f32) {
         let (w, _) = self.size();
         if self.docked() && !self.locked() && !self.config.split && self.config.dock_layout != "full" {
@@ -1618,6 +1623,9 @@ impl App {
             let center = ((w as f32 - kw) / 2.0).max(layout::PAD);
             let kx = (center + self.config.dock_x as f32).clamp(layout::PAD, (w as f32 - kw - layout::PAD).max(layout::PAD));
             (kx, kw)
+        } else if self.floating_split() {
+            let inset = self.split_place(self.output_size()).inset as f32;
+            (inset, w as f32 - 2.0 * inset)
         } else {
             (0.0, w as f32)
         }
@@ -1630,11 +1638,63 @@ impl App {
         self.config.split && self.pane_active.is_none()
     }
 
-    /// The floating split: the output-wide bottom band's left and right
+    /// The floating split: an output-wide band's left and right
     /// thumb clusters, transparent between — docked's shape without the
     /// dock.
     fn floating_split(&self) -> bool {
         self.split_active() && !self.docked() && !self.locked()
+    }
+
+    /// A full-width pane (symbols, emoji) over the floating split: one
+    /// whole board, in line with the left half, so the key that opened it
+    /// and the one that closes it are in the same place.
+    fn split_pane(&self) -> bool {
+        self.config.split && self.pane_active.is_some() && self.adaptive_size.is_none() && !self.docked() && !self.locked()
+    }
+
+    /// How far the floating split's halves can move on `output`.
+    fn split_room(&self, output: Option<(i32, i32)>) -> Room {
+        let Some(output) = output else { return Room::UNKNOWN };
+        let unit = (self.config.width as f32 - 2.0 * layout::PAD) / layout::UNITS;
+        let overhang = layout::split_overhang(&self.alpha, self.config.function_row) * unit;
+        Room::new(output, (self.config.width, self.config.height), overhang)
+    }
+
+    /// Where the floating split's halves are on `output`: the saved place,
+    /// as far as there is room for it.
+    fn split_place(&self, output: Option<(i32, i32)>) -> Place {
+        Place { inset: self.config.split_inset, lift: self.config.split_lift }.within(self.split_room(output))
+    }
+
+    /// The top-left corner of a floating surface `height` high that isn't
+    /// output-wide.
+    fn box_origin(&self, height: u32, output: Option<(i32, i32)>) -> (i32, i32) {
+        match output {
+            Some((_, oh)) if self.split_pane() => {
+                let place = self.split_place(output);
+                (place.inset, (oh - place.lift - height as i32).max(0))
+            }
+            _ => (self.config.x, self.config.y),
+        }
+    }
+
+    /// Size and place the floating surface for the shape it has now.
+    fn place_layer(&self, output: Option<(i32, i32)>) {
+        let Some(layer) = &self.layer else { return };
+        let (w, h) = self.size();
+        layer.set_size(w, h);
+        if self.floating_split() {
+            // Edge to edge, and held by its bottom edge at any height. The
+            // surface moves up and down; sideways the halves move inside
+            // it (`key_area`), as each goes its own way.
+            layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT);
+            layer.set_margin(0, 0, self.split_place(output).lift, 0);
+        } else {
+            let (x, y) = self.box_origin(h, output);
+            layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+            layer.set_margin(y, 0, 0, x);
+        }
+        layer.commit();
     }
 
     /// The lock screen's password field sits a little below the middle, and
@@ -1761,25 +1821,12 @@ impl App {
             let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("nebulakeys"), None);
             layer.set_exclusive_zone(-1);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-            let (w, h) = self.size();
-            if self.floating_split() {
-                // Pinned to the output's bottom edge, edge to edge — the
-                // anchor holds the bottom down on any height, no margin
-                // math; config.x/y keep the floating position.
-                layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT);
-                layer.set_margin(0, 0, 0, 0);
-            } else {
-                layer.set_anchor(Anchor::TOP | Anchor::LEFT);
-                layer.set_margin(self.config.y, 0, 0, self.config.x);
-            }
-            layer.set_size(w, h);
-            layer.commit();
             self.layer = Some(layer);
+            self.place_layer(self.output_size());
             self.configured = false;
         }
-        self.region_split = false;
+        self.region_panels = None;
         self.region_overlay = false;
-        self.region_area = None;
         self.below_menu = false;
         self.frame_pending = false;
         // Saved right after this event: at logout KWin terminates the process,
@@ -1881,9 +1928,8 @@ impl App {
         if let Some((surface, _panel)) = self.dock.take() {
             surface.destroy();
         }
-        self.region_split = false;
+        self.region_panels = None;
         self.region_overlay = false;
-        self.region_area = None;
         self.panel_output = None;
         self.pool = None;
         self.configured = false;
@@ -2613,6 +2659,9 @@ impl App {
         if want == self.pane_active {
             return;
         }
+        // A drag measures from the shape it began on, and the split's halves
+        // and a pane each have a place of their own.
+        self.end_drag();
         self.pane_active = want;
         self.mount_layout();
     }
@@ -2694,6 +2743,11 @@ impl App {
             }
         };
         if want == self.adaptive_size {
+            if self.config.split {
+                // The split's letters span the output; a full-width pane
+                // over them doesn't.
+                self.place_layer(self.output_size());
+            }
             return;
         }
         let prev = self.adaptive_size;
@@ -2715,33 +2769,17 @@ impl App {
                 self.config.y = self.config.y.clamp(0, (oh - h as i32).max(0));
             }
         }
-        if let Some(layer) = &self.layer {
-            layer.set_size(w, h);
-            if self.config.split && !self.docked() && !self.locked() {
-                // The band's spot is the output's bottom edge; a pane
-                // pops out to the bottom-right — where the pad sits on
-                // a numeric keyboard — the margin's meaning flips with
-                // the anchor.
-                if self.adaptive_size.is_some() {
-                    layer.set_anchor(Anchor::TOP | Anchor::LEFT);
-                    if prev.is_none()
-                        && let Some((ow, oh)) = self.output_size()
-                    {
-                        self.config.x = (ow - w as i32).max(0);
-                        self.config.y = (oh - h as i32).max(0);
-                    }
-                    layer.set_margin(self.config.y, 0, 0, self.config.x);
-                } else {
-                    layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT);
-                    layer.set_margin(0, 0, 0, 0);
-                }
-            } else if !self.docked() && !self.locked() {
-                // Regular floating keeps the top anchor — the pane pops
-                // at the shared spot, the board slides back on-screen.
-                layer.set_margin(self.config.y, 0, 0, self.config.x);
-            }
-            layer.commit();
+        // Over the split a narrow pane pops out to the bottom-right, where
+        // the pad sits on a numeric keyboard.
+        if self.layer.is_some()
+            && self.config.split
+            && prev.is_none()
+            && let Some((ow, oh)) = self.output_size()
+        {
+            self.config.x = (ow - w as i32).max(0);
+            self.config.y = (oh - h as i32).max(0);
         }
+        self.place_layer(self.output_size());
         self.dirty = true;
     }
 
@@ -3105,55 +3143,55 @@ impl App {
 
     // ------------------------------------------------------------ geometry
 
-    /// Split mode restricts the surface's input region to the keys, so
-    /// the thumb gap doesn't eat touches meant for what's behind it.
-    /// The surface's input region: the whole surface normally; on a split
-    /// layout the union of key rects (the middle gap passes clicks). The
-    /// dock is a solid band — its margins are painted, so they keep the
-    /// clicks rather than passing them to what's behind.
-    /// The floating split's two panels, `(left_end, right_start)` in
-    /// surface units: the widest left-cluster rect's right edge and the
-    /// leftmost right-cluster rect — the true spans, since per-row key
-    /// edges vary. The transparent middle between them is click-through.
-    fn split_panels(&self) -> Option<(f32, f32)> {
+    /// The floating split's two panels, left and right, as `(start, end)` in
+    /// surface units: to the widest left-cluster rect's right edge and from
+    /// the leftmost right-cluster rect — the true spans, since per-row key
+    /// edges vary. The transparent rest of the surface is click-through.
+    fn split_panels(&self) -> Option<[(f32, f32); 2]> {
         if !self.floating_split() {
             return None;
         }
-        let (w, _) = self.size();
-        let mid = w as f32 / 2.0;
-        let left_end = self.hits.iter().filter(|(r, _)| r.x + r.w <= mid).map(|(r, _)| r.x + r.w + layout::KEY_GAP).fold(0.0, f32::max);
+        let (start, width) = self.key_area();
+        let (end, mid) = (start + width, start + width / 2.0);
+        let left_end = self.hits.iter().filter(|(r, _)| r.x + r.w <= mid).map(|(r, _)| r.x + r.w + layout::KEY_GAP).fold(start, f32::max);
         let right_start = self
             .hits
             .iter()
             .filter(|(r, _)| r.x >= mid)
             .map(|(r, _)| r.x - layout::KEY_GAP)
             .fold(f32::MAX, f32::min)
-            .min(w as f32)
+            .min(end)
             .max(left_end);
-        Some((left_end, right_start))
+        Some([(start, left_end), (right_start, end)])
     }
 
+    /// Split mode restricts the surface's input region to the keys, so
+    /// the thumb gap doesn't eat touches meant for what's behind it.
+    /// The surface's input region: the whole surface normally; on a split
+    /// layout the union of key rects (the middle gap passes clicks). The
+    /// dock is a solid band — its margins are painted, so they keep the
+    /// clicks rather than passing them to what's behind.
     fn apply_input_region(&mut self) {
-        let split = self.split_active();
+        let (_, sh) = self.size();
+        let panels = self.split_panels().map(|panels| (panels, sh));
         // Overlays paint between (and off) key rects — the mode menu by
         // the grip, an alternates popup above its key. On the split's
         // hole-y region their cells would fall through to the window
         // behind; fold them in while one is up.
         let overlay = self.mode_menu.is_some() || self.popup.is_some() || self.clip_menu.is_some();
-        if split == self.region_split && overlay == self.region_overlay && self.region_area.is_none() {
+        if panels == self.region_panels && overlay == self.region_overlay {
             return;
         }
         let Some(surface) = self.surface() else { return };
-        if split && !self.docked() {
+        if let Some((panels, _)) = panels {
             let region = self.compositor.wl_compositor().create_region(&self.qh, ProtocolData);
             {
                 // The floating split: the two painted panels are the
                 // region — the transparent middle stays click-through,
                 // but a tap anywhere on a panel lands here.
-                let (_, sh) = self.size();
-                if let Some((left_end, right_start)) = self.split_panels() {
-                    region.add(0, 0, left_end.ceil() as i32, sh as i32);
-                    region.add(right_start.floor() as i32, 0, (self.size().0 as i32 - right_start.floor() as i32).max(0), sh as i32);
+                for (start, end) in panels {
+                    let x0 = start.floor() as i32;
+                    region.add(x0, 0, end.ceil() as i32 - x0, sh as i32);
                 }
                 // Overlays reach past the panels — the mode menu by the
                 // grip, an alternates popup above its key, the tour card.
@@ -3176,9 +3214,8 @@ impl App {
         } else {
             surface.set_input_region(None);
         }
-        self.region_split = split;
+        self.region_panels = panels;
         self.region_overlay = overlay;
-        self.region_area = None;
     }
 
     fn layout_hits(&mut self) {
@@ -3418,7 +3455,9 @@ impl App {
     }
 
     fn fit_to(&mut self, ow: i32, oh: i32) {
-        if self.drag.is_some() || self.locked() || ow <= 0 || oh <= 0 {
+        // Not under a finger: `end_drag` catches up.
+        self.fit_pending = self.drag.is_some();
+        if self.fit_pending || self.locked() || ow <= 0 || oh <= 0 {
             return;
         }
         let (mut w, mut h) = (self.config.width, self.config.height);
@@ -3435,23 +3474,12 @@ impl App {
         // have learned after the surface's creation (it starts at the
         // config width). Don't skip it: the branch below still applies
         // the output-wide size.
-        if (w, h, x, y) == (self.config.width, self.config.height, self.config.x, self.config.y) && !self.floating_split() {
+        if (w, h, x, y) == (self.config.width, self.config.height, self.config.x, self.config.y) && !self.config.split {
             return;
         }
         self.record_position(x, y);
         (self.config.width, self.config.height) = (w, h);
-        if let Some(layer) = &self.layer {
-            if self.floating_split() {
-                // The split's surface is the output's width and anchored
-                // to its bottom edge — the config size doesn't move it.
-                let (sw, sh) = self.size();
-                layer.set_size(sw, sh);
-            } else {
-                layer.set_size(w, h);
-                layer.set_margin(y, 0, 0, x);
-            }
-            layer.commit();
-        }
+        self.place_layer(Some((ow, oh)));
         self.config_dirty = true;
         self.dirty = true;
     }
@@ -3658,9 +3686,10 @@ impl App {
         } else {
             let alpha = (self.config.opacity * 255.0) as u8;
             let bg = Rgba(p.bg.0, p.bg.1, p.bg.2, alpha);
-            if let Some((left_end, right_start)) = self.split_panels() {
-                self.renderer.fill_round_rect(pixmap, 0.0, 0.0, left_end * f, ph as f32, 12.0 * f, bg);
-                self.renderer.fill_round_rect(pixmap, right_start * f, 0.0, (pw as f32 / f - right_start) * f, ph as f32, 12.0 * f, bg);
+            if let Some(panels) = self.split_panels() {
+                for (start, end) in panels {
+                    self.renderer.fill_round_rect(pixmap, start * f, 0.0, (end - start) * f, ph as f32, 12.0 * f, bg);
+                }
             } else {
                 let (kx, kw) = self.key_area();
                 self.renderer.fill_round_rect(pixmap, kx * f, 0.0, kw * f, ph as f32, 12.0 * f, bg);
@@ -5132,20 +5161,9 @@ impl App {
             self.show();
         } else {
             // A split flip on the dock is a relayout; on the floating
-            // split the surface also reshapes — output-wide and pinned
-            // to the bottom edge, or back to the floating box.
-            if let Some(layer) = &self.layer {
-                let (w, h) = self.size();
-                layer.set_size(w, h);
-                if self.floating_split() {
-                    layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT);
-                    layer.set_margin(0, 0, 0, 0);
-                } else {
-                    layer.set_anchor(Anchor::TOP | Anchor::LEFT);
-                    layer.set_margin(self.config.y, 0, 0, self.config.x);
-                }
-                layer.commit();
-            }
+            // split the surface also reshapes — output-wide, or back to
+            // the floating box.
+            self.place_layer(self.output_size());
             self.layout_hits();
             self.dirty = true;
         }
@@ -5154,10 +5172,14 @@ impl App {
     fn start_move(&mut self) {
         self.stop_repeat();
         // A finger sends no relative motion, even if the mouse moved a moment ago.
-        self.drag = Some(if self.finger.is_none() && self.pointer_is_mouse() {
-            Drag::Move { offset: (0.0, 0.0), start_margin: (self.config.x, self.config.y) }
-        } else {
-            Drag::MoveAbsolute { grab: self.pointer_pos }
+        let mouse = self.finger.is_none() && self.pointer_is_mouse();
+        let split = self.floating_split() || self.split_pane();
+        let start = self.split_place(self.output_size());
+        self.drag = Some(match (split, mouse) {
+            (false, true) => Drag::Move { offset: (0.0, 0.0), start_margin: (self.config.x, self.config.y) },
+            (false, false) => Drag::MoveAbsolute { grab: self.pointer_pos },
+            (true, true) => Drag::SplitMove { offset: (0.0, 0.0), start },
+            (true, false) => Drag::SplitMoveAbsolute { grab: self.pointer_pos, start },
         });
     }
 
@@ -5248,14 +5270,7 @@ impl App {
         self.cursor_slide = None;
         self.backspace_slide = None;
         self.stop_repeat();
-        if let Some(drag) = self.drag.take() {
-            // Only position/size drags write the config back; an emoji
-            // scroll changes nothing about where the surface sits.
-            self.config_dirty |= matches!(
-                drag,
-                Drag::Move { .. } | Drag::MoveAbsolute { .. } | Drag::Resize { .. } | Drag::Dock { .. } | Drag::DockMove { .. }
-            );
-        }
+        self.end_drag();
         // The clipboard key's tap: the hold already opened Klipper — a
         // release still on the key fetches the recent-items picker.
         if self.pressed == Some(Target::Clipboard) {
@@ -5267,6 +5282,20 @@ impl App {
         }
         self.pressed = None;
         self.dirty = true;
+    }
+
+    /// The drag is over: the finger or button lifted, or what it held on to
+    /// is gone.
+    fn end_drag(&mut self) {
+        let Some(drag) = self.drag.take() else { return };
+        // Only position/size drags write the config back; an emoji scroll
+        // changes nothing about where the surface sits. The split's moves
+        // mark it as they go.
+        self.config_dirty |=
+            matches!(drag, Drag::Move { .. } | Drag::MoveAbsolute { .. } | Drag::Resize { .. } | Drag::Dock { .. } | Drag::DockMove { .. });
+        if self.fit_pending {
+            self.fit_to_output();
+        }
     }
 
     /// Stop the clipboard key's long-press timer: left running, it would fire
@@ -5295,14 +5324,7 @@ impl App {
         self.cursor_slide = None;
         self.backspace_slide = None;
         self.stop_repeat();
-        if let Some(drag) = self.drag.take() {
-            // Only position/size drags write the config back; an emoji
-            // scroll changes nothing about where the surface sits.
-            self.config_dirty |= matches!(
-                drag,
-                Drag::Move { .. } | Drag::MoveAbsolute { .. } | Drag::Resize { .. } | Drag::Dock { .. } | Drag::DockMove { .. }
-            );
-        }
+        self.end_drag();
         self.pressed = None;
         self.hover = None;
         self.dirty = true;
@@ -5372,14 +5394,7 @@ impl App {
         self.cursor_slide = None;
         self.backspace_slide = None;
         self.stop_repeat();
-        if let Some(drag) = self.drag.take() {
-            // Only position/size drags write the config back; an emoji
-            // scroll changes nothing about where the surface sits.
-            self.config_dirty |= matches!(
-                drag,
-                Drag::Move { .. } | Drag::MoveAbsolute { .. } | Drag::Resize { .. } | Drag::Dock { .. } | Drag::DockMove { .. }
-            );
-        }
+        self.end_drag();
         self.pressed = None;
         self.dirty = true;
     }
@@ -5412,9 +5427,7 @@ impl App {
                 if !self.config.split && self.config.dock_layout != "full" {
                     self.drag = Some(Drag::DockMove { start_local: self.pointer_pos, start_x: self.config.dock_x });
                 }
-            } else if !self.floating_split() {
-                // The floating split is pinned to the output's edges —
-                // nothing to slide; hold still opens the switcher.
+            } else {
                 self.start_move();
             }
         }
@@ -5469,6 +5482,22 @@ impl App {
                 let x = self.config.x + (self.pointer_pos.0 - grab.0).round() as i32;
                 let y = self.config.y + (self.pointer_pos.1 - grab.1).round() as i32;
                 if self.set_position(x, y) {
+                    self.conn.display().sync(&self.qh, MoveSync);
+                    self.move_sync_pending = true;
+                }
+            }
+            return;
+        }
+        if let Some(&Drag::SplitMoveAbsolute { grab, start }) = self.drag.as_ref() {
+            // As above, but counted from where the drag began: undo what
+            // the surface itself has moved since.
+            if !self.move_sync_pending {
+                let now = self.split_place(self.output_size());
+                let (mut right, down) = (self.pointer_pos.0 - grab.0, self.pointer_pos.1 - grab.1);
+                if self.split_pane() {
+                    right += f64::from(now.inset - start.inset);
+                }
+                if self.move_split(start, (right, down - f64::from(now.lift - start.lift))) {
                     self.conn.display().sync(&self.qh, MoveSync);
                     self.move_sync_pending = true;
                 }
@@ -5606,12 +5635,20 @@ impl App {
 
     fn on_relative_motion(&mut self, delta: (f64, f64)) {
         self.last_relative = Some(Instant::now());
-        let Some(Drag::Move { offset, start_margin }) = self.drag.as_mut() else { return };
+        let Some(Drag::Move { offset, .. } | Drag::SplitMove { offset, .. }) = self.drag.as_mut() else { return };
         offset.0 += delta.0;
         offset.1 += delta.1;
-        let x = start_margin.0 + offset.0.round() as i32;
-        let y = start_margin.1 + offset.1.round() as i32;
-        self.set_position(x, y);
+        match self.drag {
+            Some(Drag::Move { offset, start_margin }) => {
+                let x = start_margin.0 + offset.0.round() as i32;
+                let y = start_margin.1 + offset.1.round() as i32;
+                self.set_position(x, y);
+            }
+            Some(Drag::SplitMove { offset, start }) => {
+                self.move_split(start, offset);
+            }
+            _ => {}
+        }
     }
 
     /// A recent relative motion means the pointer is a mouse.
@@ -5628,7 +5665,6 @@ impl App {
             if self.split_active() {
                 self.config.split_gap = d.split_gap;
             }
-            self.region_area = None;
         } else {
             (self.config.width, self.config.height) = (d.width, d.height);
             if self.config.split {
@@ -5638,10 +5674,8 @@ impl App {
                 // On a pane the surface is the adaptive size — re-derive
                 // it from the reset config rather than sizing to base.
                 self.apply_adaptive_size();
-            } else if let Some(layer) = &self.layer {
-                let (w, h) = self.size();
-                layer.set_size(w, h);
-                layer.commit();
+            } else {
+                self.place_layer(self.output_size());
             }
         }
         self.layout_hits();
@@ -5654,13 +5688,19 @@ impl App {
     fn resize_to(&mut self, target: (f32, f32), free: bool, start_size: (u32, u32), start_w: f32) {
         let (ow, oh) = self.output_size().unwrap_or((MAX_SIDE as i32, MAX_SIDE as i32));
         let room = |output: i32, at: i32| (output - at).min(MAX_SIDE as i32) as f32;
-        let max = (room(ow, self.config.x), room(oh, self.config.y));
+        // On the split's pane the drag moves neither edge this starts from.
+        let at = self.box_origin(start_size.1, self.output_size());
+        let max = (room(ow, at.0), room(oh, at.1));
         if self.floating_split() {
             // The band is bottom-anchored and output-wide: the grip is
             // the right cluster's inner edge — toward the middle grows
             // the clusters (`config.width`, the scale the whole board
             // shares), the gap is what's left; up/down moves the top
             // edge, hard-capped at the screen's top.
+            let lift = self.split_place(self.output_size()).lift;
+            // A lift saved on a taller screen would come out of hiding as
+            // the height shrinks, and move the grip away from the finger.
+            self.config.split_lift = lift;
             self.config.width = (start_w - (target.0 - start_size.0 as f32))
                 .clamp(MIN_W as f32, (ow as f32 - layout::KEY_GAP).max(MIN_W as f32))
                 .round() as u32;
@@ -5669,12 +5709,10 @@ impl App {
             // same amount. Compensating with the current height keeps the
             // delta in output space — `2·start − target` would read the
             // surface's own move as drag and oscillate.
-            self.config.height = (self.size().1 as f32 + start_size.1 as f32 - target.1).clamp(MIN_H as f32, oh as f32).round() as u32;
-            if let Some(layer) = &self.layer {
-                let (w, h) = self.size();
-                layer.set_size(w, h);
-                layer.commit();
-            }
+            self.config.height = (self.size().1 as f32 + start_size.1 as f32 - target.1)
+                .clamp(MIN_H as f32, ((oh - lift) as f32).max(MIN_H as f32))
+                .round() as u32;
+            self.place_layer(self.output_size());
             self.layout_hits();
             self.config_dirty = true;
             return;
@@ -5751,10 +5789,36 @@ impl App {
             return false;
         }
         self.record_position(x, y);
-        if let Some(layer) = &self.layer {
-            layer.set_margin(y, 0, 0, x);
-            layer.commit();
+        self.place_layer(self.output_size());
+        true
+    }
+
+    /// Moves the floating split's halves to where a drag by `delta` from
+    /// `start` takes them; returns whether the surface itself moved.
+    fn move_split(&mut self, start: Place, (right, down): (f64, f64)) -> bool {
+        let output = self.output_size();
+        let pane = self.split_pane();
+        // A pane hangs off the left half's edge: there right is inwards.
+        let right = if pane { -right } else { right };
+        let was = self.split_place(output);
+        let place = start.dragged((right, down), self.split_room(output));
+        if place == was {
+            return false;
         }
+        (self.config.split_inset, self.config.split_lift) = (place.inset, place.lift);
+        self.config_dirty = true;
+        // Sideways the halves move inside the surface: only a new frame.
+        self.dirty = true;
+        self.hover = None;
+        if place.lift == was.lift && !pane {
+            return false;
+        }
+        // See `record_position`.
+        self.mouse_pos.1 += f64::from(place.lift - was.lift);
+        if pane {
+            self.mouse_pos.0 -= f64::from(place.inset - was.inset);
+        }
+        self.place_layer(output);
         true
     }
 }
@@ -5810,9 +5874,8 @@ impl OutputHandler for App {
             if let Some((surface, _)) = self.dock.take() {
                 surface.destroy();
             }
-            self.region_split = false;
+            self.region_panels = None;
             self.region_overlay = false;
-            self.region_area = None;
             if let Some(other) = self.output_state.outputs().next() {
                 self.create_dock_panel(other);
             }

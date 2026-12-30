@@ -17,6 +17,7 @@ mod modifiers;
 mod predict;
 mod render;
 mod sink;
+mod split;
 mod swipe;
 mod theme;
 mod tray;
