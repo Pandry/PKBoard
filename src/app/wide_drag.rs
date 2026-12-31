@@ -158,11 +158,11 @@ impl App {
         let (sideways, margin, high) = if self.floating_split() {
             (Sideways::Inwards, layout::KEY_GAP, (oh - self.split_place(self.output_size()).lift) as f32)
         } else if self.split_active() {
-            (Sideways::Inwards, layout::KEY_GAP, oh as f32 * 0.75)
+            (Sideways::Inwards, layout::KEY_GAP, max_dock_height(oh) as f32)
         } else if self.config.dock_layout == "full" {
-            (Sideways::Nothing, 0.0, oh as f32 * 0.75)
+            (Sideways::Nothing, 0.0, max_dock_height(oh) as f32)
         } else {
-            (Sideways::BothSides, 2.0 * layout::PAD, oh as f32 * 0.75)
+            (Sideways::BothSides, 2.0 * layout::PAD, max_dock_height(oh) as f32)
         };
         let max = Size { width: (ow as f32 - margin) as u32, height: high as u32 };
         let size = start.dragged(by, sideways, Size { width: MIN_W, height: MIN_H }, max);
@@ -173,7 +173,11 @@ impl App {
     }
 
     pub(super) fn wide_size(&self) -> Size {
-        Size { width: if self.docked() { self.config.dock_width } else { self.config.width }, height: self.config.height }
+        if self.docked() {
+            Size { width: self.config.dock_width, height: self.dock_height() }
+        } else {
+            Size { width: self.config.width, height: self.config.height }
+        }
     }
 
     fn set_wide_size(&mut self, size: Size) {
@@ -193,7 +197,7 @@ impl App {
             // height shrinks.
             self.config.split_lift = self.split_place(self.output_size()).lift;
         }
-        let up = f64::from(size.height) - f64::from(self.config.height);
+        let up = f64::from(size.height) - f64::from(self.wide_size().height);
         self.set_wide_size(size);
         self.config_dirty = true;
         self.settle(up);
@@ -349,9 +353,12 @@ impl App {
     fn show_outline(&mut self, mut shown: Outline, size: Size) -> Shown {
         // Ask the layout where the keys would be at that size.
         let now = self.wide_size();
+        let saved = self.config.height;
         self.set_wide_size(size);
         let area = self.key_area();
         self.set_wide_size(now);
+        // More than there is room for, maybe.
+        self.config.height = saved;
         // Some keys reach past the middle of the unsplit keyboard.
         let half = self.split_active().then(|| size.width as f32 / 2.0 + self.split_overhang(size.width) + layout::KEY_GAP);
         for (i, (tile, ink)) in outline(size, area, half, now.height).into_iter().enumerate() {

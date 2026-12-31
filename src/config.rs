@@ -72,14 +72,17 @@ pub struct Config {
     /// With auto_show: only while KDE is in tablet mode.
     pub auto_show_tablet_only: bool,
     /// The switch on the tray icon: false keeps the keyboard from opening by
-    /// itself. Like `start_visible` it is the keyboard's, not a setting.
+    /// itself. Like `kept` it is the keyboard's, not a setting.
     pub switched_on: bool,
     /// A theme's name, as `themes` knows it. Kept as written even while there
     /// is no such theme: its file may come back.
     pub theme: String,
     /// Replaces the theme's accent colour. None: the theme's own.
     pub accent: Option<Rgba>,
-    pub start_visible: bool,
+    /// The keyboard was opened on purpose or pinned, and stays until somebody
+    /// closes it (see `opening`). `start_visible` in the file: it shows again at
+    /// the next start.
+    pub kept: bool,
     /// What a tap on a modifier does (see `ModifierTap`).
     pub modifier_tap: ModifierTap,
     /// Touch & hold alternates: keys get a corner hint naming the first
@@ -192,7 +195,7 @@ impl Default for Config {
             theme: "dark".to_string(),
             accent: None,
             // Shown on first run; after that, it starts as it was left.
-            start_visible: true,
+            kept: true,
             modifier_tap: ModifierTap::Toggle,
             hold_alternates: false,
             symbol_hints: false,
@@ -338,7 +341,7 @@ impl Config {
                 "switched_on" => config.switched_on = value != "false",
                 "theme" => config.theme = if value.is_empty() { "dark" } else { value }.to_string(),
                 "accent" => config.accent = parse_accent(value),
-                "start_visible" => config.start_visible = value == "true",
+                "start_visible" => config.kept = value == "true",
                 "modifier_tap" => config.modifier_tap = ModifierTap::parse(value).unwrap_or(config.modifier_tap),
                 "hold_alternates" | "hold_for_symbols" => config.hold_alternates = value == "true",
                 "symbol_hints" => config.symbol_hints = value == "true",
@@ -415,7 +418,7 @@ altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval 
             self.switched_on,
             self.theme,
             accent_name(self.accent),
-            self.start_visible,
+            self.kept,
             self.modifier_tap.name(),
             self.hold_alternates,
             self.symbol_hints,

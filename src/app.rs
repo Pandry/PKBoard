@@ -76,7 +76,7 @@ use crate::language::{self, Language};
 use crate::language_menu::LanguageMenu;
 use crate::layout::{self, Action, Key, Kind, Rect, SUGGESTION_SLOTS, Target};
 use crate::modifiers::Latch;
-use crate::opening::{Opening, Tap};
+use crate::opening::{self, Opening, Tap};
 use crate::personal::{Around, Familiar, PersonalWords, Typed};
 use crate::predict::{self, Predictor};
 use crate::render::{Renderer, Rgba, rgba_to_argb};
@@ -226,6 +226,11 @@ struct TutorialLayout {
 const LOCK_SCREEN_HEIGHT: f32 = 0.33;
 const MIN_W: u32 = 420;
 const MIN_H: u32 = 170;
+
+/// The most of a screen `height` high that the dock takes.
+fn max_dock_height(height: i32) -> u32 {
+    ((height as f32 * 0.75) as u32).max(MIN_H)
+}
 /// Upper bound for a saved size, before any output is known to fit it to.
 const MAX_SIDE: u32 = 8192;
 /// Recents on the 🕘 page: it fills at most a section of the emoji grid.
@@ -526,8 +531,9 @@ pub struct App {
     /// A held Backspace sliding left (`backspace_swipe`): the x the last
     /// word delete fired at, and the logical pixels between them.
     backspace_slide: Option<(f64, f64)>,
-    /// Shown because a text field got focus (auto-show), not by the user.
-    auto_shown: bool,
+    /// The width KWin gave the docked layer surface. It counts until it is
+    /// known which output that is on.
+    given_width: Option<u32>,
     /// On the top layer, below the tray menu, until the pointer comes back.
     below_menu: bool,
     /// A pending auto-hide, after the text field lost focus.
@@ -1046,7 +1052,8 @@ pub fn run(mode: Mode) -> End {
     };
     let hears_fields = input_method.is_some();
     let opening = Opening::new(&config, hears_fields, false);
-    let config = Config { start_visible: opening.at_start(config.start_visible), ..config };
+    let docked = config.mode == "docked" && input_panel.is_some() && !crate::config::greeter();
+    let config = Config { kept: keyboard && opening.at_start(config.kept, docked), ..config };
     if keyboard {
         // Earlier versions left these readable by other users.
         for name in ["learned.txt", "learned_next.txt", "emoji-recent.txt", "personal.txt"] {
@@ -1063,7 +1070,7 @@ pub fn run(mode: Mode) -> End {
     predictor.set_personal(personal.words());
     // No tray on the login screen: its menu opens other programs.
     let tray = if keyboard && !crate::config::greeter() {
-        tray::spawn(tx.clone(), tray::State { visible: config.start_visible, opening })
+        tray::spawn(tx.clone(), tray::State { visible: config.kept, opening, kept: config.kept })
     } else {
         None
     };
@@ -1145,7 +1152,7 @@ pub fn run(mode: Mode) -> End {
         resize_tap_at: None,
         cursor_slide: None,
         backspace_slide: None,
-        auto_shown: false,
+        given_width: None,
         below_menu: false,
         auto_hide: None,
         auto_show_pending: None,
@@ -1252,7 +1259,7 @@ pub fn run(mode: Mode) -> End {
             return if render_to_file(&mut app, &mut event_loop, &path, &word) { End::Done } else { End::Failed };
         }
     };
-    if force_visible || app.config.start_visible {
+    if force_visible || app.config.kept {
         app.show();
     }
     if !app.sink.keys_available() {
@@ -1351,9 +1358,12 @@ impl App {
                 }
             }
             Msg::Show => self.show(),
-            Msg::ShowAgain { off } => {
-                if off || !self.opening().is_off() {
-                    self.show();
+            Msg::ShowAgain(before) => {
+                let field = !self.shown() && !self.locked() && self.field_waits(self.will_show_answer == Some(true));
+                match self.opening().after_about(before.opening, before.kept, field) {
+                    Some(true) => self.show(),
+                    Some(false) => self.show_for_field(),
+                    None => {}
                 }
             }
             Msg::TrayTap => match self.opening().tap() {
@@ -1451,19 +1461,17 @@ impl App {
                     if explicit && self.opening().without_text_client(on_purpose) && !self.shown() && !self.locked() {
                         // The matching deactivate hides it again, like an
                         // auto-shown keyboard on field loss.
-                        let start_visible = self.config.start_visible;
-                        self.show();
-                        self.config.start_visible = start_visible;
-                        self.auto_shown = true;
-                    } else if show == Some(false) && !explicit && self.shown() && !self.locked() && self.auto_shown {
+                        self.show_for_field();
+                    } else if show == Some(false) && !explicit && !self.locked() && self.auto_shown() {
                         // KWin doesn't want the keyboard for the last input —
                         // a mouse or a physical keyboard was used, like typing
                         // on a real keyboard: close it — but only a keyboard
                         // auto-show opened; one opened on purpose stays until
                         // the user closes it.
-                        let start_visible = self.config.start_visible;
                         self.hide();
-                        self.config.start_visible = start_visible;
+                    } else if self.wrong_surface() && !self.locked() {
+                        // The pin of a dock was taken out.
+                        self.open(self.config.kept);
                     } else if self.will_show == Some(true) && self.opening().for_field(show == Some(true)) {
                         self.queue_auto_show();
                     }
@@ -1541,8 +1549,6 @@ impl App {
                 self.update_languages();
                 self.reload_personal();
                 if !self.config.auto_show {
-                    self.auto_shown = false;
-                    self.cancel_auto_hide();
                     self.cancel_auto_show();
                 }
                 // A disabled pane drops even while it's up; a preset switch
@@ -1567,8 +1573,7 @@ impl App {
                 }
                 // A mode/split switch remakes the surface in the new shape.
                 if mode_changed && self.shown() && !self.locked() {
-                    self.hide();
-                    self.show();
+                    self.remake();
                 }
                 self.update_suggestions();
                 self.dirty = true;
@@ -1590,8 +1595,12 @@ impl App {
             // menu closes, so it goes back up on the next click or tap on it.
             // Not on hover: KWin doesn't grab the pointer for the menu, so
             // passing over the keyboard would cover the open menu again.
+            // The dock covers nothing, and in another layer it would change
+            // places with Plasma's panel.
             Msg::TrayMenuOpened => {
-                if let Some(layer) = &self.layer {
+                if let Some(layer) = &self.layer
+                    && !self.docked()
+                {
                     layer.set_layer(Layer::Top);
                     self.commit_layer();
                     self.below_menu = true;
@@ -1706,10 +1715,21 @@ impl App {
             // The dock (and the floating split, same shape) spans its
             // output edge to edge; the key area centres inside it at the
             // configured width.
-            (self.output_size().map(|(w, _)| w.max(MIN_W as i32) as u32).unwrap_or(self.config.width), self.config.height)
+            let width = self.output_size().map(|(w, _)| w as u32).or(self.given_width.filter(|_| self.docked()));
+            let height = if self.docked() { self.dock_height() } else { self.config.height };
+            (width.map_or(self.config.width, |w| w.max(MIN_W)), height)
         } else {
             (self.config.width, self.config.height)
         }
+    }
+
+    /// The saved height, as far as the screen has room: its grip and × are at
+    /// the top. A screen that was turned gets the old height back.
+    fn dock_height(&self) -> u32 {
+        // Not placed yet, it can come to any output.
+        let lowest = || self.output_state.outputs().filter_map(|o| self.output_state.info(&o)?.logical_size).map(|(_, h)| h).min();
+        let output = self.output_size().map(|(_, h)| h).or_else(lowest);
+        output.map_or(self.config.height, |h| self.config.height.min(max_dock_height(h)))
     }
 
     /// Where the key layout sits inside the surface, as `(x, width)`:
@@ -1807,7 +1827,14 @@ impl App {
         let Some(layer) = &self.layer else { return };
         let (w, h) = self.size();
         layer.set_size(w, h);
-        if self.floating_split() {
+        if self.docked() {
+            // Kept: along the bottom of its output, however wide that is.
+            layer.set_size(0, h);
+            layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_margin(0, 0, 0, 0);
+            // Windows, and Plasma's panel, make room for it.
+            layer.set_exclusive_zone(h as i32);
+        } else if self.floating_split() {
             // Edge to edge, and held by its bottom edge at any height. The
             // surface moves up and down; sideways the halves move inside
             // it (`key_area`), as each goes its own way.
@@ -1847,16 +1874,16 @@ impl App {
     /// when the password field asks for it (a touch, or the lock screen's
     /// Virtual Keyboard button). KWin places it at the bottom, centred.
     /// Whether the floating keyboard comes back afterwards is
-    /// `config.start_visible`, which nothing here changes.
+    /// `config.kept`, which nothing here changes.
     fn show_on_lock_screen(&mut self) {
         if self.input_panel.is_none() || self.locked() {
             return;
         }
         // Read before hide(), which forgets the panel's output.
         let output = self.panel_output.clone().or_else(|| self.output_state.outputs().next());
-        let start_visible = self.config.start_visible;
+        let kept = self.config.kept;
         self.hide();
-        self.config.start_visible = start_visible;
+        self.config.kept = kept;
         self.screen_locked = true;
         self.typing.set_password_screen(true);
         // The theme's file isn't watched while the keyboard is hidden.
@@ -1921,42 +1948,85 @@ impl App {
         self.screen_locked = false;
         self.typing.set_password_screen(crate::config::greeter());
         self.refresh_rows();
-        let start_visible = self.config.start_visible;
-        if start_visible {
+        if self.config.kept {
             self.show();
         } else if self.field_waits(false) {
-            self.show();
-            self.auto_shown = true;
+            self.show_for_field();
         }
-        self.config.start_visible = start_visible;
     }
 
+    /// Open it on purpose: it stays, with or without a text field, until
+    /// it is hidden or the pin is taken out.
     fn show(&mut self) {
         if self.locked() {
             // Shown once the screen unlocks.
-            self.config.start_visible = true;
+            self.config.kept = true;
             self.config_dirty = true;
             return;
         }
-        // Opened on purpose, so it stays open when the field loses focus,
-        // even if a text field opened it first. Auto-show marks its own
-        // opens as auto-shown after this.
-        self.auto_shown = false;
-        self.cancel_auto_hide();
-        if self.shown() {
-            if !self.config.start_visible {
-                self.config.start_visible = true;
-                self.config_dirty = true;
-            }
-            return;
+        self.open(true);
+    }
+
+    /// Open it for a text field: it closes with that.
+    fn show_for_field(&mut self) {
+        self.open(self.config.kept);
+    }
+
+    /// Whether it closes with the text field that opened it.
+    fn auto_shown(&self) -> bool {
+        self.shown() && !self.config.kept
+    }
+
+    fn dock_is_panel(&self) -> bool {
+        self.docked() && opening::dock_is_panel(self.config.kept, crate::config::greeter())
+    }
+
+    /// Shown, but on the other kind of surface than it should be.
+    fn wrong_surface(&self) -> bool {
+        self.shown() && self.dock.is_some() != self.dock_is_panel()
+    }
+
+    fn open(&mut self, kept: bool) {
+        // Saved right after this event: at logout KWin terminates the process,
+        // and a hide followed by a show would leave the saved config saying hidden.
+        self.config_dirty |= self.config.kept != kept;
+        self.config.kept = kept;
+        self.dirty = true;
+        if self.wrong_surface() {
+            self.remake();
+        } else if !self.shown() {
+            // A setting or a dictionary may have changed while it was hidden.
+            self.update_languages();
+            self.reload_personal();
+            self.watch_theme();
+            self.refresh_rows();
+            self.make_surface();
         }
-        // A setting or a dictionary may have changed while it was hidden.
-        self.update_languages();
-        self.reload_personal();
-        self.watch_theme();
-        self.refresh_rows();
+        self.update_tray();
+    }
+
+    /// Show it on a new surface, where it needs another kind, and on the same
+    /// monitor. The rest stays: its pane, and the modifiers that are on.
+    fn remake(&mut self) {
+        self.finish_handwriting();
+        self.popup = None;
+        // Their places are of the old shape.
+        self.mode_menu = None;
+        self.language_menu = None;
+        self.word_menu = None;
+        self.clip_menu = None;
+        self.clip_down = None;
+        let output = self.panel_output.clone();
+        self.drop_surface();
+        self.panel_output = output;
+        self.make_surface();
+        // A narrow pane has a size of its own only where it floats.
+        self.apply_adaptive_size();
+    }
+
+    fn make_surface(&mut self) {
         self.fit_to_output();
-        if self.docked() {
+        if self.dock_is_panel() {
             // Same machinery as the lock-screen panel: KWin docks it at
             // the bottom and slides windows up for it.
             let Some(output) = self.panel_output.clone().or_else(|| self.output_state.outputs().next()) else { return };
@@ -1969,7 +2039,9 @@ impl App {
                     viewporter.get_viewport(&surface, &self.qh, ProtocolData),
                 ));
             }
-            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("pkboard"), None);
+            // None unless it was shown just now: KWin takes the active one.
+            let output = self.panel_output.as_ref();
+            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("pkboard"), output);
             layer.set_exclusive_zone(-1);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             self.layer = Some(layer);
@@ -1980,16 +2052,11 @@ impl App {
         self.region_overlay = false;
         self.below_menu = false;
         self.frame_pending = false;
-        // Saved right after this event: at logout KWin terminates the process,
-        // and a hide followed by a show would leave the saved config saying hidden.
-        self.config.start_visible = true;
-        self.config_dirty = true;
         // First open ever: queue the tour — it starts once the new
         // surface's hits exist (layout_hits picks the flag up).
         if !self.tutorial_seen {
             self.tutorial_want = true;
         }
-        self.update_tray();
     }
 
     /// The docked keyboard: an input-method panel at the bottom — KWin
@@ -2034,7 +2101,6 @@ impl App {
     fn hide(&mut self) {
         // Closing the pane any other way types them too.
         self.finish_handwriting();
-        self.auto_shown = false;
         self.cancel_auto_hide();
         self.cancel_auto_show();
         // A closed keyboard reopens fresh: letters, no armed, held or
@@ -2061,16 +2127,24 @@ impl App {
         if self.tutorial.is_some() {
             self.tutorial_finish();
         }
+        if !self.sink.in_field() {
+            self.forget_field_kind();
+        }
         self.sync_layout();
-        if self.locked() {
-            // Stays hidden once the screen unlocks.
-            self.config.start_visible = false;
-            self.config_dirty = true;
+        // Also while the screen is locked, or if its monitor was just
+        // unplugged: then it doesn't come back.
+        self.config_dirty |= self.config.kept;
+        self.config.kept = false;
+        if self.locked() || !self.shown() {
             return;
         }
-        if !self.shown() {
-            return;
-        }
+        self.drop_surface();
+        self.vocabulary.save();
+        self.update_tray();
+    }
+
+    /// The keyboard's surface goes, and what was going on there.
+    fn drop_surface(&mut self) {
         self.touch_cancel();
         self.pen_surface_gone();
         self.stop_repeat();
@@ -2087,13 +2161,30 @@ impl App {
         self.region_panels = None;
         self.region_overlay = false;
         self.panel_output = None;
+        self.given_width = None;
         self.pool = None;
         self.configured = false;
         self.frame_pending = false;
-        self.config.start_visible = false;
-        self.config_dirty = true;
-        self.vocabulary.save();
-        self.update_tray();
+    }
+
+    /// The pin: in, it is as if somebody had opened the keyboard on purpose.
+    /// Out, it closes, or with a text field, once that loses focus.
+    fn toggle_pin(&mut self) {
+        if !self.config.kept {
+            self.show();
+        } else if !self.field_waits(self.will_show_answer == Some(true)) {
+            self.hide();
+        } else {
+            self.config.kept = false;
+            self.config_dirty = true;
+            self.dirty = true;
+            self.update_tray();
+            if self.wrong_surface() {
+                // It has to become KWin's panel. If KWin wouldn't show that
+                // now, its answer closes the keyboard instead.
+                self.ask_will_show();
+            }
+        }
     }
 
     /// What decides whether the keyboard may open now.
@@ -2114,18 +2205,13 @@ impl App {
         self.config_dirty = true;
         if self.opening().is_off() {
             self.hide();
-            // Also if its monitor was just unplugged, and it was to come back.
-            self.config.start_visible = false;
         } else if self.shown() || self.locked() || !self.sink.in_field() || self.will_show_pending.is_some() {
             // Nothing to open, or KWin's answer about the field will decide.
         } else if self.will_show_answer.is_none() {
             // Switching off, or a failed call, lost the answer.
             self.ask_will_show();
         } else if self.field_waits(self.will_show_answer == Some(true)) {
-            let start_visible = self.config.start_visible;
-            self.show();
-            self.config.start_visible = start_visible;
-            self.auto_shown = true;
+            self.show_for_field();
         }
         self.update_tray();
     }
@@ -2195,11 +2281,7 @@ impl App {
                 let requested = app.will_show_answer == Some(true);
                 if !app.locked() && !app.shown() && app.sink.in_field() && app.will_show == Some(true) && app.opening().for_field(requested)
                 {
-                    // Auto-show doesn't change whether the keyboard shows at login.
-                    let start_visible = app.config.start_visible;
-                    app.show();
-                    app.config.start_visible = start_visible;
-                    app.auto_shown = true;
+                    app.show_for_field();
                 }
                 TimeoutAction::Drop
             })
@@ -2231,7 +2313,10 @@ impl App {
         if self.tutorial.is_some() {
             self.tutorial_finish();
         }
-        if !self.auto_shown || self.auto_hide.is_some() {
+        if !self.shown() && !self.locked() {
+            self.forget_field_kind();
+        }
+        if !self.shown() || self.auto_hide.is_some() {
             return;
         }
         let timer = Timer::from_duration(AUTO_HIDE_DELAY);
@@ -2239,14 +2324,23 @@ impl App {
             .loop_handle
             .insert_source(timer, |_, _, app: &mut App| {
                 app.auto_hide = None;
-                if app.auto_shown && !app.sink.in_field() {
-                    let start_visible = app.config.start_visible;
+                if app.sink.in_field() || !app.shown() {
+                    // Another field has it now, or it is hidden already.
+                } else if app.config.kept {
+                    app.forget_field_kind();
+                } else {
                     app.hide();
-                    app.config.start_visible = start_visible;
                 }
                 TimeoutAction::Drop
             })
             .ok();
+    }
+
+    /// No text field is left whose kind asks for a pane.
+    fn forget_field_kind(&mut self) {
+        self.field_purpose = 0;
+        self.adaptive_off = false;
+        self.sync_layout();
     }
 
     /// The paste chip's stay starts over on every copy: re-arm the
@@ -2302,7 +2396,7 @@ impl App {
 
     fn update_tray(&self) {
         if let Some(tray) = &self.tray {
-            tray.update(tray::State { visible: self.shown(), opening: self.opening() });
+            tray.update(tray::State { visible: self.shown(), opening: self.opening(), kept: self.config.kept });
         }
     }
 
@@ -3816,6 +3910,11 @@ impl App {
                 out += &format!("{} {} {}\n", name, (rect.x + rect.w / 2.0) as i32, (rect.y + rect.h / 2.0) as i32);
             }
         }
+        if let Some((rect, cell)) = self.mode_menu_rect() {
+            for i in 0..self.mode_cells() {
+                out += &format!("mode:{i} {} {}\n", (rect.x + cell * (i as f32 + 0.5)) as i32, (rect.y + rect.h / 2.0) as i32);
+            }
+        }
         for (i, cell) in self.language_menu_place().map(|m| m.1).into_iter().flatten().enumerate() {
             out += &format!("lang:{i} {} {}\n", (cell.x + cell.w / 2.0) as i32, (cell.y + cell.h / 2.0) as i32);
         }
@@ -3925,8 +4024,13 @@ impl App {
     /// a smaller monitor, the saved position (or size) may no longer fit, and a
     /// panel whose move handle is off-screen can't be dragged back.
     fn fit_to_output(&mut self) {
-        if self.docked() {
+        if self.docked() && !self.locked() {
             self.dirty = true;
+            // Not under a finger: `end_drag` catches up.
+            self.fit_pending = self.drag.is_some();
+            if !self.fit_pending {
+                self.place_layer(self.output_size());
+            }
             return;
         }
         if self.locked() {
@@ -4004,7 +4108,7 @@ impl App {
     fn schedule_offscreen_check(&mut self) {
         let timer = Timer::from_duration(Duration::from_millis(500));
         let _ = self.loop_handle.insert_source(timer, |_, _, app: &mut App| {
-            if app.layer.is_some() && app.panel_output.is_none() {
+            if app.layer.is_some() && !app.docked() && app.panel_output.is_none() {
                 let smallest = app
                     .output_state
                     .outputs()
@@ -4021,7 +4125,7 @@ impl App {
     fn schedule_reshow(&mut self) {
         let timer = Timer::from_duration(Duration::from_millis(300));
         let _ = self.loop_handle.insert_source(timer, |_, _, app: &mut App| {
-            if app.layer.is_none() && app.config.start_visible && app.output_state.outputs().next().is_some() {
+            if !app.shown() && !app.locked() && app.config.kept && app.output_state.outputs().next().is_some() {
                 app.show();
             }
             TimeoutAction::Drop
@@ -4426,7 +4530,14 @@ impl App {
                     small = true;
                     (p.key_special, "Esc".to_string())
                 }
-                Target::Move => (p.suggestion, "@move".to_string()),
+                Target::Move => {
+                    // Lit while the keyboard stays open: its hold turns
+                    // that on and off.
+                    let lit = self.pinned();
+                    text_color = if lit { p.on_accent } else { p.text_dim };
+                    keep_fill = lit;
+                    (if lit { p.accent } else { p.suggestion }, "@move".to_string())
+                }
                 Target::Emoji => (p.key_special, "@smile".to_string()),
                 Target::Handwriting => {
                     let lit = self.writing_pane();
@@ -4655,9 +4766,13 @@ impl App {
             let (x, y, w, h) = (rect.x * f, rect.y * f, rect.w * f, rect.h * f);
             self.renderer.fill_round_rect(pixmap, x, y, w, h, 8.0 * f, p.suggestion);
             self.renderer.stroke_round_rect(pixmap, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 8.0 * f, 1.0 * f, p.text_dim);
-            for (i, (mode, split, glyph)) in MODE_MENU.iter().enumerate() {
-                // The mode already on keeps its cell lit.
-                let lit = (*mode, *split) == (self.config.mode.as_str(), self.config.split) || selected == Some(i);
+            for i in 0..self.mode_cells() {
+                // The mode already on keeps its cell lit, and so does the pin.
+                let (on, glyph) = match MODE_MENU.get(i) {
+                    Some(&(mode, split, glyph)) => ((mode, split) == (self.config.mode.as_str(), self.config.split), glyph),
+                    None => (self.pinned(), "@pin"),
+                };
+                let lit = on || selected == Some(i);
                 let color = if lit { p.on_accent } else { p.text };
                 if lit {
                     self.renderer.fill_round_rect(
@@ -4900,11 +5015,26 @@ impl App {
                     self.renderer.fill_polygon(
                         pixmap,
                         &[tip, (base.0 + px * head_half, base.1 + py * head_half), (base.0 - px * head_half, base.1 - py * head_half)],
-                        dim,
+                        ink,
                     );
                 }
-                self.renderer.line(pixmap, (cx, cy - r * 0.55), (cx, cy + r * 0.55), 1.6 * f, dim);
-                self.renderer.line(pixmap, (cx - r * 0.55, cy), (cx + r * 0.55, cy), 1.6 * f, dim);
+                self.renderer.line(pixmap, (cx, cy - r * 0.55), (cx, cy + r * 0.55), 1.6 * f, ink);
+                self.renderer.line(pixmap, (cx - r * 0.55, cy), (cx + r * 0.55, cy), 1.6 * f, ink);
+            }
+            "@pin" => {
+                // A drawing pin, seen from the side.
+                self.renderer.fill_round_rect(pixmap, cx - r * 0.6, cy - r * 0.9, r * 1.2, r * 0.3, r * 0.1, ink);
+                self.renderer.fill_polygon(
+                    pixmap,
+                    &[
+                        (cx - r * 0.35, cy - r * 0.6),
+                        (cx + r * 0.35, cy - r * 0.6),
+                        (cx + r * 0.75, cy + r * 0.25),
+                        (cx - r * 0.75, cy + r * 0.25),
+                    ],
+                    ink,
+                );
+                self.renderer.line(pixmap, (cx, cy + r * 0.25), (cx, cy + r * 1.0), 1.6 * f, ink);
             }
             "@pen" => {
                 // A pencil, its tip at the bottom left.
@@ -5505,16 +5635,29 @@ impl App {
         self.dirty = true;
     }
 
-    /// The switcher's strip by the move grip: three cells, one per mode —
+    fn has_pin(&self) -> bool {
+        self.opening().has_pin(crate::config::greeter())
+    }
+
+    fn pinned(&self) -> bool {
+        self.has_pin() && self.config.kept
+    }
+
+    /// One per mode, and the pin.
+    fn mode_cells(&self) -> usize {
+        MODE_MENU.len() + usize::from(self.has_pin())
+    }
+
+    /// The switcher's strip by the move grip: a row of cells (`mode_cells`) —
     /// above the grip floating (it's in the tail row), below it docked
     /// (it's in the top strip). Returns it and the cell width.
     fn mode_menu_rect(&self) -> Option<(Rect, f32)> {
         self.mode_menu.as_ref()?;
         let grip = self.hits.iter().find(|(_, t)| *t == Target::Move)?.0;
         let (w, _) = self.size();
-        let cell = (grip.w * 1.4).max(38.0).min((w as f32 - 2.0 * layout::PAD) / MODE_MENU.len() as f32);
+        let cell = (grip.w * 1.4).max(38.0).min((w as f32 - 2.0 * layout::PAD) / self.mode_cells() as f32);
         let h = cell;
-        let strip_w = cell * MODE_MENU.len() as f32;
+        let strip_w = cell * self.mode_cells() as f32;
         let x = (grip.x + grip.w / 2.0 - strip_w / 2.0).clamp(layout::PAD, (w as f32 - strip_w - layout::PAD).max(layout::PAD));
         // Above the grip unless that's off the surface — then below.
         let y = if grip.y - h - layout::PAD * 0.5 >= layout::PAD {
@@ -5655,7 +5798,7 @@ impl App {
         if py < rect.y - rect.h * 0.6 || py > rect.y + rect.h || px < rect.x - cell * 0.5 || px > rect.x + rect.w + cell * 0.5 {
             return None;
         }
-        Some(((px - rect.x) / cell).clamp(0.0, MODE_MENU.len() as f32 - 1.0) as usize)
+        Some(((px - rect.x) / cell).clamp(0.0, self.mode_cells() as f32 - 1.0) as usize)
     }
 
     /// A board key's rect by its modifier label — the Super/Alt cards
@@ -5793,15 +5936,15 @@ impl App {
         if (mode, split) == (self.config.mode.as_str(), self.config.split) || self.locked() || self.input_panel.is_none() {
             return;
         }
+        let was_docked = self.docked();
         self.config.mode = mode.to_string();
         self.config.split = split;
         self.config_dirty = true;
         if !self.shown() {
             return;
         }
-        if self.dock.is_some() != self.docked() {
-            self.hide();
-            self.show();
+        if was_docked != self.docked() {
+            self.remake();
         } else {
             // A split flip on the dock is a relayout; on the floating
             // split the surface also reshapes — output-wide, or back to
@@ -5894,8 +6037,10 @@ impl App {
         // later tap arms a cell on press and applies it here on release.
         if let Some(i) = self.mode_menu.as_ref().and_then(|m| m.selected) {
             self.mode_menu = None;
-            let (mode, split, _) = MODE_MENU[i];
-            self.apply_layout(mode, split);
+            match MODE_MENU.get(i) {
+                Some(&(mode, split, _)) => self.apply_layout(mode, split),
+                None => self.toggle_pin(),
+            }
         }
         if let Some(cell) = self.language_menu.as_mut().and_then(|menu| menu.armed.take())
             && self.language_cell(self.pointer_pos) == Some(cell)
@@ -6335,6 +6480,7 @@ impl App {
             if self.split_active() {
                 self.config.split_gap = d.split_gap;
             }
+            self.place_layer(self.output_size());
         } else {
             (self.config.width, self.config.height) = (d.width, d.height);
             if self.config.split {
@@ -6510,6 +6656,10 @@ impl OutputHandler for App {
             self.create_lock_panel(output);
             return;
         }
+        if self.config.kept && !self.shown() && !self.locked() {
+            // The last monitor had gone, and the keyboard with it.
+            self.show();
+        }
         self.fit_to_output();
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
@@ -6535,6 +6685,7 @@ impl OutputHandler for App {
             if let Some(other) = self.output_state.outputs().next() {
                 self.create_dock_panel(other);
             }
+            self.update_tray();
         }
         // The lock-screen panel's output went away (a dock unplugged while
         // locked): make it again on an output that's left.
@@ -6555,6 +6706,7 @@ impl LayerShellHandler for App {
         self.wide.surface_gone();
         self.layer = None;
         self.panel_output = None;
+        self.given_width = None;
         self.drag = None;
         self.pressed = None;
         self.hover = None;
@@ -6567,11 +6719,15 @@ impl LayerShellHandler for App {
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
+        if self.docked() && configure.new_size.0 > 0 {
+            self.given_width = Some(configure.new_size.0);
+        }
         // An adaptive-resize echo is the pane's size, not the user's —
         // writing it would shrink the size we restore on leaving.
-        if self.adaptive_size.is_none() {
+        // Neither is the dock's: it has what the screen has room for.
+        if self.adaptive_size.is_none() && !self.docked() {
             // The split's echo is the output's width, not a size to save.
-            if configure.new_size.0 > 0 && !self.docked() && !self.split_active() {
+            if configure.new_size.0 > 0 && !self.split_active() {
                 self.config.width = configure.new_size.0;
             }
             if configure.new_size.1 > 0 {

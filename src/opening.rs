@@ -5,6 +5,10 @@
 //! itself, and all of that is decided here. The lock and login screens don't
 //! ask: nobody could log in without a keyboard there.
 //! It has no Wayland or D-Bus code, so it can be tested directly.
+//!
+//! The keyboard is either kept (`Config::kept`): opened on purpose or pinned,
+//! it stays until somebody closes it. Or a text field opened it, and it closes
+//! with that.
 
 use crate::config::Config;
 
@@ -26,6 +30,14 @@ pub struct Opening {
 pub enum Tap {
     Switch,
     ShowOrHide,
+}
+
+/// Whether the docked keyboard is the input method's panel. KWin shows one
+/// only while a text field has focus, so a dock that is kept is a layer surface
+/// instead: also in a field, so that nothing jumps with the focus. The login
+/// screen always has a field.
+pub fn dock_is_panel(kept: bool, login_screen: bool) -> bool {
+    !kept || login_screen
 }
 
 impl Opening {
@@ -61,9 +73,24 @@ impl Opening {
         on_purpose || !self.is_off()
     }
 
-    /// The program starts, and the keyboard was showing when it last ran.
-    pub fn at_start(self, was_showing: bool) -> bool {
-        was_showing && !self.is_off()
+    /// The program starts, and the keyboard was showing when it last ran, on
+    /// purpose. The docked one takes a part of the screen from every window:
+    /// nobody should find that at login because they once left it open.
+    pub fn at_start(self, was_showing: bool, docked: bool) -> bool {
+        was_showing && !docked && !self.is_off()
+    }
+
+    /// Whether there is a pin that keeps the keyboard open. Not where it never
+    /// closes by itself, nor on the login screen.
+    pub fn has_pin(self, login_screen: bool) -> bool {
+        self.hears_fields && !login_screen
+    }
+
+    /// The About box had put the keyboard away, and closed. Whether it comes
+    /// back, and then whether kept. `field`: one waits for it.
+    pub fn after_about(self, before: Opening, was_kept: bool, field: bool) -> Option<bool> {
+        let switched_off_meanwhile = self.is_off() && !before.is_off();
+        (!switched_off_meanwhile && (was_kept || field)).then_some(was_kept)
     }
 
     /// A tap switches where the keyboard opens for text fields. Where it
@@ -89,7 +116,7 @@ mod tests {
         assert!(!no_auto_show.for_field(false) && no_auto_show.for_field(true));
         let laptop = Opening { tablet_fits: false, ..ON };
         assert!(!laptop.for_field(false) && !laptop.for_field(true));
-        assert!(ON.at_start(true) && !ON.at_start(false));
+        assert!(ON.at_start(true, false) && !ON.at_start(false, false) && !ON.at_start(true, true));
         assert!(ON.without_text_client(false));
     }
 
@@ -98,9 +125,25 @@ mod tests {
         for auto_show in [false, true] {
             let off = Opening { auto_show, ..OFF };
             assert!(!off.for_field(false) && !off.for_field(true));
-            assert!(!off.at_start(true) && !off.without_text_client(false));
+            assert!(!off.at_start(true, false) && !off.without_text_client(false));
             assert!(off.without_text_client(true));
         }
+    }
+
+    #[test]
+    fn a_kept_dock_needs_no_text_field() {
+        assert!(!dock_is_panel(true, false) && dock_is_panel(false, false));
+        assert!(dock_is_panel(true, true) && dock_is_panel(false, true));
+        assert!(ON.has_pin(false) && OFF.has_pin(false) && !ON.has_pin(true));
+        assert!(!Opening { hears_fields: false, ..ON }.has_pin(false));
+    }
+
+    #[test]
+    fn after_the_about_box_it_is_as_before() {
+        assert_eq!(ON.after_about(ON, true, false), Some(true));
+        assert_eq!(ON.after_about(ON, false, true), Some(false));
+        assert_eq!(ON.after_about(ON, false, false), None);
+        assert_eq!((OFF.after_about(ON, true, true), OFF.after_about(OFF, true, false)), (None, Some(true)));
     }
 
     #[test]
@@ -118,7 +161,7 @@ mod tests {
     #[test]
     fn without_kwin_the_switch_means_nothing() {
         let alone = Opening { hears_fields: false, ..OFF };
-        assert!(!alone.has_switch() && !alone.is_off() && alone.at_start(true));
+        assert!(!alone.has_switch() && !alone.is_off() && alone.at_start(true, false));
     }
 
     #[test]

@@ -14,6 +14,8 @@ use crate::tray_icon::TrayIcon;
 pub struct State {
     pub visible: bool,
     pub opening: Opening,
+    /// Opened on purpose: it stays until somebody closes it.
+    pub kept: bool,
 }
 
 struct Tray {
@@ -183,7 +185,7 @@ fn show_about(tx: &Sender<Msg>, state: State) {
             std::thread::spawn(move || {
                 let open_page = child.wait().is_ok_and(|status| status.success());
                 if state.visible {
-                    let _ = tx.send(Msg::ShowAgain { off: state.opening.is_off() });
+                    let _ = tx.send(Msg::ShowAgain(state));
                 }
                 // xdg-open can stay until the browser it started exits.
                 if open_page {

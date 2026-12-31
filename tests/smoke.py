@@ -187,6 +187,14 @@ class Display:
         self.margin = None
         self.regions = {}
         self.region = None
+        self.surfaces = set()
+        # Those with a picture, and those that are KWin's input panel. KWin
+        # shows that one only while a text field has focus, and only once a
+        # finger or a pen was the last input, or somebody forced it.
+        self.painted, self.panels = set(), set()
+        self.field_active = self.panel_allowed = False
+        self.surfaces_made = self.most_surfaces = 0
+        self.zone = self.interactivity = self.layer_output = self.level = None
         # The keyboard's subsurfaces: id -> place, size, buffer and source.
         self.pieces = {}
         self.viewports = {}
@@ -205,8 +213,6 @@ class Display:
         self.slow = False
         self.waiting = []
         self.steps = 0
-        self.surfaces = set()
-        self.surfaces_made = 0
         self.last_id = 0xFEFFFFFF
         self.ctx = 0
         self.pen_over = None
@@ -262,7 +268,12 @@ class Display:
 
     def send(self, obj, opcode, *args, fd=None):
         if isinstance(obj, str):
+            if obj == "zwp_input_method_v1":
+                self.field_active = opcode == 0
+            if (obj, opcode) in (("wl_touch", 0), ("wl_pointer", 0), ("pen", 6)) and not self.shown():
+                raise RuntimeError("Nobody can touch a keyboard that KWin doesn't show.")
             obj = self.ids[obj]
+        self.allow_panel()
         payload = encode(*args)
         data = encode(obj, (len(payload) + 8) * 65536 + opcode) + payload
         if fd is None:
@@ -330,6 +341,7 @@ class Display:
             self.name(args[0], "wl_surface")
             self.surfaces.add(args[0])
             self.surfaces_made += 1
+            self.most_surfaces = max(self.most_surfaces, len(self.surfaces))
             self.entered = self.configured = False
             self.pen_over = None
         elif kind == "wl_subcompositor" and op == 1:
@@ -374,8 +386,12 @@ class Display:
             self.resize_screen(*self.screen)
         elif kind == "zwlr_layer_shell_v1" and op == 0:
             self.name(args[0], "layer")
+            self.layer_output, self.level = args[2], args[3]
         elif kind == "zwp_input_panel_v1" and op == 0:
             self.name(args[0], "input_panel_surface")
+            self.panels.add(args[1])
+            self.panel_allowed = False
+            self.allow_panel()
             self.configured = True  # it gets no configure
         elif kind == "layer":
             # These count from the surface's next commit on.
@@ -383,8 +399,14 @@ class Display:
                 self.layer["size"] = args
             if op == 1:
                 self.layer["anchor"] = args[0]
+            if op == 2:
+                self.layer["zone"] = struct.unpack("=i", body)[0]
             if op == 3:
                 self.layer["margin"] = struct.unpack("=4i", body)
+            if op == 4:
+                self.layer["interactivity"] = args[0]
+            if op == 8:
+                self.layer["level"] = args[0]
             if op == 7:
                 self.send(1, 1, obj)
         elif kind == "wl_shm":
@@ -403,6 +425,8 @@ class Display:
         elif kind == "wl_surface":
             if op == 0:
                 self.surfaces.discard(obj)
+                self.painted.discard(obj)
+                self.panels.discard(obj)
                 self.send(1, 1, obj)
                 if obj == self.ids.get("wl_surface"):
                     self.board = None
@@ -421,8 +445,10 @@ class Display:
                 self.layer.clear()
                 if not self.configured:
                     self.configured = True
-                    self.send("layer", 0, 1, *self.size)
+                    # 0: as wide as the screen, for one held by both sides.
+                    self.send("layer", 0, 1, self.size[0] or self.screen[0], self.size[1])
                 if self.attached:
+                    self.painted.add(obj)
                     self.commits += 1
                     fd, off, w, h, stride = self.buffers[self.attached]
                     self.image = (w, h, stride, os.pread(fd, h * stride, off))
@@ -554,7 +580,16 @@ class Display:
         self.run(0.2)
 
     def shown(self):
+        """Whether somebody at the screen sees it."""
+        return any(s not in self.panels or self.field_active and self.panel_allowed for s in self.painted)
+
+    def exists(self):
+        """Whether it has a surface, which KWin may not show."""
         return bool(self.surfaces)
+
+    def allow_panel(self):
+        kwin = self.bus and self.bus.kwin
+        self.panel_allowed |= not kwin or kwin["touch"] or not kwin["activeClientSupportsTextInput"]
 
     def shows(self, wanted=True):
         """Whether it shows, once it has had time to: soon if it is as `wanted`,
@@ -701,13 +736,18 @@ class Display:
         self.send("wl_pointer", 2, 25, x, y)
         self.send("wl_pointer", 5)
 
-    def press_again(self):
-        """Press and release with no movement: a button event has no position."""
+    def press_again(self, each_frame=False):
+        """Press and release with no movement: a button event has no position.
+        `each_frame`: wait for the pressed frame, which else may be skipped."""
         commits = self.commits
         for state in (1, 0):
             self.send("wl_pointer", 3, 31, 31, 272, state)
             self.send("wl_pointer", 5)
-        self.settle(commits)
+            if each_frame:
+                self.settle(commits)
+                commits = self.commits
+        if not each_frame:
+            self.settle(commits)
 
     def until(self, done, seconds=8):
         """Wait until `done()`, or for so long at most: a busy machine takes its
@@ -1721,6 +1761,12 @@ def run_checks(binary, data):
     def leave(t):
         t.send("zwp_input_method_v1", 1, t.ctx)
 
+    def dialog(home):
+        """The program that draws the About box, until `close` is there."""
+        (home / "bin").mkdir(exist_ok=True)
+        (home / "bin/kdialog").write_text('#!/bin/sh\nuntil [ -e "$HOME/close" ]; do sleep 0.05; done\nexit 1\n')
+        (home / "bin/kdialog").chmod(0o755)
+
     on = ("on", "PKBoard", "Opens when you touch a text field. Tap to turn that off.", 1)
     off = ("off", "PKBoard (off)", "Doesn't open by itself. Tap to turn that on again.", 0)
     is_off = "switched_on = false\nstart_visible = false\n"
@@ -1961,12 +2007,6 @@ def run_checks(binary, data):
 
     # The About box hides the keyboard while it is open.
     for turned, wanted in ((True, False), (False, True)):
-
-        def dialog(home):
-            (home / "bin").mkdir(exist_ok=True)
-            (home / "bin/kdialog").write_text('#!/bin/sh\nuntil [ -e "$HOME/close" ]; do sleep 0.05; done\nexit 1\n')
-            (home / "bin/kdialog").chmod(0o755)
-
         with desktop(before=dialog) as t:
             t.until(lambda: t.bus.tray)
             pick(t, "About")
@@ -1975,6 +2015,401 @@ def run_checks(binary, data):
                 switch(t, False)
             (t.home / "close").touch()
             check(f"After the About box it shows: {wanted}", t.shows(wanted), wanted)
+
+    # Opened on purpose it stays, also where there is no text field: for
+    # shortcuts.
+    def kept(t):
+        return "start_visible = true" in (t.home / ".config/pkboard/config").read_text()
+
+    def show(t):
+        pick(t, "Show")
+        t.until(lambda: kept(t) and t.shown())
+
+    def pin(t):
+        """Hold the grip, and tap the last cell of its menu."""
+        t.until(lambda: t.shown() and "move" in t.hits())
+        hold(t, "grip", touch=True)
+        t.run(0.7)
+        release(t, touch=True)
+        t.click("mode:4", touch=True)
+        t.run(0.3)
+
+    def typed(t, *keys):
+        t.events.clear()
+        for key in keys:
+            t.click(key, touch=True)
+        t.run(0.1)
+        return t.events[:]
+
+    def chord(*codes):
+        return [("key", c, 1) for c in codes] + [("key", c, 0) for c in reversed(codes)]
+
+    shapes = [
+        ("floating", ""),
+        ("floating split", "split = true\n"),
+        ("docked", "mode = docked\n"),
+        ("docked split", "mode = docked\nsplit = true\n"),
+    ]
+    for title, config in shapes:
+        docked = title.startswith("docked")
+        with desktop(config + "start_visible = false\n", hidden=True, panel=True) as t:
+            t.until(lambda: t.bus.tray)
+            pick(t, "Show")
+            check(f"Show, {title}: it opens without a field", (t.shows(), kept(t)), (True, True))
+            check("... and never takes the focus", t.interactivity, 0)
+            if docked:
+                check("... at the bottom, and windows make room", (t.anchor, t.size, t.zone), (14, (0, t.size[1]), t.size[1]))
+            check("... Ctrl+C goes out as keys", typed(t, "ctrl", "c"), chord(29, 46))
+            check("... and Alt+Tab", typed(t, "alt", "tab"), chord(56, 15))
+            check("... and Esc, an arrow and a letter", typed(t, "esc", "right", "a"), chord(1) + chord(106) + chord(30))
+            check("... and Tab", typed(t, "tab"), chord(15))
+            t.events.clear()
+            hold(t, "super", touch=True)
+            t.run(0.7)
+            release(t, touch=True)
+            t.click("e", touch=True)
+            t.run(0.1)
+            check("... and Super+E", t.events, chord(125, 18))
+            made = t.surfaces_made
+            for _ in range(2):
+                t.focus()
+                t.run(0.4)
+                t.bus.kwin["touch"] = False
+                t.report("a")
+                t.run(0.4)
+                leave(t)
+                t.run(0.6)
+                t.bus.kwin["touch"] = True
+            check("... fields come and go, and it stays as it is", (t.shown(), t.surfaces_made - made, t.most_surfaces), (True, 0, 1))
+            pin(t)
+            check("... and it closes when the pin is taken out", (t.shows(False), kept(t)), (False, False))
+
+    with desktop("function_row = true\nfunction_row_mode = fkeys\nstart_visible = false\n", hidden=True) as t:
+        t.until(lambda: t.bus.tray)
+        show(t)
+        t.click("alt", touch=True)
+        # F1 to F12 are the first the hit map calls "key".
+        f4 = [line.split()[1:] for line in t.hits_file.read_text().splitlines() if line.startswith("key ")][3]
+        t.events.clear()
+        fingers(t, ("down", 1, tuple(int(at) * 256 for at in f4)), ("up", 1))
+        t.run(0.1)
+        check("Opened by Show: Alt+F4", t.events, chord(56, 62))
+
+    # From the keyboard itself, on one that a field opened.
+    for title, config in shapes:
+        with desktop(config + "start_visible = false\n", hidden=True, panel=True) as t:
+            t.until(lambda: t.bus.tray)
+            t.focus()
+            t.shows()
+            pin(t)
+            check(f"The pin, {title}: on", (t.shown(), kept(t)), (True, True))
+            leave(t)
+            check("... it stays when the field goes", t.shows(), True)
+            pin(t)
+            check("... and closes when it is off again", (t.shows(False), kept(t)), (False, False))
+            t.focus()
+            t.shows()
+            pin(t)
+            pin(t)
+            check("... in a field it only stops being pinned", (t.shows(), kept(t)), (True, False))
+            leave(t)
+            check("... and closes with that", t.shows(False), False)
+
+    # What opens it on purpose, what closes it then, and what doesn't.
+    for mode in ("floating", "docked"):
+        with desktop(f"mode = {mode}\nstart_visible = false\n", hidden=True, panel=True) as t:
+            t.until(lambda: t.bus.tray)
+            for title, opens, closes in [
+                ("Show and Hide in the menu", lambda: pick(t, "Show"), lambda: pick(t, "Hide")),
+                ("--show and --hide", lambda: t.command("--show"), lambda: t.command("--hide")),
+                ("--toggle", lambda: t.command("--toggle"), lambda: t.command("--toggle")),
+                ("Show and \u00d7", lambda: pick(t, "Show"), lambda: t.click("hide", touch=True)),
+                ("Show and switching it off", lambda: pick(t, "Show"), lambda: switch(t, False)),
+            ]:
+                opens()
+                opened = t.shows(), kept(t)
+                closes()
+                check(f"{title}, {mode}", (opened, (t.shows(False), kept(t))), ((True, True), (False, False)))
+            show(t)
+            check("Off: Show opens it, and switches nothing", (t.shows(), icon(t)), (True, off))
+            switch(t, True)
+            check("... a tap switches it on, and it stays", (t.shows(), kept(t)), (True, True))
+            t.command("--hide")
+            t.shows(False)
+            t.focus()
+            t.shows()
+            t.command("--show")
+            t.until(lambda: kept(t))
+            leave(t)
+            check("--show keeps one that a field opened", (t.shows(), t.exists()), (True, True))
+
+    # A tap shows it where fields don't open it.
+    with desktop("mode = docked\nauto_show = false\nstart_visible = false\n", hidden=True, panel=True) as t:
+        t.until(lambda: t.bus.tray)
+        for wanted in (True, False):
+            tap_tray(t)
+            check(f"Docked without auto-show, a tap, and it shows: {wanted}", t.shows(wanted), wanted)
+
+    # Another mode, and the lock screen, on the way.
+    with desktop("mode = docked\nstart_visible = false\n", hidden=True, panel=True) as t:
+        t.until(lambda: t.bus.tray)
+        show(t)
+        for cell, zone in (("mode:0", -1), ("mode:1", -1), ("mode:3", None), ("mode:2", None)):
+            hold(t, "grip", touch=True)
+            t.run(0.7)
+            release(t, touch=True)
+            t.click(cell, touch=True)
+            t.run(0.4)
+            check(f"It stays through {cell}", (t.shown(), kept(t), t.zone, t.most_surfaces), (True, True, zone or t.size[1], 1))
+        t.lock()
+        t.focus(purpose=8)
+        check("The lock screen has its own keyboard", ("hide" in t.hits(), "move" in t.hits()), (False, False))
+        leave(t)
+        t.lock(False)
+        check("... and it is back afterwards", (t.shows(), kept(t)), (True, True))
+    # At login the docked one would take a part of the screen.
+    for mode, wanted in (("docked", False), ("floating", True)):
+        with desktop(f"mode = {mode}\nstart_visible = true\n", hidden=not wanted, panel=True) as t:
+            t.until(lambda: t.bus.tray)
+            check(f"Open at logout, {mode}: open at login: {wanted}", (t.shows(wanted), t.exists()), (wanted, wanted))
+
+    # One that a field opened stays that in another mode.
+    with desktop("start_visible = false\n", hidden=True, panel=True) as t:
+        t.until(lambda: t.bus.tray)
+        t.focus()
+        t.shows()
+        hold(t, "grip", touch=True)
+        t.run(0.7)
+        release(t, touch=True)
+        t.click("mode:2", touch=True)
+        check("Opened by a field, then docked", (t.shows(), kept(t), len(t.panels & t.painted)), (True, False, 1))
+        leave(t)
+        t.run(0.6)
+        check("... it closes with the field", (t.shown(), t.exists()), (False, False))
+
+    # Its height: a drag moves the windows once, when it ends.
+    with desktop("mode = docked\n", hidden=True, panel=True) as t:
+        t.until(lambda: t.bus.tray)
+        show(t)
+        height = t.size[1]
+        # The dock's resize grip is in the strip, between these two.
+        (left, y), (right, _) = t.pos("gear"), t.pos("hide")
+        x = (left + right) // 2
+        t.send("wl_touch", 0, 51, 53, t.ids["wl_surface"], 2, x, y)
+        t.send("wl_touch", 3)
+        t.run(0.1)
+        t.send("wl_touch", 2, 54, 2, x, y - 40 * 256)
+        t.send("wl_touch", 3)
+        t.run(0.2)
+        check("Opened by Show, its height is dragged: windows wait", t.zone, height)
+        release(t, touch=True)
+        t.run(0.2)
+        check("... and make room at the end", (t.size[1], t.zone), (height + 40, height + 40))
+
+    with desktop("mode = docked\nstart_visible = false\n", hidden=True, panel=True, before=dialog) as t:
+        t.until(lambda: t.bus.tray)
+        show(t)
+        pick(t, "About")
+        t.shows(False)
+        (t.home / "close").touch()
+        check("Docked, it is back after the About box", (t.shows(), kept(t)), (True, True))
+
+    def second_output(t, width, height):
+        """Plug in another monitor: the two."""
+        first = t.ids["wl_output"]
+        t.screen = (width, height)
+        t.send("wl_registry", 0, 90, "wl_output", 2)
+        t.run(0.3)
+        return first, t.ids["wl_output"]
+
+    # Two monitors.
+    with desktop("mode = docked\nstart_visible = false\n", hidden=True, panel=True) as t:
+        t.until(lambda: t.bus.tray)
+        _, other = second_output(t, 1920, 1080)
+        t.geometries.clear()
+        show(t)
+        check("Docked with two monitors, Show: KWin chooses, and it is as wide at once", (t.layer_output, {w for w, _ in t.geometries}), (0, {1920}))
+        t.command("--hide")
+        t.shows(False)
+        t.focus()
+        t.shows()
+        t.send("wl_surface", 0, other)
+        t.run(0.2)
+        t.geometries.clear()
+        pin(t)
+        check("The pin leaves it on its monitor", (t.layer_output, {w for w, _ in t.geometries}), (other, {1920}))
+        t.send("wl_surface", 0, other)
+        t.run(0.1)
+        hold(t, "grip", touch=True)
+        t.run(0.7)
+        release(t, touch=True)
+        t.click("mode:0", touch=True)
+        t.run(0.3)
+        check("... and so does another mode", (t.shown(), t.zone, t.layer_output), (True, -1, other))
+
+    # A height from a taller screen: the grip and × are at the top.
+    def saved_height(t):
+        lines = (t.home / ".config/pkboard/config").read_text().splitlines()
+        return [line for line in lines if line.startswith("height")]
+
+    for kept_open in (True, False):
+        with desktop("mode = docked\nstart_visible = false\nheight = 1500\n", hidden=True, panel=True, screen=(1280, 2048)) as t:
+            t.until(lambda: t.bus.tray)
+            if kept_open:
+                show(t)
+            else:
+                t.focus()
+                t.shows()
+            tall = t.image[1]
+            t.screen = (2048, 1280)
+            t.resize_screen(2048, 1280)
+            t.run(0.6)
+            check(f"A tall dock on a screen that was turned, kept: {kept_open}", (tall, t.image[:2]), (1500, (2048, 960)))
+            if kept_open:
+                check("... it takes no more of the screen than that", (t.size, t.zone), ((0, 960), 960))
+                t.command("--hide")
+                t.shows(False)
+                show(t)
+                check("... its height stays saved", (t.image[1], saved_height(t)), (960, ["height = 1500"]))
+                t.screen = (1280, 2048)
+                t.resize_screen(1280, 2048)
+                t.run(0.6)
+                check("... and is back when the screen is", (t.image[1], t.zone), (1500, 1500))
+
+    # Only the surface changes: what is armed, and the pane, stay.
+    for mode in ("floating", "docked"):
+        for how, keep in (("the pin", pin), ("--show", lambda t: t.command("--show"))):
+            with desktop(f"mode = {mode}\nstart_visible = false\n", hidden=True, panel=True) as t:
+                t.until(lambda: t.bus.tray)
+                t.focus()
+                t.shows()
+                t.click("ctrl", touch=True)
+                keep(t)
+                t.until(lambda: kept(t))
+                t.run(0.3)
+                check(f"An armed Ctrl after {how}, {mode}", typed(t, "c"), chord(29, 46))
+                t.click("emoji", touch=True)
+                t.run(0.2)
+                pin(t)
+                check(f"The emoji after the pin is taken out, {mode}", (t.shows(), kept(t), "q" in t.hits()), (True, False, False))
+                keep(t)
+                t.until(lambda: kept(t))
+                t.run(0.3)
+                check(f"... and after {how}", (t.shown(), "q" in t.hits()), (True, False))
+
+    # With the mouse as the last input KWin doesn't show its panel.
+    with desktop("mode = docked\nstart_visible = false\n", hidden=True, panel=True) as t:
+        t.until(lambda: t.bus.tray)
+        t.focus()
+        t.shows()
+        pin(t)
+        t.bus.kwin["touch"] = False
+        pin(t)
+        t.run(0.4)
+        check("The pin taken out with a mouse: it closes", (t.exists(), "Show" in tray_menu(t)), (False, True))
+
+    # The number pad goes with its field, unless somebody chose it.
+    for mode in ("floating", "docked"):
+        with desktop(f"mode = {mode}\nstart_visible = false\nadaptive_layouts = true\n", hidden=True, panel=True) as t:
+            t.until(lambda: t.bus.tray)
+            show(t)
+            t.focus(purpose=2)
+            t.run(0.5)
+            pad = "q" in t.hits()
+            leave(t)
+            t.run(0.1)
+            t.focus(purpose=2)
+            t.run(0.6)
+            between = "q" in t.hits()
+            leave(t)
+            t.run(0.6)
+            check(f"Letters again after a number field, {mode}", (pad, between, "q" in t.hits()), (False, False, True))
+            t.click("numpad", touch=True)
+            t.focus(purpose=2)
+            t.run(0.3)
+            leave(t)
+            t.run(0.6)
+            check(f"... but not if the pad was chosen, {mode}", "q" in t.hits(), False)
+            t.click("numpad", touch=True)
+            t.command("--hide")
+            t.shows(False)
+            t.bus.kwin["touch"] = False
+            switch(t, False)
+            t.focus(purpose=2)
+            t.run(0.3)
+            leave(t)
+            t.run(0.1)
+            show(t)
+            check(f"... nor after one that came and went meanwhile, {mode}", "q" in t.hits(), True)
+
+    # The only monitor goes, for longer than a moment.
+    for mode in ("floating", "docked"):
+        for hidden_meanwhile in (False, True):
+            with desktop(f"mode = {mode}\nstart_visible = false\n", hidden=True, panel=True) as t:
+                t.until(lambda: t.bus.tray)
+                show(t)
+                output = list(t.globals).index("wl_output") + 1
+                t.send("layer", 1)
+                t.send("wl_registry", 1, output)
+                t.run(1)
+                check(f"Without a monitor, {mode}", (t.exists(), "Show" in tray_menu(t)), (False, True))
+                if hidden_meanwhile:
+                    t.command("--hide")
+                    t.run(0.2)
+                t.send("wl_registry", 0, output, "wl_output", 2)
+                back = not hidden_meanwhile
+                check(f"... it is back with the next one: {back}", (t.shows(back), "Hide" in tray_menu(t)), (back, back))
+
+    # The tray's menu: a floating keyboard would cover it.
+    for mode, level in (("floating", 2), ("docked", 3)):
+        with desktop(f"mode = {mode}\nstart_visible = false\n", hidden=True, panel=True) as t:
+            t.until(lambda: t.bus.tray)
+            show(t)
+            t.bus.ask_tray("/MenuBar", menu, "AboutToShow", "i", 0)
+            t.run(0.2)
+            check(f"Its layer while the tray's menu is open, {mode}", t.level, level)
+
+    # The double tap that resets the size.
+    with desktop("mode = docked\nheight = 450\n", hidden=True, panel=True) as t:
+        t.until(lambda: t.bus.tray)
+        show(t)
+        before = t.size, t.zone
+        (left, y), (right, _) = t.pos("gear"), t.pos("hide")
+        for _ in range(2):
+            fingers(t, ("down", 2, ((left + right) // 2, y)), ("up", 2))
+        t.run(0.4)
+        check("Two taps on the dock's grip reset its height", (before, (t.size, t.zone)), (((0, 450), 450), ((0, 343), 343)))
+
+    # The grip and the pin are lit while it stays open.
+    def around(t, name):
+        x, y = (at // 256 for at in t.pos(name))
+        _, _, stride, picture = t.image
+        return b"".join(picture[row * stride + (x - 12) * 4 : row * stride + (x + 12) * 4] for row in range(y - 10, y + 10))
+
+    with desktop("start_visible = false\n", hidden=True) as t:
+        t.until(lambda: t.bus.tray)
+        t.focus()
+        t.shows()
+        looks = []
+        for _ in range(3):
+            grip = around(t, "move")
+            hold(t, "grip", touch=True)
+            t.run(0.7)
+            release(t, touch=True)
+            t.run(0.1)
+            looks.append((grip, around(t, "mode:4")))
+            t.click("mode:4", touch=True)
+            t.run(0.3)
+        for what, (free, lit, again) in zip(("grip", "pin"), zip(*looks)):
+            check(f"The {what} is lit while it stays open", (free != lit, free == again), (True, True))
+
+    with desktop(alone=True) as t:
+        t.until(lambda: t.bus.tray)
+        hold(t, "grip", touch=True)
+        t.run(0.7)
+        release(t, touch=True)
+        t.run(0.2)
+        check("Without KWin it never closes by itself: no pin", [name for name in t.hits() if name.startswith("mode:")], [f"mode:{i}" for i in range(4)])
 
     # Package a new key down and the previous key up in one touch frame.
     with app() as t:
@@ -2005,13 +2440,14 @@ def run_checks(binary, data):
     for title, config, kw in [
         ("floating keyboard", "", {}),
         ("split keyboard", "split = true\n", {"screen": (1920, 1080)}),
-        ("docked keyboard", "mode = docked\n", {"screen": (1280, 800), "panel": True}),
+        ("docked keyboard", "mode = docked\n", {"screen": (1280, 800), "panel": True, "hidden": True, "kwin": True}),
         ("lock screen", "", {"screen": (1280, 800), "panel": True}),
     ]:
         with app(config=config, **kw) as t:
             if title == "lock screen":
                 t.lock()
             t.focus()
+            t.until(t.shown)
             tap(t, "a", "p", "bk", " ", "shift", "q")
             keys = [("text", "a"), ("text", "p"), ("key", 14, 1), ("key", 14, 0), ("text", " "), ("text", "Q")]
             t.until(lambda: len(t.events) >= len(keys))
@@ -2717,13 +3153,21 @@ def run_checks(binary, data):
     docked, halves = "mode = docked\n", "mode = floating\nsplit = true\n"
 
     def wide(config, scale=1.25):
-        return app(config=config, screen=(2048, 1280), panel=True, scale=scale)
+        dock = docked in config
+        t = app(config=config, screen=(2048, 1280), panel=True, scale=scale, hidden=dock, kwin=dock)
+        if dock:
+            # It doesn't show at login.
+            t.focus()
+            t.until(t.shown)
+        return t
 
     def saved_size(t):
         """What the config file has of the size and place of the keys."""
         lines = (t.home / ".config/pkboard/config").read_text().splitlines()
         found = dict(line.split(" = ", 1) for line in lines if " = " in line)
-        return tuple(int(found[k]) for k in ("width", "dock_width", "height", "dock_x", "split_inset", "split_lift"))
+        # Not there until something changed.
+        usual = {"width": 936, "dock_width": 936, "height": 343}
+        return tuple(int(found.get(k, usual.get(k, 0))) for k in ("width", "dock_width", "height", "dock_x", "split_inset", "split_lift"))
 
     def grab(t, how, grip):
         """Press a grip, and return how to drag it to somewhere from there."""
@@ -3709,11 +4153,11 @@ def run_checks(binary, data):
             t.shots = t.shots[-1:]
             t.point(x - dx * 256, y - 20 * 256)
             t.run(0.1)
-            t.press_again()
+            t.press_again(each_frame=True)
             t.point(*t.pos("hide"))
             t.run(0.1)
             cells.append(list(t.shots))
-        check("Emoji are hidden", (cells[0], len(t.events)), (cells[1], 8))
+        check("Emoji are hidden", (cells[0], len(cells[0]), len(t.events)), (cells[1], 5, 8))
     # Hiding is the default: a config without the line, or none at all.
     login = {"PKBOARD_GREETER": "1", "PKBOARD_GREETER_CONFIG": "/dev/null"}
     for title, purpose, place, hidden_keys in [
@@ -4921,8 +5365,9 @@ def run_checks(binary, data):
                 t.focus()
                 t.run(0.3)
                 check(f"The halves are back without it, {by}", (t.events, t.region, t.margin), ([("text", "5")], halves, (0, 0, lift, 0)))
-    with app(config="mode = docked\nsplit = true\n", screen=(1920, 1080), panel=True) as t:
+    with app(config="mode = docked\nsplit = true\n", screen=(1920, 1080), panel=True, hidden=True, kwin=True) as t:
         t.focus()
+        t.until(t.shown)
         t.click("globe", hold=0.65, touch=True)
         cells = [at for name, at in t.hits().items() if name.startswith("lang:")]
         check("The language menu on the docked split", (len(cells), inside(cells, 0, 0, *t.image[:2]), t.region), (3, True, None))

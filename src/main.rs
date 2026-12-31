@@ -47,11 +47,9 @@ mod word_menu;
 pub enum Msg {
     Toggle,
     Show,
-    /// The About box closed: back to how it was, unless the keyboard was
-    /// switched off meanwhile. `off`: it was already.
-    ShowAgain {
-        off: bool,
-    },
+    /// The About box closed: back to how it was before, unless the keyboard
+    /// was switched off meanwhile.
+    ShowAgain(tray::State),
     /// A tap on the tray icon.
     TrayTap,
     /// The tray's switch: whether the keyboard opens by itself.
