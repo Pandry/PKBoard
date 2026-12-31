@@ -4,6 +4,7 @@
 
 mod pen_input;
 mod voice;
+mod waves;
 mod wide_drag;
 mod writing;
 
@@ -49,6 +50,7 @@ use smithay_client_toolkit::{
 use std::sync::Arc;
 use tiny_skia::{Pixmap, PixmapMut};
 use voice::Later;
+use waves::Waves;
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
@@ -527,6 +529,7 @@ pub struct App {
     drag: Option<Drag>,
     /// What a drag of a keyboard as wide as the screen shows.
     wide: WideDrag,
+    waves: Waves,
     /// The output changed during a drag: fit the panel to it afterwards.
     fit_pending: bool,
     /// The held key's repeat timer, and the key's code.
@@ -1164,6 +1167,7 @@ pub fn run(mode: Mode) -> End {
         pressed: None,
         press_hidden: false,
         drag: None,
+        waves: Waves::default(),
         wide: WideDrag::new(SubcompositorState::bind(wl_compositor, &globals, &qh).ok()),
         fit_pending: false,
         repeat: None,
@@ -1361,6 +1365,7 @@ fn render_to_file(app: &mut App, event_loop: &mut EventLoop<App>, path: &str, wo
         app.layout_hits();
         app.tutorial_skip_missing();
     }
+    app.layout_hits();
     let (pw, ph) = app.buffer_size(1.0);
     let Some(mut pixmap) = Pixmap::new(pw as u32, ph as u32) else { return false };
     app.paint(&mut pixmap.as_mut(), 1.0);
@@ -1975,6 +1980,7 @@ impl App {
         self.hover = None;
         self.drop_fractional();
         self.wide.surface_gone();
+        self.waves.surface_gone();
         // input_panel_surface has no destructor; destroying the surface ends it.
         surface.destroy();
         self.panel_output = None;
@@ -2201,6 +2207,7 @@ impl App {
         self.hover = None;
         self.drop_fractional();
         self.wide.surface_gone();
+        self.waves.surface_gone();
         self.layer = None;
         // input_panel_surface has no destructor; destroying the surface ends it.
         if let Some((surface, _panel)) = self.dock.take() {
@@ -4308,6 +4315,9 @@ impl App {
             self.pool = Some(pool);
             return;
         };
+        // The waves go where the keys are, as they are now.
+        self.layout_hits();
+        self.place_waves();
         self.paint(&mut pixmap, f);
         rgba_to_argb(canvas);
         self.pool = Some(pool);
@@ -4332,6 +4342,7 @@ impl App {
             return;
         }
         surface.commit();
+        self.waves_placed();
         self.wide_drawn(board);
         self.frame_pending = true;
         self.dirty = false;
@@ -4396,20 +4407,26 @@ impl App {
         self.shortcut_hints.iter().find(|(c, _)| *c == code).map(|(_, name)| (name.clone(), color))
     }
 
-    /// Paint the whole keyboard, at scale `f`, into a cleared `pixmap`.
+    /// What is behind the keys: solid on the dock.
+    fn panel_fill(&self) -> Rgba {
+        let bg = self.palette().bg;
+        let alpha = if self.docked() { 255 } else { (self.config.opacity * 255.0) as u8 };
+        Rgba(bg.0, bg.1, bg.2, alpha)
+    }
+
+    /// Paint the whole keyboard as `layout_hits` last laid it out, at scale `f`,
+    /// into a cleared `pixmap`.
     fn paint(&mut self, pixmap: &mut PixmapMut, f: f32) {
         self.refresh_shortcut_hints();
-        self.layout_hits();
         let p = self.palette();
         let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
 
         // The dock is a solid panel: fully opaque, square at the edges,
         // side margins filled — it occludes, so it also owns the clicks.
+        let bg = self.panel_fill();
         if self.docked() {
-            self.renderer.fill_round_rect(pixmap, 0.0, 0.0, pw as f32, ph as f32, 0.0, Rgba(p.bg.0, p.bg.1, p.bg.2, 255));
+            self.renderer.fill_round_rect(pixmap, 0.0, 0.0, pw as f32, ph as f32, 0.0, bg);
         } else {
-            let alpha = (self.config.opacity * 255.0) as u8;
-            let bg = Rgba(p.bg.0, p.bg.1, p.bg.2, alpha);
             if let Some(panels) = self.split_panels() {
                 for (start, end) in panels {
                     self.renderer.fill_round_rect(pixmap, start * f, 0.0, (end - start) * f, ph as f32, 12.0 * f, bg);
@@ -4419,6 +4436,9 @@ impl App {
                 self.renderer.fill_round_rect(pixmap, kx * f, 0.0, kw * f, ph as f32, 12.0 * f, bg);
             }
         }
+        // On the keys only: what opens above them hides them.
+        let over_waves = self.open_to_waves(pixmap, f);
+        let solid = p;
         // key_preview: the pressed key's glyph floats above it, captured in
         // the loop and drawn after it so no other key covers the bubble.
         let mut preview: Option<(Rect, String)> = None;
@@ -4442,6 +4462,8 @@ impl App {
 
         let discretion = self.discretion();
         for &(rect, target) in &self.hits.clone() {
+            let over_waves = over_waves.as_ref().filter(|_| self.lets_waves_through(target));
+            let p = over_waves.map_or(solid, |over| over.palette);
             let (x, y, w, h) = (rect.x * f, rect.y * f, rect.w * f, rect.h * f);
             let types = self.types_character(target);
             let hovered = self.hover == Some(target) && discretion.shows_hover(types);
@@ -4464,7 +4486,7 @@ impl App {
                     match &key.kind {
                         Kind::Resize | Kind::Blank | Kind::Header(_) => continue,
                         Kind::Write => {
-                            self.paint_writing(pixmap, (x, y, w, h), f, font_px);
+                            self.paint_writing(pixmap, (x, y, w, h), f, font_px, &p);
                             continue;
                         }
                         Kind::UndoStroke => (p.key_special, "↶".to_string()),
@@ -4751,7 +4773,7 @@ impl App {
                 // The paste chip: the clipboard icon at the left edge,
                 // its label beside it.
                 let iw = h * 0.66;
-                self.draw_icon(pixmap, "@clipboard", x + 2.0 * f, y, iw, h, f, fill, text_color);
+                self.draw_icon(pixmap, "@clipboard", x + 2.0 * f, y, iw, h, f, &p, fill, text_color);
                 let px = font_px * 0.72;
                 self.renderer.text_centered(pixmap, &label, x + iw + (w - iw) / 2.0, y + h / 2.0, w - iw - 4.0 * f, px, text_color);
                 continue;
@@ -4785,13 +4807,13 @@ impl App {
                 self.renderer.text(pixmap, &label, left + part_w * fits, y + h / 2.0, room, px, text_color);
                 continue;
             }
-            let icon_drawn = self.draw_icon(pixmap, &label, x, y, w, h, f, fill, text_color);
+            let icon_drawn = self.draw_icon(pixmap, &label, x, y, w, h, f, &p, fill, text_color);
             if matches!(target, Target::Move) && self.pinned() {
                 // A small pin in the corner while the keyboard stays open:
                 // the grip's hold turns that on and off. No lit key, which
                 // would look held down.
                 let side = 12.0 * f;
-                self.draw_icon(pixmap, "@pin", x + w - side - f, y + 2.0 * f, side, side, f, fill, p.accent);
+                self.draw_icon(pixmap, "@pin", x + w - side - f, y + 2.0 * f, side, side, f, &p, fill, p.accent);
             }
             if !icon_drawn && !label.is_empty() {
                 // A shipped emoji SVG beats the font's missing glyph.
@@ -4806,18 +4828,27 @@ impl App {
             }
             if let Some((hint, color)) = &corner {
                 let px = font_px * 0.42;
-                self.renderer.text_centered(pixmap, hint, x + w - w * 0.2, y + px * 0.72, w * 0.36, px, *color);
+                let color = over_waves.map_or(*color, |over| over.readable(*color));
+                self.renderer.text_centered(pixmap, hint, x + w - w * 0.2, y + px * 0.72, w * 0.36, px, color);
             }
         }
 
+        let p = over_waves.as_ref().map_or(solid, |over| over.palette);
         // The emoji window: the grid painted flat into a clipped sheet at
         // the (fractional) scroll offset, then the scrollbar over it —
         // and the category rail beside it, its own scrollable surface.
         if self.pane_active.as_deref() == Some("emoji")
             && let Some(win) = self.emoji_window()
         {
+            let rail = self.emoji_rail();
+            if over_waves.is_some() {
+                // Emoji and titles are on the bare panel. Not on bare waves.
+                for ground in [Some(win), rail].into_iter().flatten() {
+                    self.renderer.fill_round_rect(pixmap, ground.x * f, ground.y * f, ground.w * f, ground.h * f, 6.0 * f, p.suggestion);
+                }
+            }
             self.paint_emoji(pixmap, win, f, &p);
-            if let Some(rail) = self.emoji_rail() {
+            if let Some(rail) = rail {
                 self.paint_rail(pixmap, rail, f, &p);
             }
             let max = self.emoji_max_scroll();
@@ -4834,6 +4865,7 @@ impl App {
         }
 
         self.paint_hidden_press(pixmap, f, p.accent);
+        let p = solid;
 
         // The key-press preview bubble: floats above the key, its bottom
         // edge overlapping the key's top. It can't leave the surface, so
@@ -4909,7 +4941,7 @@ impl App {
                         p.accent,
                     );
                 }
-                self.draw_icon(pixmap, glyph, x + cell * f * i as f32, y, cell * f, h, f, p.suggestion, color);
+                self.draw_icon(pixmap, glyph, x + cell * f * i as f32, y, cell * f, h, f, &p, p.suggestion, color);
             }
         }
 
@@ -5056,13 +5088,25 @@ impl App {
     }
 
     /// Vector icons for labels the UI font may not have. True if drawn.
+    /// `p` is the palette of what it is on;
     /// `bg` is what the button was painted with — the gear's hole needs it;
     /// `ink` is the label's colour, so an armed Shift's arrow matches.
     #[allow(clippy::too_many_arguments)]
-    fn draw_icon(&mut self, pixmap: &mut PixmapMut, label: &str, x: f32, y: f32, w: f32, h: f32, f: f32, bg: Rgba, ink: Rgba) -> bool {
+    fn draw_icon(
+        &mut self,
+        pixmap: &mut PixmapMut,
+        label: &str,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        f: f32,
+        p: &Palette,
+        bg: Rgba,
+        ink: Rgba,
+    ) -> bool {
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         let r = (w.min(h) * 0.18).max(4.0 * f);
-        let p = self.palette();
         let color = p.text;
         let dim = p.text_dim;
         match label {
@@ -6810,6 +6854,7 @@ impl OutputHandler for App {
                 self.drop_press();
             }
             self.wide.surface_gone();
+            self.waves.surface_gone();
             if let Some((surface, _)) = self.dock.take() {
                 surface.destroy();
             }
@@ -6841,6 +6886,7 @@ impl LayerShellHandler for App {
         self.pen_surface_gone();
         self.drop_fractional();
         self.wide.surface_gone();
+        self.waves.surface_gone();
         self.layer = None;
         self.panel_output = None;
         self.given_width = None;

@@ -29,7 +29,50 @@ pub struct Palette {
     /// Text on the other modifiers' colours. Apart from `on_accent`, so an
     /// accent that needs black text doesn't put it on Ctrl's red too.
     pub on_modifier: Rgba,
+    /// The waves behind the keys while the microphone listens.
+    pub waves: Ring,
 }
+
+/// A few colours that run into each other, the last into the first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ring {
+    colours: [Rgba; Ring::MOST],
+    count: usize,
+}
+
+impl Ring {
+    /// More would be too narrow to tell apart.
+    pub const MOST: usize = 8;
+
+    /// None if there are too many, or none.
+    pub const fn new(given: &[Rgba]) -> Option<Ring> {
+        if given.is_empty() || given.len() > Ring::MOST {
+            return None;
+        }
+        let mut ring = Ring { colours: [given[0]; Ring::MOST], count: given.len() };
+        let mut i = 0;
+        while i < given.len() {
+            ring.colours[i] = given[i];
+            i += 1;
+        }
+        Some(ring)
+    }
+
+    pub fn colours(&self) -> &[Rgba] {
+        &self.colours[..self.count]
+    }
+}
+
+pub const RAINBOW: Ring = Ring::new(&[
+    Rgba(255, 77, 94, 255),
+    Rgba(255, 159, 56, 255),
+    Rgba(250, 220, 70, 255),
+    Rgba(76, 217, 128, 255),
+    Rgba(56, 196, 250, 255),
+    Rgba(96, 120, 255, 255),
+    Rgba(200, 92, 246, 255),
+])
+.unwrap();
 
 pub const DARK: Palette = Palette {
     bg: Rgba(18, 22, 29, 255),
@@ -47,6 +90,7 @@ pub const DARK: Palette = Palette {
     suggestion: Rgba(30, 36, 47, 255),
     on_accent: Rgba(255, 255, 255, 255),
     on_modifier: Rgba(255, 255, 255, 255),
+    waves: RAINBOW,
 };
 
 pub const LIGHT: Palette = Palette {
@@ -65,6 +109,7 @@ pub const LIGHT: Palette = Palette {
     suggestion: Rgba(232, 236, 242, 255),
     on_accent: Rgba(255, 255, 255, 255),
     on_modifier: Rgba(255, 255, 255, 255),
+    waves: RAINBOW,
 };
 
 /// A built-in theme. Adding one takes an entry in `BUILT_IN`: the settings page
@@ -101,6 +146,7 @@ pub static BUILT_IN: &[Theme] = &[
             suggestion: Rgba(12, 12, 14, 255),
             on_accent: Rgba(0, 0, 0, 255),
             on_modifier: Rgba(0, 0, 0, 255),
+            waves: RAINBOW,
         },
     },
     // Every text at 7:1 or more, hints and dim text included.
@@ -123,6 +169,7 @@ pub static BUILT_IN: &[Theme] = &[
             suggestion: Rgba(24, 24, 24, 255),
             on_accent: Rgba(0, 0, 0, 255),
             on_modifier: Rgba(0, 0, 0, 255),
+            waves: RAINBOW,
         },
     },
     // Warm and light.
@@ -145,6 +192,7 @@ pub static BUILT_IN: &[Theme] = &[
             suggestion: Rgba(235, 222, 199, 255),
             on_accent: Rgba(255, 255, 255, 255),
             on_modifier: Rgba(255, 255, 255, 255),
+            waves: RAINBOW,
         },
     },
     // Pink and light.
@@ -167,6 +215,7 @@ pub static BUILT_IN: &[Theme] = &[
             suggestion: Rgba(247, 222, 229, 255),
             on_accent: Rgba(255, 255, 255, 255),
             on_modifier: Rgba(255, 255, 255, 255),
+            waves: RAINBOW,
         },
     },
     // Dark green.
@@ -189,6 +238,7 @@ pub static BUILT_IN: &[Theme] = &[
             suggestion: Rgba(20, 38, 29, 255),
             on_accent: Rgba(20, 24, 12, 255),
             on_modifier: Rgba(14, 24, 18, 255),
+            waves: RAINBOW,
         },
     },
     // Dark purple.
@@ -211,6 +261,7 @@ pub static BUILT_IN: &[Theme] = &[
             suggestion: Rgba(38, 25, 58, 255),
             on_accent: Rgba(36, 14, 34, 255),
             on_modifier: Rgba(30, 16, 42, 255),
+            waves: RAINBOW,
         },
     },
 ];
@@ -223,6 +274,9 @@ pub fn built_in(name: &str) -> Option<&'static Theme> {
 /// see that Shift is on, without changing a colour that already shows.
 const ACCENT_MIN: f32 = 1.5;
 
+/// How much of what is behind them keys may hide, the least first.
+const THINNEST: [f32; 7] = [0.66, 0.71, 0.76, 0.81, 0.86, 0.91, 0.96];
+
 impl Palette {
     /// This palette with the user's accent colour. One too close to the keys
     /// to be seen on them moves towards the text colour until it shows.
@@ -230,6 +284,54 @@ impl Palette {
         let shows = |c: Rgba| [self.key, self.key_special, self.suggestion].iter().all(|&under| contrast(c, under) >= ACCENT_MIN);
         let accent = (0..=20).map(|step| mix(accent, self.text, step as f32 / 20.0)).find(|&c| shows(c)).unwrap_or(self.text);
         Palette { accent, on_accent: readable(self.on_accent, accent), ..self }
+    }
+
+    /// This palette with keys, and a strip's colour, that let the waves behind
+    /// them through, as far as the text on them can bear it. `panel` is what the
+    /// waves are on: the desktop may show through that.
+    pub fn over_waves(self, panel: Rgba) -> OverWaves {
+        // Any desktop is between these two.
+        let bare = [Rgba(0, 0, 0, 255), Rgba(255, 255, 255, 255)].map(|desktop| mix(desktop, panel, f32::from(panel.3) / 255.0));
+        let behind = [self.waves.colours(), &bare].concat();
+        let looks = |fill: Rgba, alpha: f32| -> Vec<Rgba> { behind.iter().map(|&under| mix(under, fill, alpha)).collect() };
+        // A theme made for contrast keeps more of it.
+        let clear = reads_on(self.text_dim, &[self.key, self.key_special, self.suggestion], 7.0);
+        let enough = if clear { 7.0 } else { 4.5 };
+        let thin = |fill: Rgba| {
+            let least = contrast(self.text, fill).min(enough);
+            let alpha = THINNEST.into_iter().find(|&alpha| reads_on(self.text, &looks(fill, alpha), least)).unwrap_or(1.0);
+            (Rgba(fill.0, fill.1, fill.2, (alpha * 255.0) as u8), Look { solid: fill, looks: looks(fill, alpha) })
+        };
+        let ((key, on_key), (key_special, on_special), (suggestion, on_strip)) =
+            (thin(self.key), thin(self.key_special), thin(self.suggestion));
+        let mut over =
+            OverWaves { palette: Palette { key, key_special, suggestion, ..self }, fills: [on_key, on_special, on_strip], enough };
+        over.palette.text_dim = over.readable(self.text_dim);
+        over
+    }
+}
+
+/// The colours to use where the waves are behind the keys.
+pub struct OverWaves {
+    pub palette: Palette,
+    fills: [Look; 3],
+    /// A contrast that everybody can read. Text that has less without the
+    /// waves keeps what it has.
+    enough: f32,
+}
+
+/// How a key looks without the waves, and with whatever may be behind it.
+struct Look {
+    solid: Rgba,
+    looks: Vec<Rgba>,
+}
+
+impl OverWaves {
+    /// `colour`, for something small on a key: nearer to the text's if it would
+    /// be harder to read than without the waves.
+    pub fn readable(&self, colour: Rgba) -> Rgba {
+        let reads = |c: Rgba| self.fills.iter().all(|fill| reads_on(c, &fill.looks, contrast(colour, fill.solid).min(self.enough)));
+        (0..=20).map(|step| mix(colour, self.palette.text, step as f32 / 20.0)).find(|&c| reads(c)).unwrap_or(self.palette.text)
     }
 }
 
@@ -284,6 +386,7 @@ pub fn from_kde(scheme: &Scheme) -> Option<Palette> {
         suggestion: mix(bg, key, 0.35),
         on_accent,
         on_modifier: on_accent,
+        waves: RAINBOW,
     })
 }
 
@@ -583,6 +686,63 @@ mod tests {
         let navy = Rgba(0, 0, 128, 255);
         let p = LIGHT.with_accent(navy);
         assert_eq!((p.accent, p.on_accent), (navy, LIGHT.on_accent));
+    }
+
+    /// Everything on the keys over the waves reads as well as without them, or
+    /// at 4.5:1, at every opacity and on every desktop.
+    fn reads_over_waves(name: &str, p: &Palette) {
+        for opacity in [77, 224, 255] {
+            let panel = Rgba(p.bg.0, p.bg.1, p.bg.2, opacity);
+            let over = p.over_waves(panel);
+            let desktops = [Rgba(0, 0, 0, 255), Rgba(255, 255, 255, 255), Rgba(90, 110, 120, 255)];
+            let bare = desktops.map(|desktop| mix(desktop, p.bg, f32::from(opacity) / 255.0));
+            let behind = [p.waves.colours(), &bare].concat();
+            let colours = [
+                ("text", p.text, over.palette.text),
+                ("text_dim", p.text_dim, over.palette.text_dim),
+                ("command", p.command, over.readable(p.command)),
+                ("positive", p.positive, over.readable(p.positive)),
+            ];
+            let fills = [(p.key, over.palette.key), (p.key_special, over.palette.key_special), (p.suggestion, over.palette.suggestion)];
+            for (solid, fill) in fills {
+                for &under in &behind {
+                    let look = mix(under, solid, f32::from(fill.3) / 255.0);
+                    for (what, before, colour) in colours {
+                        let (reads, least) = (contrast(colour, look), contrast(before, solid).min(4.5));
+                        // The fill's alpha is rounded to a whole number.
+                        assert!(reads >= least - 0.05, "{name}, {what} at {opacity}: {reads}:1 on {under:?}, not {least}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn text_over_the_waves_can_be_read() {
+        for theme in BUILT_IN {
+            reads_over_waves(theme.name, &theme.palette);
+            let over = theme.palette.over_waves(theme.palette.bg).palette;
+            for fill in [over.key, over.key_special, over.suggestion] {
+                assert!(fill.3 < 255, "{}: nothing shows through", theme.name);
+            }
+        }
+        let clearest = built_in("high-contrast").unwrap().palette;
+        let over = clearest.over_waves(clearest.bg).palette;
+        for &wave in clearest.waves.colours() {
+            assert!(contrast(over.text, mix(wave, clearest.key, f32::from(over.key.3) / 255.0)) >= 6.95);
+        }
+        // Where nothing may show, the keys stay as they are.
+        let grey = Rgba(119, 119, 119, 255);
+        let hard = Palette { key: grey, waves: Ring::new(&[Rgba(255, 255, 255, 255)]).unwrap(), ..DARK };
+        assert_eq!(hard.over_waves(hard.bg).palette.key, grey);
+    }
+
+    #[test]
+    fn so_it_can_in_a_theme_from_elsewhere() {
+        reads_over_waves("Breeze Dark", &from_kde(&breeze_dark()).unwrap());
+        let file = "base = light\npanel = #fdf6e3\nkey = #eee8d5\ntext = #586e75\ndim_text = #93a1a1\nwaves = #000000, #ffffff, #268bd2\n";
+        let mine = crate::theme_file::parse(file, DARK, |line, why| panic!("{line}: {why}"));
+        reads_over_waves("a theme file", &mine.palette);
     }
 
     #[test]

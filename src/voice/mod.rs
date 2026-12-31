@@ -25,6 +25,7 @@ mod worker;
 pub use dictation::{Dictation, Order, Strip};
 pub use engine::{engines, find};
 pub use fetch::Fetch;
+pub use levels::shown;
 pub use link::Link;
 pub use store::{Store, delete, size};
 pub use wire::{Asked, Said};

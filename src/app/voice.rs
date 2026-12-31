@@ -200,6 +200,9 @@ impl App {
                     self.drop_speech();
                     return;
                 }
+                if let voice::Said::Level(level) = said {
+                    self.show_level(voice::shown(level));
+                }
                 let orders = self.speech.dictation.said(said, Instant::now());
                 if !orders.is_empty() {
                     self.obey_dictation(orders);

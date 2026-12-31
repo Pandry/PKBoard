@@ -5,7 +5,7 @@
 //! Finding the files is up to `themes`.
 
 use crate::render::Rgba;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, Ring};
 
 /// A title longer than this doesn't fit the settings page's list.
 const TITLE_CHARS: usize = 60;
@@ -47,6 +47,10 @@ const KEYS: [Key; 15] = [
     key("modifier_text", "Text on active Ctrl, Super, Alt and Fn", |p| &mut p.on_modifier),
 ];
 
+/// The one key with more than one colour.
+const WAVES: &str = "waves";
+const ABOUT_WAVES: &str = "The waves behind the keys while the microphone listens: 1 to 8 colors";
+
 /// Read a theme. `base` is what it builds on unless it names another built-in.
 /// `complain` gets the number of each line that can't be used, and why; the
 /// other lines still count.
@@ -54,6 +58,7 @@ pub fn parse(text: &str, base: Palette, mut complain: impl FnMut(usize, &str)) -
     let mut title = None;
     let mut base = base;
     let mut colours: Vec<(&Key, Rgba)> = Vec::new();
+    let mut waves = None;
     for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -76,6 +81,11 @@ pub fn parse(text: &str, base: Palette, mut complain: impl FnMut(usize, &str)) -
                 Some(colour) => colours.push((key, colour)),
                 None => complain(i + 1, "expected a colour like #3d7bd9"),
             }
+        } else if name == WAVES {
+            match ring(value) {
+                Some(ring) => waves = Some(ring),
+                None => complain(i + 1, "expected 1 to 8 colours like #ff4d5e, #4cd980"),
+            }
         } else {
             complain(i + 1, "there is no such key");
         }
@@ -84,6 +94,7 @@ pub fn parse(text: &str, base: Palette, mut complain: impl FnMut(usize, &str)) -
     for (key, colour) in &colours {
         *(key.field)(&mut palette) = *colour;
     }
+    palette.waves = waves.unwrap_or(palette.waves);
     let given = |name: &str| colours.iter().any(|(key, _)| key.name == name);
     ThemeFile { title, palette: fit_text(palette, &base, given) }
 }
@@ -93,6 +104,26 @@ fn word(value: &str) -> Option<&str> {
     let (word, rest) = value.split_once(char::is_whitespace).unwrap_or((value, ""));
     let rest = rest.trim_start();
     (rest.is_empty() || rest.starts_with('#')).then_some(word)
+}
+
+/// Colours with commas or spaces between them, and maybe a comment after, as
+/// `word` has it: `#112233, #445566 #like this`.
+fn ring(value: &str) -> Option<Ring> {
+    let between = |c: char| c == ',' || c.is_whitespace();
+    let (mut colours, mut rest) = (Vec::new(), value);
+    while let Some(start) = rest.find(|c| !between(c)) {
+        let (gap, there) = rest.split_at(start);
+        let (word, after) = there.split_at(there.find(between).unwrap_or(there.len()));
+        // After a comma it is a colour with a mistake.
+        let comment = word == "#" || (word.starts_with('#') && !gap.contains(','));
+        match theme::parse_hex(word) {
+            Some(colour) => colours.push(colour),
+            None if comment && !colours.is_empty() => break,
+            None => return None,
+        }
+        rest = after;
+    }
+    Ring::new(&colours)
 }
 
 fn clean_title(value: &str) -> Option<String> {
@@ -161,7 +192,12 @@ pub fn example() -> String {
     for key in &KEYS {
         text += &format!("\n# {}.\n{} = {}\n", key.about, key.name, theme::hex(*(key.field)(&mut palette)));
     }
+    text += &format!("\n# {ABOUT_WAVES}.\n{WAVES} = {}\n", list(&theme::DARK.waves));
     text
+}
+
+fn list(ring: &Ring) -> String {
+    ring.colours().iter().map(|&colour| theme::hex(colour)).collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]
@@ -207,7 +243,27 @@ mod tests {
         suggestion: BLACK,
         on_accent: BLACK,
         on_modifier: BLACK,
+        waves: Ring::new(&[BLACK]).unwrap(),
     };
+
+    #[test]
+    fn waves_take_one_to_eight_colours() {
+        let of = |text: &str| {
+            let (file, bad) = read(&format!("waves = {text}"));
+            (list(&file.palette.waves), bad.len())
+        };
+        assert_eq!(of("#102030"), ("#102030".into(), 0));
+        assert_eq!(of("#102030,#405060   #708090  # blues"), ("#102030, #405060, #708090".into(), 0));
+        for comment in ["#blues", "#blues, #reds", "# #405060", "#4050"] {
+            assert_eq!(of(&format!("#102030 {comment}")), ("#102030".into(), 0), "{comment}");
+        }
+        let eight = ["#102030"; 8].join(", ");
+        assert_eq!(of(&eight), (eight.clone(), 0));
+        // A mistake costs the line: the rainbow stays.
+        for wrong in ["", ",", "red", "#102030 red", "#102030, #4050", "# #102030", &format!("{eight}, #102030")] {
+            assert_eq!(of(wrong), (list(&DARK.waves), 1), "{wrong}");
+        }
+    }
 
     #[test]
     fn what_is_left_out_comes_from_the_base() {
@@ -348,5 +404,6 @@ mod tests {
             let row = format!("| `{}` | {} | `{}` |", key.name, key.about, theme::hex(*(key.field)(&mut dark)));
             assert!(readme.contains(&row), "README.md lacks {row}");
         }
+        assert!(readme.contains(&format!("| `{WAVES}` | {ABOUT_WAVES} | a rainbow |")));
     }
 }

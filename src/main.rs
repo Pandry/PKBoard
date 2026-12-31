@@ -41,6 +41,7 @@ mod uinput;
 mod upgrade;
 mod vocabulary;
 mod voice;
+mod waves;
 mod wide_drag;
 mod word_files;
 mod word_menu;

@@ -64,15 +64,22 @@ struct Plain {
     _pool: SlotPool,
 }
 
-struct Piece {
-    subsurface: WlSubsurface,
-    surface: wl_surface::WlSurface,
+pub(super) struct Piece {
+    pub subsurface: WlSubsurface,
+    pub surface: wl_surface::WlSurface,
     viewport: WpViewport,
     at: Option<Tile>,
 }
 
 impl Piece {
-    fn put(&mut self, tile: Tile) {
+    /// Whoever shows a buffer of a pool this way has to keep it from being
+    /// drawn on.
+    fn show(&self, buffer: &WlBuffer) {
+        self.surface.attach(Some(buffer), 0, 0);
+        self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+    }
+
+    pub(super) fn put(&mut self, tile: Tile) {
         if self.at.replace(tile) != Some(tile) {
             self.subsurface.set_position(tile.x, tile.y);
             self.viewport.set_destination(tile.w, tile.h);
@@ -236,6 +243,7 @@ impl App {
             if self.wide.subcompositor.is_none() || self.viewporter.is_none() {
                 return false;
             }
+            self.put_waves_away();
             if self.dirty {
                 // Else the picture could have a key lit that is let go by now.
                 self.draw();
@@ -273,7 +281,13 @@ impl App {
         // The first piece is the lowest.
         let backdrop = if self.docked() && self.wide.size.is_some() { self.new_backdrop() } else { None };
         let tiles = self.key_tiles();
-        let new = |tile: &Tile| self.new_piece(board.buffer.wl_buffer(), Some(tile.source(f64::from(board.scale), board.size)));
+        let new = |tile: &Tile| {
+            let piece = self.new_piece()?;
+            let (x, y, w, h) = tile.source(f64::from(board.scale), board.size);
+            piece.viewport.set_source(x, y, w, h);
+            piece.show(board.buffer.wl_buffer());
+            Some(piece)
+        };
         let Some(pieces) = tiles.iter().map(new).collect() else { return Err(board) };
         Ok(Picture { backdrop, pieces, tiles, from: self.split_place(self.output_size()), empty: None, board })
     }
@@ -288,7 +302,9 @@ impl App {
 
     fn new_backdrop(&self) -> Option<(Piece, Plain)> {
         let color = self.plain(1, 1, self.dock_color())?;
-        Some((self.new_piece(color.buffer.wl_buffer(), None)?, color))
+        let piece = self.new_piece()?;
+        piece.show(color.buffer.wl_buffer());
+        Some((piece, color))
     }
 
     fn dock_color(&self) -> Rgba {
@@ -296,19 +312,15 @@ impl App {
         Rgba(bg.0, bg.1, bg.2, 255)
     }
 
-    fn new_piece(&self, buffer: &WlBuffer, source: Option<(f64, f64, f64, f64)>) -> Option<Piece> {
+    /// A subsurface of the keyboard, above it and still without a picture.
+    pub(super) fn new_piece(&self) -> Option<Piece> {
         let (parent, viewporter) = (self.surface()?, self.viewporter.as_ref()?);
         let (subsurface, surface) = self.wide.subcompositor.as_ref()?.create_subsurface(parent, &self.qh);
         let viewport = viewporter.get_viewport(&surface, &self.qh, ProtocolData);
-        if let Some((x, y, w, h)) = source {
-            viewport.set_source(x, y, w, h);
-        }
-        // The press that drags stays the keyboard's, and so do its positions.
+        // Every press stays the keyboard's, and so do its positions.
         let nothing = self.compositor.wl_compositor().create_region(&self.qh, ProtocolData);
         surface.set_input_region(Some(&nothing));
         nothing.destroy();
-        surface.attach(Some(buffer), 0, 0);
-        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         Some(Piece { subsurface, surface, viewport, at: None })
     }
 
@@ -395,6 +407,7 @@ impl App {
     /// forgotten; moves stay where they got to.
     pub(super) fn end_wide_drag(&mut self) {
         (self.wide.size, self.wide.moved) = (None, false);
+        self.bring_waves_back();
         if self.wide.settling() {
             return;
         }

@@ -86,6 +86,13 @@ impl Renderer {
         pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
+    /// Make these pixels fully see-through again.
+    pub fn clear_rect(&self, pixmap: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32) {
+        let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w, h) else { return };
+        let paint = Paint { blend_mode: tiny_skia::BlendMode::Clear, anti_alias: false, ..Paint::default() };
+        pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+    }
+
     #[allow(clippy::too_many_arguments)] // drawing primitives: a rect is four numbers
     pub fn stroke_round_rect(&self, pixmap: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, color: Rgba) {
         let Some(path) = round_rect(x, y, w, h, r) else { return };

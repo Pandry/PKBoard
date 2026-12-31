@@ -476,7 +476,14 @@ class Display:
         elif kind == "org_kde_kwin_fake_input" and op == 10:
             self.events.append(("key", args[0], args[1]))
 
+    def end_piece_frames(self):
+        for piece in self.pieces.values():
+            for callback in piece.pop("frames", []):
+                self.send(callback, 0, 200)
+                self.send(1, 1, callback)
+
     def end_frame(self):
+        self.end_piece_frames()
         for callback in self.waiting:
             self.send(callback, 0, 200)
             self.send(1, 1, callback)
@@ -512,8 +519,23 @@ class Display:
             self.send(1, 1, obj)
         elif kind == "subsurface" and op == 1:
             piece["next"] = struct.unpack("=2i", body)
+        elif kind == "subsurface" and op == 3:
+            piece["below"] = True
+        elif kind == "subsurface" and op == 5:
+            piece["alone"] = True
         elif kind == "piece" and op == 1:
-            piece["buffer"] = args[0]
+            # On its own it changes with its own commit, else with the
+            # keyboard's.
+            piece["coming" if piece.get("alone") else "buffer"] = args[0]
+        elif kind == "piece" and op == 3:
+            piece.setdefault("frames", []).append(args[0])
+        elif kind == "piece" and op == 6 and piece.get("alone"):
+            if "coming" in piece:
+                piece["buffer"] = piece.pop("coming")
+                piece["shown"] = piece.get("shown", 0) + 1
+                self.release_buffers()
+            if not self.slow:
+                self.end_piece_frames()
         elif kind == "piece" and op == 5:
             piece["region"] = self.regions.get(args[0])
 
@@ -6039,6 +6061,10 @@ sys.exit(56 if net == "breaks" else 0)
             check(f"Nothing is learned from speech, {source}", [name for name in ["learned.txt", "learned_next.txt", "learned_phrases.txt"] if learned.get(name)], [])
             check(f"Its helpers are gone, {source}", t.zombies(), 0)
 
+    def emoji(home):
+        speaker()(home)
+        (home / ".local/share/pkboard/emoji").symlink_to(Path(__file__).resolve().parent.parent / "assets/emoji")
+
     # Keys come after what was said before them, and typing never stops it.
     with spoken() as t:
         listen(t)
@@ -6251,9 +6277,219 @@ sys.exit(56 if net == "breaks" else 0)
             time.sleep(0.05)
         check("The microphone goes off when the keyboard is killed", recording(t), False)
 
-    def emoji(home):
+    # The waves behind the keys: small pictures below the keyboard, which move
+    # without it being drawn again.
+    def waves(t):
+        """Their pictures now, without what they show of the panel."""
+        shown = []
+        for piece in t.pieces.values():
+            fd, off, w, h, stride = t.buffers[piece["buffer"]]
+            image = os.pread(fd, h * stride, off)
+            panel = image[:4]
+            shown.append([i // 4 for i in range(0, len(image), 4) if image[i : i + 4] != panel])
+        return shown
+
+    def count(t):
+        return [piece.get("shown", 0) for piece in t.pieces.values()]
+
+    screen = dict(screen=(2048, 1280), panel=True, scale=1.25)
+    dock = dict(hidden=True, kwin=True, **screen)
+    for name, config, kw, boxes in [
+        ("dock", "mode = docked\n", dock, [(0, 0, 2048, 343)]),
+        ("floating keyboard", "", {}, [(4, 4, 928, 335)]),
+        ("floating split", "split = true\n", screen, [(4, 4, 492, 335), (1552, 4, 492, 335)]),
+    ]:
+        with spoken(config, **kw) as t:
+            t.focus("oh ")
+            t.until(t.shown)
+            before = waves(t)
+            t.click("voice")
+            strip_says(t, "Speak now")
+            t.until(lambda: t.pieces and min(count(t)) > 3)
+            check(f"Waves show that the {name} listens", (before, t.boxes()), ([], boxes))
+            check(
+                f"... below it, and they let every press through: {name}",
+                {(piece.get("below"), str(piece["region"])) for piece in t.pieces.values()},
+                {(True, "[]")},
+            )
+            t.run(0.6)
+            drawn, frames, start = t.commits, count(t), time.monotonic()
+            t.run(1)
+            took = time.monotonic() - start
+            moved = min(b - a for a, b in zip(frames, count(t))) / took
+            check(f"They move about thirty times a second, and the keyboard isn't drawn for it: {name}", (15 < moved < 32, t.commits - drawn), (True, 0))
+            t.click("voice")
+            t.until(lambda: not t.pieces)
+            check(f"They go when it stops listening: {name}", t.boxes(), [])
+
+    with spoken(prepare=speaker(microphone="muted")) as t:
+        t.focus("oh ")
+        t.click("voice")
+        strip_says(t, "Nothing to hear. Is the microphone muted?")
+        rows = {i // (t.buffers[p["buffer"]][2]) for p, wave in zip(t.pieces.values(), waves(t)) for i in wave}
+        check("A muted microphone leaves a flat line", 0 < len(rows) <= 6, True)
+        t.run(1)
+        frames = count(t)
+        t.run(1.5)
+        rested = count(t)[0] - frames[0]
+        check("It is hardly ever drawn again while nothing changes", rested <= 5, True)
+        t.slow = True
+        t.run(0.8)
+        frames = count(t)
+        t.run(1)
+        check("Waves that nobody sees aren't drawn", count(t), frames)
+        t.slow = False
+        t.end_frame()
+        t.until(lambda: count(t) != frames)
+        check("... until somebody does again", count(t) != frames, True)
+        t.focus("", purpose=8)
+        t.until(lambda: not t.pieces, 1)
+        check("They are gone in a password field", t.boxes(), [])
+
+    with spoken() as t:
+        (t.home / "loud").write_text("0")
+        listen(t)
+        t.until(lambda: t.pieces)
+        t.run(2)
+        flat, frames = len(waves(t)[0]), count(t)[0]
+        (t.home / "loud").write_text("9000")
+        t.run(0.5)
+        check("Waves that rest are back as soon as there is a sound", (len(waves(t)[0]) > 5 * flat, count(t)[0] - frames > 5), (True, True))
+
+    def alphas(t, x, y, w, h):
+        """How solid the keyboard's own picture is there, in parts of its size."""
+        fw, fh, stride, image = t.image
+        rows = range(int(y * fh), int((y + h) * fh))
+        return [a for row in rows for a in image[row * stride + int(x * fw) * 4 + 3 : row * stride + int((x + w) * fw) * 4 + 3 : 4]]
+
+    # Only the keys between the strip and the bottom row let the waves through.
+    wide = "width = 1000\nheight = 343\nopacity = 1\n"
+    for title, key in [("the alternates of a key", "e"), ("the layouts", "move"), ("the languages", "globe")]:
+        with spoken(wide, layouts=2) as t:
+            listen(t)
+            t.until(lambda: t.pieces)
+            hold(t, key)
+            before = t.image[3]
+            t.run(0.8)
+            after = t.image[3]
+            opened = [after[i + 3] for i in range(0, len(after), 4) if after[i : i + 4] != before[i : i + 4]]
+            # All but the soft edges of its corners, and the key that was pressed.
+            solid = opened.count(255) / max(len(opened), 1)
+            check(f"Nothing shows through what opens above them: {title}", (len(opened) > 3000, solid > 0.8), (True, True))
+    with spoken(wide + "handwriting = true\n", prepare=emoji) as t:
+        t.focus("oh ")
+        t.click("emoji")
+        t.click("voice")
+        strip_says(t, "Speak now")
+        t.until(lambda: t.pieces)
+        ground = alphas(t, 0.2, 0.3, 0.5, 0.5)
+        check("Emoji and their titles have a ground there", 150 < min(ground) < 255, True)
+        t.click("handwriting")
+        t.run(0.3)
+        area = alphas(t, 0.3, 0.3, 0.4, 0.2)
+        check("Waves show behind the writing area, too", (min(area) > 150, min(area) < 255), (True, True))
+
+    # What the waves hardly ever reach looks as it always does.
+    def looks(t, targets):
+        """The middles of these keys."""
+        w, h, stride, image = t.image
+        scale = w / 1000
+        rows = lambda x, y: [image[row * stride + int((x - 10) * scale) * 4 : row * stride + int((x + 10) * scale) * 4] for row in range(int((y - 10) * scale), int((y + 10) * scale))]
+        return {name: rows(*t.hits()[name]) for name in targets}
+
+    for theme in ("dark", "light"):
+        with spoken(wide + f"theme = {theme}\nhandwriting = true\n") as t:
+            t.focus("oh ")
+            strip_says(t, ready)
+            outside = ["move", "handwriting", "emoji", "numpad", "clipboard", "gear", "hide", "esc", "space", "globe"]
+            t.point(0, 0)
+            t.run(0.3)
+            before = looks(t, [*outside, "g"])
+            listen(t)
+            t.until(lambda: t.pieces)
+            t.run(0.3)
+            after = looks(t, before)
+            check(f"Only the keys the waves pass change while it listens: {theme}", [name for name in before if before[name] != after[name]], ["g"])
+
+    # Waves at rest are seldom drawn, but never in colours that are gone.
+    with spoken("") as t:
+        (t.home / "loud").write_text("0")
+        listen(t)
+        t.until(lambda: t.pieces)
+        t.run(2)
+        for what, change in [("theme", "theme = light\n"), ("opacity", "theme = light\nopacity = 0.4\n")]:
+            corner = lambda: next(os.pread(fd, 4, off) for piece in t.pieces.values() for fd, off, *_ in [t.buffers[piece["buffer"]]])
+            old, drawn = corner(), t.commits
+            (t.home / ".config/pkboard/config").write_text("auto_caps = false\n" + change + aloud)
+            t.command("--reload")
+            t.until(lambda: t.commits > drawn)
+            at_once = corner()
+            t.run(0.8)
+            check(f"Resting waves change along with the keyboard: {what}", (at_once != old, at_once == corner()), (True, True))
+
+    # They follow the keys to wherever those go.
+    with spoken("mode = floating\nsplit = true\n", **screen) as t:
+        listen(t)
+        t.until(lambda: t.pieces)
+        # Long enough that nothing else has it drawn again.
+        t.run(0.9)
+        t.resize_screen(1500, 900)
+        t.run(0.3)
+        wide_now = t.geometries[-1][0]
+        check("Both halves keep their waves on another screen", ([x + w for x, _, w, _ in t.boxes()][1:], wide_now < 2048), ([wide_now - 4], True))
+    with spoken("mode = floating\n", **screen) as t:
+        listen(t)
+        t.until(lambda: t.pieces)
+        t.run(0.9)
+        (t.home / ".config/pkboard/config").write_text("auto_caps = false\nmode = floating\nsplit = true\n" + aloud)
+        t.command("--reload")
+        t.run(0.15)
+        check("... and get them when it is split", len(t.boxes()), 2)
+    with spoken("mode = floating\nwidth = 936\nheight = 343\n", **screen) as t:
+        listen(t)
+        t.until(lambda: t.pieces)
+        there = set(t.pieces)
+        drag, let_go = grab(t, "mouse", "resize")
+        sizes = []
+        for step in range(1, 6):
+            drag(20 * step, 10 * step)
+            t.send("layer", 0, step + 1, *t.size)
+            t.run(0.05)
+            w, h = t.image[:2]
+            sizes.append((t.boxes(), (round(w / 1.25), round(h / 1.25))))
+        let_go()
+        fits = all(boxes == [(4, 4, w - 8, h - 8)] for boxes, (w, h) in sizes)
+        check("Resizing the keyboard only resizes them", (fits, set(t.pieces) == there, len({str(size) for _, size in sizes}) > 1), (True, True, True))
+
+    def unanimated(home):
         speaker()(home)
-        (home / ".local/share/pkboard/emoji").symlink_to(Path(__file__).resolve().parent.parent / "assets/emoji")
+        (home / ".config").mkdir(exist_ok=True)
+        (home / ".config/kdeglobals").write_text("[KDE]\nAnimationDurationFactor=0\n")
+
+    with spoken(prepare=unanimated) as t:
+        listen(t)
+        t.until(lambda: t.pieces and min(count(t)) > 6)
+        # The recorder makes the same noise all the time.
+        t.run(1)
+        frames, shape = count(t), waves(t)
+        t.run(1)
+        check("Without KDE's animations they stand still, and only show how loud it is", (waves(t) == shape, 3 < count(t)[0] - frames[0] < 10), (True, True))
+
+    with spoken("mode = docked\n", **dock) as t:
+        t.focus("oh ")
+        t.until(t.shown)
+        t.click("voice")
+        strip_says(t, "Speak now")
+        t.until(lambda: t.pieces)
+        drag, let_go = grab(t, "touch", "resize")
+        drag(-30, -60)
+        drag(-60, -120)
+        t.run(0.1)
+        whole = t.buffers[t.board][2:4]
+        check("Dragging takes the keys along, not the waves", ([bool(p.get("below")) for p in t.pieces.values()], whole), ([False, False], (1, 1)))
+        let_go()
+        t.until(lambda: any(p.get("below") for p in t.pieces.values()))
+        check("... which come back at the new size, still listening", (t.boxes(), strip(t)), ([(0, 0, 2048, 463)], "Speak now"))
 
     with spoken(prepare=emoji) as t:
         listen(t)

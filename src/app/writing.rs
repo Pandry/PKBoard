@@ -319,8 +319,7 @@ impl App {
     }
 
     /// The area to write on, `(x, y, w, h)` in pixels, `f` to a logical one.
-    pub(super) fn paint_writing(&mut self, pixmap: &mut PixmapMut, (x, y, w, h): (f32, f32, f32, f32), f: f32, font_px: f32) {
-        let p = self.palette();
+    pub(super) fn paint_writing(&mut self, pixmap: &mut PixmapMut, (x, y, w, h): (f32, f32, f32, f32), f: f32, font_px: f32, p: &Palette) {
         let radius = 6.0 * f;
         self.renderer.fill_round_rect(pixmap, x, y, w, h, radius, p.key);
         let line = y + h * 0.7;

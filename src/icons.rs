@@ -145,18 +145,7 @@ fn theme_dir(name: &str) -> Option<String> {
 /// The [Icons] Theme= line from kdeglobals, if the user picked one;
 /// otherwise the spec search still finds hicolor/breeze by inheritance.
 fn kde_icon_theme() -> Option<String> {
-    let path = std::env::var("HOME").ok().map(|home| format!("{home}/.config/kdeglobals"))?;
-    let text = std::fs::read_to_string(path).ok()?;
-    let mut in_icons = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_icons = line == "[Icons]";
-        } else if in_icons && let Some(theme) = line.strip_prefix("Theme=") {
-            return Some(theme.trim().to_string());
-        }
-    }
-    None
+    crate::kde::global("[Icons]", "Theme")
 }
 
 /// The launcher applets' configured icons: `icon=` under each

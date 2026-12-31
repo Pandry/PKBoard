@@ -8,6 +8,34 @@ use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use crate::Msg;
 use crate::theme::{self, Scheme};
 
+/// A value the user set in kdeglobals. `group` has its brackets.
+pub fn global(group: &str, key: &str) -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    let text = std::fs::read_to_string(format!("{home}/.config/kdeglobals")).ok()?;
+    value_in(&text, group, key)
+}
+
+fn value_in(text: &str, group: &str, key: &str) -> Option<String> {
+    let mut inside = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == group;
+        } else if inside
+            && let Some((name, value)) = line.split_once('=')
+            && name.trim_end() == key
+        {
+            return Some(value.trim().to_string());
+        }
+    }
+    None
+}
+
+/// Whether things may move on their own: not with KDE's animations on Instant.
+pub fn animates() -> bool {
+    let factor = global("[KDE]", "AnimationDurationFactor").and_then(|value| value.parse::<f64>().ok());
+    factor.is_none_or(|factor| factor > 0.0)
+}
+
 /// The portal exposes kdeglobals' colour groups as these namespaces.
 const COLORS_PREFIX: &str = "org.kde.kdeglobals.Colors:";
 
@@ -634,6 +662,14 @@ pub fn spawn_app(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::settings_plugin_root;
+
+    #[test]
+    fn values_count_in_their_group_only() {
+        let text = "[KDE]\nAnimationDurationFactor=0\n[Icons]\nTheme = breeze \n[KDE][x]\nOther=1\n";
+        assert_eq!(super::value_in(text, "[KDE]", "AnimationDurationFactor").as_deref(), Some("0"));
+        assert_eq!(super::value_in(text, "[Icons]", "Theme").as_deref(), Some("breeze"));
+        assert_eq!((super::value_in(text, "[KDE]", "Theme"), super::value_in(text, "[KDE]", "Other")), (None, None));
+    }
 
     #[test]
     fn the_settings_page_is_found_in_lib_and_lib64() {
