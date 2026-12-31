@@ -76,6 +76,7 @@ use crate::language::{self, Language};
 use crate::language_menu::LanguageMenu;
 use crate::layout::{self, Action, Key, Kind, Rect, SUGGESTION_SLOTS, Target};
 use crate::modifiers::Latch;
+use crate::opening::{Opening, Tap};
 use crate::personal::{Around, Familiar, PersonalWords, Typed};
 use crate::predict::{self, Predictor};
 use crate::render::{Renderer, Rgba, rgba_to_argb};
@@ -221,9 +222,6 @@ struct TutorialLayout {
     next: Rect,
 }
 
-/// KWin's VirtualKeyboard show policy: 0 never, 1 non-mouse input
-/// (touch, tablet, stylus), 2 any input.
-const VKB_MODE_NEVER: i32 = 0;
 /// The most of the screen's height the keyboard takes on the lock screen.
 const LOCK_SCREEN_HEIGHT: f32 = 0.33;
 const MIN_W: u32 = 420;
@@ -555,11 +553,8 @@ pub struct App {
     tx: Sender<Msg>,
     /// KDE's tablet mode, last reported (no TabletModeManager → false).
     tablet_mode: bool,
-    /// Whether KWin's virtual keyboard is being asked to show.
-    vkb_visible: bool,
-    /// Shown because KWin asked for the virtual keyboard itself (its
-    /// Virtual Keyboard button or forceActivate): hidden when that goes.
-    vkb_shown: bool,
+    /// KWin runs us as its input method, so we hear of text fields.
+    hears_fields: bool,
     /// Activates so far: ties a willShowOnActive answer to its focus.
     activate_serial: u64,
     /// The Activate whose willShowOnActive answer we're waiting for.
@@ -669,7 +664,7 @@ pub struct App {
     config: Config,
     /// The click and rumble on each key press.
     feedback: Feedback,
-    tray: Option<ksni::blocking::Handle<tray::Tray>>,
+    tray: Option<tray::Icon>,
     renderer: Renderer,
     hits: Vec<(Rect, Target)>,
     /// The split's panels, and their height, that the surface's input
@@ -900,7 +895,7 @@ impl Dispatch2<ZwpInputMethodContextV1, App> for ImContextData {
                 // can't open the keyboard — treat the purpose itself as the
                 // request and let auto-show's gates decide. (v1 purpose
                 // numbering: 9/10/11 are date, time, datetime.)
-                if matches!(purpose, 9..=11) && !app.locked() && !app.shown() && app.sink.in_field() && app.auto_show_allowed() {
+                if matches!(purpose, 9..=11) && !app.locked() && !app.shown() && app.sink.in_field() && app.opening().for_field(false) {
                     app.will_show_pending = None;
                     app.will_show = Some(true);
                     app.queue_auto_show();
@@ -1034,7 +1029,6 @@ pub fn run(mode: Mode) -> End {
             kde::watch_screen_lock(tx.clone());
             if input_panel.is_some() {
                 kde::watch_tablet_mode(tx.clone());
-                kde::watch_virtual_keyboard(tx.clone());
             }
             Config::load()
         }
@@ -1050,6 +1044,9 @@ pub fn run(mode: Mode) -> End {
         y: config.y.max(0),
         ..config
     };
+    let hears_fields = input_method.is_some();
+    let opening = Opening::new(&config, hears_fields, false);
+    let config = Config { start_visible: opening.at_start(config.start_visible), ..config };
     if keyboard {
         // Earlier versions left these readable by other users.
         for name in ["learned.txt", "learned_next.txt", "emoji-recent.txt", "personal.txt"] {
@@ -1065,7 +1062,11 @@ pub fn run(mode: Mode) -> End {
     let personal = PersonalWords::load((keyboard && !crate::config::greeter()).then(|| data_dir().join("personal.txt")));
     predictor.set_personal(personal.words());
     // No tray on the login screen: its menu opens other programs.
-    let tray = if keyboard && !crate::config::greeter() { tray::spawn(tx.clone(), &config) } else { None };
+    let tray = if keyboard && !crate::config::greeter() {
+        tray::spawn(tx.clone(), tray::State { visible: config.start_visible, opening })
+    } else {
+        None
+    };
     let feedback = if keyboard {
         Feedback::new(config.key_sound, config.key_sound_volume, config.key_vibrate, config.key_vibrate_ms)
     } else {
@@ -1157,8 +1158,7 @@ pub fn run(mode: Mode) -> End {
         clipboard_held: false,
         tx: tx.clone(),
         tablet_mode: false,
-        vkb_visible: false,
-        vkb_shown: false,
+        hears_fields,
         activate_serial: 0,
         will_show_pending: None,
         will_show_answer: None,
@@ -1351,6 +1351,16 @@ impl App {
                 }
             }
             Msg::Show => self.show(),
+            Msg::ShowAgain { off } => {
+                if off || !self.opening().is_off() {
+                    self.show();
+                }
+            }
+            Msg::TrayTap => match self.opening().tap() {
+                Tap::Switch => self.switch_opening(),
+                Tap::ShowOrHide => self.handle_msg(Msg::Toggle),
+            },
+            Msg::SwitchOpening => self.switch_opening(),
             Msg::Hide => self.hide(),
             Msg::Tutorial => {
                 // The settings page's Replay button. Hidden: the show's
@@ -1411,30 +1421,13 @@ impl App {
             }
             Msg::TabletMode(on) => {
                 self.tablet_mode = on;
-                if !self.auto_show_allowed() {
+                if !self.opening().for_field(false) {
                     self.cancel_auto_hide();
                     self.cancel_auto_show();
                 }
+                self.update_tray();
             }
-            Msg::VkbState { mode, visible } => {
-                let was = self.vkb_visible;
-                self.vkb_visible = visible;
-                if visible && !was && !self.locked() && !self.shown() && mode != VKB_MODE_NEVER {
-                    // KWin asked for the virtual keyboard itself (its
-                    // Virtual Keyboard button, or a forceActivate call):
-                    // an explicit request, so show whatever auto-show says.
-                    let start_visible = self.config.start_visible;
-                    self.show();
-                    self.config.start_visible = start_visible;
-                    self.vkb_shown = true;
-                } else if !visible && was && self.vkb_shown {
-                    self.vkb_shown = false;
-                    let start_visible = self.config.start_visible;
-                    self.hide();
-                    self.config.start_visible = start_visible;
-                }
-            }
-            Msg::WillShowOnActive { serial, show, supports_text } => {
+            Msg::WillShowOnActive { serial, show, supports_text, kwin_search } => {
                 if self.will_show_pending == Some(serial) {
                     self.will_show_pending = None;
                     self.will_show_answer = show;
@@ -1449,9 +1442,13 @@ impl App {
                     // a forceActivate — which shows regardless of mode or
                     // auto-show, the way KWin shows an input-panel surface.
                     let explicit = supports_text == Some(false);
+                    // Not quite always: KWin looks when a window gets focus,
+                    // so it says this too of a program that first asks for
+                    // text input later (GTK), and with its own search fields.
+                    let on_purpose = self.sink.in_stand_in() && !kwin_search;
                     dlog(format!("will-show: show={show:?} supports={supports_text:?} explicit={explicit}"));
                     self.will_show = Some(if explicit || matches!(self.field_purpose, 9..=11) { true } else { show.unwrap_or(true) });
-                    if explicit && !self.shown() && !self.locked() {
+                    if explicit && self.opening().without_text_client(on_purpose) && !self.shown() && !self.locked() {
                         // The matching deactivate hides it again, like an
                         // auto-shown keyboard on field loss.
                         let start_visible = self.config.start_visible;
@@ -1467,7 +1464,7 @@ impl App {
                         let start_visible = self.config.start_visible;
                         self.hide();
                         self.config.start_visible = start_visible;
-                    } else if self.will_show == Some(true) && self.tablet_gate() && (show == Some(true) || self.config.auto_show) {
+                    } else if self.will_show == Some(true) && self.opening().for_field(show == Some(true)) {
                         self.queue_auto_show();
                     }
                 }
@@ -1575,6 +1572,9 @@ impl App {
                 }
                 self.update_suggestions();
                 self.dirty = true;
+                // The tray's switch is ours. The settings page keeps what the
+                // file said, which was old if the switch changed meanwhile.
+                self.config_dirty |= self.config.switched_on != saved.switched_on;
                 self.update_tray();
             }
             Msg::ScreenLocked(true) => {
@@ -1853,7 +1853,7 @@ impl App {
             return;
         }
         // Read before hide(), which forgets the panel's output.
-        let Some(output) = self.panel_output.clone().or_else(|| self.output_state.outputs().next()) else { return };
+        let output = self.panel_output.clone().or_else(|| self.output_state.outputs().next());
         let start_visible = self.config.start_visible;
         self.hide();
         self.config.start_visible = start_visible;
@@ -1863,7 +1863,11 @@ impl App {
         self.theme.refresh(&self.config.theme);
         // Without the globe.
         self.refresh_rows();
-        self.create_lock_panel(output);
+        // Without a monitor, which may be asleep, it comes with the next one
+        // (`new_output`).
+        if let Some(output) = output {
+            self.create_lock_panel(output);
+        }
     }
 
     fn create_lock_panel(&mut self, output: wl_output::WlOutput) {
@@ -1920,7 +1924,7 @@ impl App {
         let start_visible = self.config.start_visible;
         if start_visible {
             self.show();
-        } else if self.auto_show_allowed() && self.sink.in_field() && self.will_show != Some(false) {
+        } else if self.field_waits(false) {
             self.show();
             self.auto_shown = true;
         }
@@ -2031,7 +2035,6 @@ impl App {
         // Closing the pane any other way types them too.
         self.finish_handwriting();
         self.auto_shown = false;
-        self.vkb_shown = false;
         self.cancel_auto_hide();
         self.cancel_auto_show();
         // A closed keyboard reopens fresh: letters, no armed, held or
@@ -2093,17 +2096,38 @@ impl App {
         self.update_tray();
     }
 
-    /// auto-show's gates that don't wait on KWin: the master switch and
-    /// (when on) the tablet-mode policy.
-    /// "Only in tablet mode" — honored literally: on a machine that can
-    /// never be in tablet mode, picking it means never auto-showing.
-    fn tablet_gate(&self) -> bool {
-        !self.config.auto_show_tablet_only || self.tablet_mode
+    /// What decides whether the keyboard may open now.
+    fn opening(&self) -> Opening {
+        Opening::new(&self.config, self.hears_fields, self.tablet_mode)
     }
 
-    /// Whether a focus may pop the keyboard up.
-    fn auto_show_allowed(&self) -> bool {
-        self.config.auto_show && self.tablet_gate()
+    /// Whether a text field already has focus that the keyboard would have
+    /// opened for. `requested`: see `Opening::for_field`.
+    fn field_waits(&self, requested: bool) -> bool {
+        self.opening().for_field(requested) && self.sink.in_field() && self.will_show != Some(false)
+    }
+
+    /// The switch on the tray icon. Off hides the keyboard, also one opened on
+    /// purpose; on opens it for a field that has been waiting.
+    fn switch_opening(&mut self) {
+        self.config.switched_on = !self.config.switched_on;
+        self.config_dirty = true;
+        if self.opening().is_off() {
+            self.hide();
+            // Also if its monitor was just unplugged, and it was to come back.
+            self.config.start_visible = false;
+        } else if self.shown() || self.locked() || !self.sink.in_field() || self.will_show_pending.is_some() {
+            // Nothing to open, or KWin's answer about the field will decide.
+        } else if self.will_show_answer.is_none() {
+            // Switching off, or a failed call, lost the answer.
+            self.ask_will_show();
+        } else if self.field_waits(self.will_show_answer == Some(true)) {
+            let start_visible = self.config.start_visible;
+            self.show();
+            self.config.start_visible = start_visible;
+            self.auto_shown = true;
+        }
+        self.update_tray();
     }
 
     /// A text field got focus. Ask KWin whether it would show a virtual
@@ -2122,13 +2146,11 @@ impl App {
         // keyboard for — a mouse click, or typing on a real keyboard —
         // is answered `false`, which closes it if auto-show opened it
         // (and the dock releases the space it pushed windows up for).
-        self.activate_serial += 1;
-        self.will_show_pending = Some(self.activate_serial);
         self.will_show_answer = None;
         if !self.shown() {
             self.will_show = None;
         }
-        kde::ask_will_show_on_active(self.tx.clone(), self.activate_serial);
+        self.ask_will_show();
     }
 
     /// KWin pushed the field's state (a `commit_state` on the context).
@@ -2150,6 +2172,11 @@ impl App {
             return;
         }
         self.last_commit_ask = Some(Instant::now());
+        self.ask_will_show();
+    }
+
+    /// Ask KWin whether it would show a keyboard for the last input.
+    fn ask_will_show(&mut self) {
         self.activate_serial += 1;
         self.will_show_pending = Some(self.activate_serial);
         kde::ask_will_show_on_active(self.tx.clone(), self.activate_serial);
@@ -2166,12 +2193,7 @@ impl App {
             .insert_source(timer, |_, _, app: &mut App| {
                 app.auto_show_pending = None;
                 let requested = app.will_show_answer == Some(true);
-                if !app.locked()
-                    && !app.shown()
-                    && app.sink.in_field()
-                    && app.will_show == Some(true)
-                    && app.tablet_gate()
-                    && (requested || app.config.auto_show)
+                if !app.locked() && !app.shown() && app.sink.in_field() && app.will_show == Some(true) && app.opening().for_field(requested)
                 {
                     // Auto-show doesn't change whether the keyboard shows at login.
                     let start_visible = app.config.start_visible;
@@ -2280,15 +2302,7 @@ impl App {
 
     fn update_tray(&self) {
         if let Some(tray) = &self.tray {
-            let visible = self.shown();
-            // ksni's blocking update() waits for the D-Bus round-trip; don't
-            // stall the Wayland event loop on it.
-            let tray = tray.clone();
-            std::thread::spawn(move || {
-                tray.update(move |t| {
-                    t.visible = visible;
-                });
-            });
+            tray.update(tray::State { visible: self.shown(), opening: self.opening() });
         }
     }
 

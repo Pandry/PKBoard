@@ -178,61 +178,6 @@ fn run_tablet_mode(tx: &Sender<Msg>) -> zbus::Result<bool> {
     Ok(false)
 }
 
-/// KWin's virtual keyboard state (mode and whether KWin asked for it). A
-/// show request KWin makes itself — the lock screen's Virtual Keyboard
-/// button or a `forceActivate` call — arrives as `visible` going true.
-/// KWin starts the input method early, so connect again until it works.
-pub fn watch_virtual_keyboard(tx: Sender<Msg>) {
-    std::thread::spawn(move || {
-        let mut logged = false;
-        loop {
-            match run_vkb(&tx) {
-                Ok(true) => break, // the keyboard has quit
-                Ok(false) => {}    // the signal stream ended
-                Err(err) if !logged => {
-                    eprintln!("pkboard: not tracking the virtual keyboard state yet ({err}); trying again");
-                    logged = true;
-                }
-                Err(_) => {}
-            }
-            std::thread::sleep(std::time::Duration::from_secs(5));
-        }
-    });
-}
-
-/// Read the properties we track and send them. False means the channel is
-/// gone, i.e. the keyboard has quit.
-fn send_vkb(proxy: &zbus::blocking::Proxy, tx: &Sender<Msg>) -> bool {
-    tx.send(Msg::VkbState { mode: proxy.get_property("mode").unwrap_or(0), visible: proxy.get_property("visible").unwrap_or(false) })
-        .is_ok()
-}
-
-/// Returns Ok(true) once nobody is listening any more.
-fn run_vkb(tx: &Sender<Msg>) -> zbus::Result<bool> {
-    let conn = zbus::blocking::Connection::session()?;
-    let proxy = zbus::blocking::Proxy::new(&conn, "org.kde.KWin", "/VirtualKeyboard", VKB_IFACE)?;
-    // PropertiesChanged arrives with the Properties interface, not ours,
-    // so proxy.receive_signal can't match it: a match rule on the path does.
-    let rule = zbus::MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .path("/VirtualKeyboard")?
-        .interface("org.freedesktop.DBus.Properties")?
-        .member("PropertiesChanged")?
-        .build();
-    // Subscribe first, so a change between subscribe and the reads isn't missed.
-    let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &conn, None)?;
-    if !send_vkb(&proxy, tx) {
-        return Ok(true);
-    }
-    // Any change is few enough to re-read the lot.
-    for _ in signals.flatten() {
-        if !send_vkb(&proxy, tx) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// Watch Klipper's clipboard: the strip shows a paste chip for whatever
 /// was just copied, so a signal re-reads the contents. Klipper (or its
 /// service name) may not exist yet — keep connecting like the rest.
@@ -390,15 +335,26 @@ fn short_name(friendly: &str, unique: &str) -> String {
 /// a D-Bus round-trip.
 pub fn ask_will_show_on_active(tx: Sender<Msg>, serial: u64) {
     std::thread::spawn(move || {
-        let result = (|| -> zbus::Result<(Option<bool>, Option<bool>)> {
+        let result = (|| -> zbus::Result<(Option<bool>, Option<bool>, bool)> {
             let conn = zbus::blocking::Connection::session()?;
             let proxy = zbus::blocking::Proxy::new(&conn, "org.kde.KWin", "/VirtualKeyboard", VKB_IFACE)?;
-            Ok((proxy.call("willShowOnActive", &()).ok(), proxy.get_property("activeClientSupportsTextInput").ok()))
+            let show = proxy.call("willShowOnActive", &()).ok();
+            let supports_text = proxy.get_property("activeClientSupportsTextInput").ok();
+            Ok((show, supports_text, supports_text == Some(false) && kwin_search_open(&conn)))
         })();
         // No KWin or a failed call: Nones, which the app treats like a normal focus.
-        let (show, supports_text) = result.unwrap_or((None, None));
-        let _ = tx.send(Msg::WillShowOnActive { serial, show, supports_text });
+        let (show, supports_text, kwin_search) = result.unwrap_or((None, None, false));
+        let _ = tx.send(Msg::WillShowOnActive { serial, show, supports_text, kwin_search });
     });
+}
+
+/// Whether KWin shows an effect with a search field: Overview or Present
+/// Windows. KWin goes by the window behind it when it says whether the
+/// focused program takes text.
+fn kwin_search_open(conn: &zbus::blocking::Connection) -> bool {
+    zbus::blocking::Proxy::new(conn, "org.kde.KWin", "/Effects", "org.kde.kwin.Effects")
+        .and_then(|effects| effects.get_property::<Vec<String>>("activeEffects"))
+        .is_ok_and(|active| active.iter().any(|name| name == "overview" || name == "windowview"))
 }
 
 /// Watch the desktop's light/dark preference (org.freedesktop.appearance

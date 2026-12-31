@@ -71,6 +71,9 @@ pub struct Config {
     pub auto_show: bool,
     /// With auto_show: only while KDE is in tablet mode.
     pub auto_show_tablet_only: bool,
+    /// The switch on the tray icon: false keeps the keyboard from opening by
+    /// itself. Like `start_visible` it is the keyboard's, not a setting.
+    pub switched_on: bool,
     /// A theme's name, as `themes` knows it. Kept as written even while there
     /// is no such theme: its file may come back.
     pub theme: String,
@@ -185,6 +188,7 @@ impl Default for Config {
             function_row: false,
             auto_show: true,
             auto_show_tablet_only: false,
+            switched_on: true,
             theme: "dark".to_string(),
             accent: None,
             // Shown on first run; after that, it starts as it was left.
@@ -330,6 +334,8 @@ impl Config {
                 "function_row" => config.function_row = value == "true",
                 "auto_show" => config.auto_show = value == "true",
                 "auto_show_tablet_only" => config.auto_show_tablet_only = value == "true",
+                // Damaged: on, or the keyboard would seem broken.
+                "switched_on" => config.switched_on = value != "false",
                 "theme" => config.theme = if value.is_empty() { "dark" } else { value }.to_string(),
                 "accent" => config.accent = parse_accent(value),
                 "start_visible" => config.start_visible = value == "true",
@@ -375,9 +381,11 @@ impl Config {
                 _ => {}
             }
         }
-        // A login screen never learns from what gets typed on it.
+        // A login screen never learns from what gets typed on it, and must
+        // have a keyboard, also if its config is a copy of somebody's.
         if greeter() {
             config.learning = false;
+            config.switched_on = true;
         }
         config
     }
@@ -388,7 +396,7 @@ impl Config {
         }
         let _ = fs::create_dir_all(config_dir());
         let text = format!(
-            "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nlanguages = {}\nhide_password_keys = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\ntheme = {}\naccent = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
+            "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nlanguages = {}\nhide_password_keys = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\nswitched_on = {}\ntheme = {}\naccent = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
 altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nswipe_typing = {}\npen_typing = {}\nhandwriting = {}\nhandwriting_pause_ms = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nsplit_inset = {}\nsplit_lift = {}\nmode = {}\ndock_layout = {}\n",
             self.x,
             self.y,
@@ -404,6 +412,7 @@ altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval 
             self.function_row,
             self.auto_show,
             self.auto_show_tablet_only,
+            self.switched_on,
             self.theme,
             accent_name(self.accent),
             self.start_visible,
@@ -464,6 +473,13 @@ mod tests {
         }
         for bad in ["", "#", "red", "3daee9", "#fff", "#+12345", "#12345g", "#11223344", "#ééé"] {
             assert_eq!(parse_accent(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_saved_false_switches_the_keyboard_off() {
+        for (text, on) in [("", true), ("switched_on = false\n", false), ("switched_on = true\n", true), ("switched_on = \n", true)] {
+            assert_eq!(Config::parse(text).switched_on, on, "{text:?}");
         }
     }
 

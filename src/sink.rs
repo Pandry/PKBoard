@@ -15,6 +15,7 @@ use crate::typing::Output;
 // zwp_text_input_v1 content purpose / hints
 const PURPOSE_PASSWORD: u32 = 8;
 const HINT_SENSITIVE: u32 = 0x40 | 0x80;
+const HINT_LATIN: u32 = 0x100;
 
 /// What the app needs to know after an input-method context event.
 #[derive(Debug, PartialEq, Eq)]
@@ -790,6 +791,13 @@ impl Sink {
     /// Whether a text field has focus (as far as the input method knows).
     pub fn in_field(&self) -> bool {
         self.context.is_some()
+    }
+
+    /// Whether this may be KWin's stand-in for a field, made when somebody asks
+    /// for the keyboard over a program without one: no text, and "only Latin
+    /// letters". KWin's own search fields say the same while they are empty.
+    pub fn in_stand_in(&self) -> bool {
+        self.focus.content == Some((HINT_LATIN, 0)) && self.focus.text.as_deref().unwrap_or("").is_empty()
     }
 
     /// The text before the cursor starts a sentence: it is empty, ends in

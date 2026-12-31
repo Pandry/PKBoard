@@ -20,6 +20,7 @@ mod layout;
 mod login;
 mod modifiers;
 mod next_lists;
+mod opening;
 mod pen;
 mod personal;
 mod phrases;
@@ -34,6 +35,7 @@ mod theme;
 mod theme_file;
 mod themes;
 mod tray;
+mod tray_icon;
 mod typing;
 mod uinput;
 mod upgrade;
@@ -45,6 +47,15 @@ mod word_menu;
 pub enum Msg {
     Toggle,
     Show,
+    /// The About box closed: back to how it was, unless the keyboard was
+    /// switched off meanwhile. `off`: it was already.
+    ShowAgain {
+        off: bool,
+    },
+    /// A tap on the tray icon.
+    TrayTap,
+    /// The tray's switch: whether the keyboard opens by itself.
+    SwitchOpening,
     Hide,
     Quit,
     /// Clear learned words and pairs, in memory and on disk.
@@ -70,21 +81,17 @@ pub enum Msg {
     TrayMenuOpened,
     /// KDE's tablet mode changed (KWin TabletModeManager).
     TabletMode(bool),
-    /// KWin's VirtualKeyboard state: `mode` (0 never, 1 non-mouse input,
-    /// 2 any input) and whether KWin asked for the keyboard to show.
-    VkbState {
-        mode: i32,
-        visible: bool,
-    },
     /// KWin's answer to willShowOnActive() for one field focus; `serial`
     /// matches the Activate it was asked for. `None`: it couldn't be asked.
     /// `supports_text` is KWin's activeClientSupportsTextInput: an Activate
     /// arriving while it's false is an explicit request — the tray's Input
-    /// Method toggle or forceActivate — not a field focus.
+    /// Method toggle or forceActivate — not a field focus. `kwin_search`:
+    /// unless one of KWin's own search fields is open, such as Overview's.
     WillShowOnActive {
         serial: u64,
         show: Option<bool>,
         supports_text: Option<bool>,
+        kwin_search: bool,
     },
     /// Klipper's clipboard contents changed (empty: nothing pasteable).
     Clipboard(String),

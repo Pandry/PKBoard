@@ -22,8 +22,13 @@ fn socket_path() -> PathBuf {
 
 /// `data`: that program's own data folder.
 fn socket_for(data: PathBuf, name: &str) -> PathBuf {
+    runtime_dir(data).join(name)
+}
+
+/// The user's folder for what lasts as long as the session, or else `data`.
+pub fn runtime_dir(data: PathBuf) -> PathBuf {
     let own_runtime = std::fs::metadata("/proc/self").map(|me| PathBuf::from(format!("/run/user/{}", me.uid()))).ok();
-    socket_dir(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from), own_runtime, data).join(name)
+    socket_dir(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from), own_runtime, data)
 }
 
 /// A folder only this user can write to. Never /tmp: another user could take

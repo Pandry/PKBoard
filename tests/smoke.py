@@ -75,7 +75,7 @@ def keymap(layout):
 class Display:
     """One private Wayland display per test. Supports only PKBoard's required requests."""
 
-    def __init__(self, exe, data, layout="us", config="", screen=None, env=None, dictionaries=None, plasma=None, layouts=0, panel=False, copied=None, files=None, before=None, scale=None):
+    def __init__(self, exe, data, layout="us", config="", screen=None, env=None, dictionaries=None, plasma=None, layouts=0, panel=False, copied=None, files=None, before=None, kwin=False, alone=False, hidden=False, scale=None):
         self.tmp = tempfile.TemporaryDirectory(prefix="pk-test-")
         self.home = Path(self.tmp.name)
         self.out = self.home / ".local/share/pkboard"
@@ -101,8 +101,10 @@ class Display:
         # pinned off so a sentence start can't arm Shift mid-test. A test's
         # own config line still wins: later assignments override.
         cfg.write_text("auto_caps = false\n" + config)
-        # A bus with KDE's layout switcher, screen locker and clipboard, or none.
-        self.bus = fakebus.KdeBus(self.home / "no-bus", layouts, copied) if layouts or panel or copied else None
+        # A bus with KDE's layout switcher, screen locker, clipboard, KWin and
+        # tray, or none.
+        bus = layouts or panel or copied or kwin
+        self.bus = fakebus.KdeBus(self.home / "no-bus", layouts, copied, kwin) if bus else None
         # KDE's own on-screen keyboard's settings, or none.
         if plasma is not None:
             self.choose_in_kde(plasma)
@@ -151,7 +153,9 @@ class Display:
             "wp_cursor_shape_manager_v1": 1,
             "org_kde_kwin_fake_input": 4,
         }
-        self.globals["zwp_input_method_v1"] = 1
+        # Not for one that KWin doesn't run as its keyboard.
+        if not alone:
+            self.globals["zwp_input_method_v1"] = 1
         self.globals["wl_subcompositor"] = 1
         self.globals["wp_viewporter"] = 1
         # A fractional scale such as 1.25, as KWin offers it.
@@ -201,15 +205,18 @@ class Display:
         self.slow = False
         self.waiting = []
         self.steps = 0
+        self.surfaces = set()
+        self.surfaces_made = 0
         self.last_id = 0xFEFFFFFF
         self.ctx = 0
         self.pen_over = None
         self.pen_shapes = []
         self.pad_parts_gone = []
         try:
-            self.run(8, start=True)
+            # One that starts hidden shows nothing to wait for.
+            self.run(1 if hidden else 8, start=not hidden)
             if (
-                self.image is None
+                (self.image is None) != hidden
                 or "wl_keyboard" not in self.ids
                 or "org_kde_kwin_fake_input" not in self.ids
             ):
@@ -321,10 +328,13 @@ class Display:
             # In case it turns out to be a piece.
             self.before_piece = (self.ids.get("wl_surface"), self.entered, self.configured, self.pen_over)
             self.name(args[0], "wl_surface")
+            self.surfaces.add(args[0])
+            self.surfaces_made += 1
             self.entered = self.configured = False
             self.pen_over = None
         elif kind == "wl_subcompositor" and op == 1:
             _, surface, parent = args
+            self.surfaces.discard(surface)
             assert parent == self.before_piece[0], "a piece of something else than the keyboard"
             self.objects[args[0]] = ("subsurface", surface)
             self.objects[surface] = ("piece", surface)
@@ -392,6 +402,7 @@ class Display:
             self.send(1, 1, obj)
         elif kind == "wl_surface":
             if op == 0:
+                self.surfaces.discard(obj)
                 self.send(1, 1, obj)
                 if obj == self.ids.get("wl_surface"):
                     self.board = None
@@ -542,10 +553,21 @@ class Display:
             self.run(0.05)
         self.run(0.2)
 
-    def focus(self, text="", pos=None, purpose=0, anchor=None):
+    def shown(self):
+        return bool(self.surfaces)
+
+    def shows(self, wanted=True):
+        """Whether it shows, once it has had time to: soon if it is as `wanted`,
+        and for one that must not open, long after it would have."""
+        if wanted != self.shown():
+            self.until(lambda: self.shown() == wanted)
+        self.run(0.6)
+        return self.shown()
+
+    def focus(self, text="", pos=None, purpose=0, anchor=None, hint=0):
         self.ctx = self.new_object("context")
         self.send("zwp_input_method_v1", 0, self.ctx)
-        self.send(self.ctx, 2, 0, purpose)
+        self.send(self.ctx, 2, hint, purpose)
         self.report(text, pos, anchor)
 
     def report(self, text, pos=None, anchor=None):
@@ -1664,6 +1686,296 @@ def run_checks(binary, data):
             select = [("key", 29, 1), ("key", 30, 1), ("key", 30, 0), ("key", 29, 0)]
             check(f"Ctrl+A then Ctrl+C, pre-armed {armed}", t.events, select + shortcut + [("text", "b")])
 
+    # The switch on the tray icon.
+    sni, menu = "org.kde.StatusNotifierItem", "com.canonical.dbusmenu"
+
+    def desktop(config="", **kw):
+        return app(config=config, **{"kwin": True, "screen": (1280, 800), **kw})
+
+    def tap_tray(t):
+        t.bus.ask_tray("/StatusNotifierItem", sni, "Activate", "ii", 0, 0)
+
+    def tray_menu(t):
+        """Its entries that show, by their label."""
+        _, (_, _, items) = t.bus.ask_tray("/MenuBar", menu, "GetLayout", "iias", 0, -1, [])
+        return {p["label"]: (i, p) for i, p, _ in items if "label" in p and p.get("visible", True)}
+
+    def pick(t, label):
+        t.bus.ask_tray("/MenuBar", menu, "Event", "isvu", tray_menu(t)[label][0], "clicked", 0, 0)
+
+    def icon(t):
+        """The icon's drawing, and its title, tooltip and tick in the menu."""
+        get = lambda name: t.bus.ask_tray("/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", "ss", sni, name)[0]
+        own = tray_menu(t).get("Open by itself at text fields")
+        return Path(get("IconName")).name.split("-")[1], get("Title"), get("ToolTip")[3], own and own[1].get("toggle-state")
+
+    def switch(t, wanted):
+        """Tap the icon, and wait until it says so."""
+        tap_tray(t)
+        t.until(lambda: icon(t)[0] == ("on" if wanted else "off"))
+
+    def switch_saved(t):
+        lines = (t.home / ".config/pkboard/config").read_text().splitlines()
+        return [line for line in lines if line.startswith("switched_on")]
+
+    def leave(t):
+        t.send("zwp_input_method_v1", 1, t.ctx)
+
+    on = ("on", "PKBoard", "Opens when you touch a text field. Tap to turn that off.", 1)
+    off = ("off", "PKBoard (off)", "Doesn't open by itself. Tap to turn that on again.", 0)
+    is_off = "switched_on = false\nstart_visible = false\n"
+
+    with desktop() as t:
+        t.until(lambda: t.bus.tray)
+        check("The tray icon while the keyboard opens by itself", icon(t), on)
+        t.focus()
+        tap_tray(t)
+        t.until(lambda: not t.shown(), 2)
+        check("A tap on the tray icon hides the keyboard", t.shown(), False)
+        t.until(lambda: icon(t) == off)
+        check("... marks the icon and is saved", (icon(t), switch_saved(t)), (off, ["switched_on = false"]))
+        check("... for which Plasma looks at the icon again", "NewIcon" in t.bus.signals, True)
+        files = [t.bus.ask_tray("/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", "ss", sni, "IconName")[0]]
+        first = next(iter(tray_menu(t)))
+        switch(t, True)
+        files += t.bus.ask_tray("/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", "ss", sni, "IconName")
+        drawings = [Path(file).read_text() for file in files]
+        check("... with another drawing", (all('id="current-color-scheme"' in d for d in drawings), drawings[0] != drawings[1]), (True, True))
+        check("The menu says it in words", (first, next(iter(tray_menu(t)))), ("Off: doesn't open by itself", "On: opens at text fields"))
+        t.until(t.shown)
+        switch(t, False)
+        t.report("")
+        check("Off: touching the same field again leaves it hidden", t.shows(False), False)
+        refocus(t)
+        check("Off: so does touching another", t.shows(False), False)
+        for title, purpose in (("number", 2), ("date", 9), ("password", 8)):
+            leave(t)
+            t.focus(purpose=purpose)
+            check(f"Off: so does a {title} field", t.shows(False), False)
+        leave(t)
+        t.focus()
+        t.run(0.5)
+        switch(t, True)
+        check("On again: it opens at once for the field with focus", t.shows(), True)
+        check("... and the icon is as before", (icon(t), switch_saved(t)), (on, ["switched_on = true"]))
+        leave(t)
+        check("... and it closes with the field", t.shows(False), False)
+        switch(t, False)
+        switch(t, True)
+        check("On again without a field: nothing opens", t.shows(False), False)
+        t.focus()
+        check("... until the next one", t.shows(), True)
+        leave(t)
+        t.shows(False)
+        # A mouse, and KWin shows no keyboard for those.
+        t.bus.kwin["touch"] = False
+        switch(t, False)
+        t.focus()
+        t.run(0.5)
+        switch(t, True)
+        check("On again, with a field it wouldn't open for", t.shows(False), False)
+
+    # Somebody who opens it on purpose gets it.
+    with desktop(is_off, hidden=True) as t:
+        t.until(lambda: t.bus.tray)
+        for title, opens in [
+            ("--show", lambda: t.command("--show")),
+            ("--toggle", lambda: t.command("--toggle")),
+            ("Show in the menu", lambda: pick(t, "Show")),
+        ]:
+            opens()
+            check(f"Off: {title} opens it", (t.shows(), icon(t)), (True, off))
+            t.focus()
+            t.run(0.3)
+            leave(t)
+            t.run(0.5)
+            check("... to stay", t.shown(), True)
+            if title == "--show":
+                t.command("--hide")
+            else:
+                pick(t, "Hide")
+            check("... until it is hidden", (t.shows(False), icon(t)), (False, off))
+        t.command("--show")
+        t.shows()
+        switch(t, True)
+        check("A tap while it is off but open: on, and still open", (t.shows(), icon(t)), (True, on))
+        switch(t, False)
+        check("... and the next: off, and hidden", (t.shows(False), icon(t)), (False, off))
+
+    # KWin says of these that the program in front takes no text.
+    for title, hint, effects, opens in [
+        ("Plasma's Input Method button", 0x100, ["blur"], True),
+        ("A field of a program that asked for text input late", 0, ["blur"], False),
+        ("The search field in KWin's Overview", 0x100, ["blur", "overview"], False),
+    ]:
+        for state, config in (("On", "switched_on = true\nstart_visible = false\nauto_show = false\n"), ("Off", is_off)):
+            with desktop(config, hidden=True) as t:
+                t.until(lambda: t.bus.tray)
+                t.bus.kwin.update(activeClientSupportsTextInput=False, activeEffects=effects)
+                before = switch_saved(t)
+                t.focus(hint=hint)
+                wanted = opens or state == "On"
+                check(f"{state}: {title} opens it: {wanted}", t.shows(wanted), wanted)
+                leave(t)
+                check("... and it closes, with nothing switched", (t.shows(False), switch_saved(t)), (False, before))
+
+    # Switched on before KWin said whether it would show a keyboard.
+    for touch in (False, True):
+        with desktop(is_off, hidden=True) as t:
+            t.until(lambda: t.bus.tray)
+            t.bus.kwin.update(touch=touch)
+            t.bus.answers_late["willShowOnActive"] = 0.5
+            t.focus()
+            made = t.surfaces_made
+            switch(t, True)
+            t.run(1)
+            check(f"On while KWin decides, with a finger: {touch}", (t.shown(), t.surfaces_made - made), (touch, int(touch)))
+            # The answer that was under way when it was switched off is lost.
+            leave(t)
+            t.shows(False)
+            t.focus()
+            made = t.surfaces_made
+            switch(t, False)
+            switch(t, True)
+            t.run(1)
+            check("... and off and on meanwhile", (t.shown(), t.surfaces_made - made), (touch, int(touch)))
+
+    # Its surface was just closed, as when a monitor goes, and it would be back.
+    for turned in (False, True):
+        with desktop("start_visible = true\n") as t:
+            t.until(lambda: t.bus.tray)
+            made = t.surfaces_made
+            t.send("layer", 1)
+            if turned:
+                tap_tray(t)
+            t.run(1)
+            check(f"Its surface was closed, then switched off: {turned}", t.surfaces_made - made, int(not turned))
+
+    # Locked without a monitor: the panel comes with the next one.
+    for state, config in (("On", "start_visible = false\n"), ("Off", is_off)):
+        for mode in ("floating", "docked"):
+            with desktop(config + f"mode = {mode}\n", hidden=True, panel=True) as t:
+                t.until(lambda: t.bus.tray)
+                output = list(t.globals).index("wl_output") + 1
+                t.send("wl_registry", 1, output)
+                t.run(0.3)
+                t.bus.lock(True)
+                t.run(0.5)
+                t.send("wl_registry", 0, output, "wl_output", 2)
+                t.until(t.shown)
+                t.focus(purpose=8)
+                t.click("a")
+                check(f"{state}: a keyboard for a lock without a monitor, {mode}", (t.shown(), t.events), (True, [("text", "a")]))
+                leave(t)
+                t.bus.lock(False)
+                check("... which goes with it", t.shows(False), False)
+
+    # Without auto-show a finger still opens it, but a tap shows and hides.
+    by_touch = ("on", "PKBoard", "Tap to show or hide the keyboard.", 1)
+    with desktop("auto_show = false\n") as t:
+        t.until(lambda: t.bus.tray)
+        check("The tray icon without auto-show", icon(t), by_touch)
+        for wanted in (False, True, False):
+            tap_tray(t)
+            check(f"... a tap, and it shows: {wanted}", (t.shows(wanted), icon(t)), (wanted, by_touch))
+        t.focus()
+        check("... a touched field opens it", t.shows(), True)
+        leave(t)
+        t.shows(False)
+        pick(t, "Open by itself at text fields")
+        t.until(lambda: icon(t)[1] == off[1])
+        t.focus()
+        t.shows(False)
+        check("... not once the menu switched it off", (t.shown(), *icon(t)[:2], icon(t)[3]), (False, *off[:2], 0))
+        pick(t, "Open by itself at text fields")
+        check("... and the menu's switch opens it again", (t.shows(), icon(t)), (True, by_touch))
+
+    # Only in tablet mode: the tap follows the mode.
+    with desktop("auto_show_tablet_only = true\nstart_visible = false\n", hidden=True, panel=True) as t:
+        t.until(lambda: t.bus.tray)
+        check("Not a tablet now: a tap shows and hides", icon(t), by_touch)
+        t.bus.tablet_mode(True)
+        t.until(lambda: icon(t) == on)
+        check("... a tablet: a tap switches", icon(t), on)
+        t.focus()
+        t.bus.tablet_mode(False)
+        check("No longer one, just before it opens", (t.shows(False), icon(t)), (False, by_touch))
+
+    # Not KWin's keyboard: there is nothing to switch, also if it once was off.
+    with desktop("switched_on = false\n", alone=True) as t:
+        t.until(lambda: t.bus.tray)
+        alone = (*by_touch[:3], None)
+        check("The tray icon without KWin", icon(t), alone)
+        for wanted in (False, True):
+            tap_tray(t)
+            check(f"... a tap, and it shows: {wanted}", (t.shows(wanted), icon(t)), (wanted, alone))
+
+    # The lock screen has its keyboard in any case.
+    with desktop(is_off, hidden=True, panel=True) as t:
+        t.until(lambda: t.bus.tray)
+        commits = t.commits
+        t.bus.lock(True)
+        t.until(lambda: t.shown() and t.commits > commits)
+        t.focus(purpose=8)
+        t.click("a")
+        check("Off: the lock screen has a keyboard", t.events, [("text", "a")])
+        leave(t)
+        t.focus()
+        t.bus.lock(False)
+        check("... which goes with it, though a field has focus", (t.shows(False), icon(t)), (False, off))
+        switch(t, True)
+        check("... and opens once it is on again", t.shows(), True)
+        t.lock()
+        t.bus.lock(False)
+        check("On: it is back after the lock screen", t.shows(), True)
+
+    with tempfile.NamedTemporaryFile("w", suffix=".config") as file:
+        file.write("switched_on = false\n")
+        file.flush()
+        with app(env={"PKBOARD_GREETER": "1", "PKBOARD_GREETER_CONFIG": file.name}) as t:
+            check("The login screen has a keyboard, whatever its config says", t.shown(), True)
+
+    # What the first run saves is what the next one starts with, also if it
+    # was open, on purpose, when it ended.
+    with desktop() as t:
+        t.until(lambda: t.bus.tray)
+        switch(t, False)
+        t.command("--show")
+        t.shows()
+        t.command("--quit")
+        ended = t.exited()
+        saved = (t.home / ".config/pkboard/config").read_text()
+    check("Off is saved when it ends", (ended, "switched_on = false" in saved, "start_visible = true" in saved), (0, True, True))
+    config = "switched_on = false\nstart_visible = true\nkey_sound = false\n"
+    with desktop(config, hidden=True) as t:
+        t.until(lambda: t.bus.tray)
+        check("... and it starts off, and hidden", (t.shown(), icon(t)), (False, off))
+        t.focus()
+        check("... also at a text field", t.shows(False), False)
+        # The settings page writes back what it read before the switch.
+        path = t.home / ".config/pkboard/config"
+        path.write_text(config.replace("switched_on = false", "switched_on = true").replace("key_sound = false", "key_sound = true"))
+        t.command("--reload")
+        t.until(lambda: switch_saved(t) == ["switched_on = false"])
+        check("The settings page doesn't switch it", (icon(t), switch_saved(t), "key_sound = true" in path.read_text()), (off, ["switched_on = false"], True))
+
+    # The About box hides the keyboard while it is open.
+    for turned, wanted in ((True, False), (False, True)):
+
+        def dialog(home):
+            (home / "bin").mkdir(exist_ok=True)
+            (home / "bin/kdialog").write_text('#!/bin/sh\nuntil [ -e "$HOME/close" ]; do sleep 0.05; done\nexit 1\n')
+            (home / "bin/kdialog").chmod(0o755)
+
+        with desktop(before=dialog) as t:
+            t.until(lambda: t.bus.tray)
+            pick(t, "About")
+            t.shows(False)
+            if turned:
+                switch(t, False)
+            (t.home / "close").touch()
+            check(f"After the About box it shows: {wanted}", t.shows(wanted), wanted)
+
     # Package a new key down and the previous key up in one touch frame.
     with app() as t:
         t.focus()
@@ -2583,7 +2895,7 @@ def run_checks(binary, data):
             early = (t.steps - before, (t.size, t.margin) == layer, t.order[:])
             t.slow = False
             t.end_frame()
-            t.run(0.1)
+            t.until(lambda: t.order and (t.size, t.margin) != layer)
             check(f"Size, place and keys change together, {grip}", (early, (t.size, t.margin) != layer, t.order[0][0]), ((0, True, []), True, "frame"))
 
     # However many steps come while a frame is on its way, the next one shows

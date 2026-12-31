@@ -44,7 +44,7 @@ It is a fork of [NebulaKeys](https://github.com/GraphicHealer/NebulaKeys) by Gra
 - **Click and vibration feedback** for key presses (off by default).
 - **Themes:** eight built in, and **Match system theme**, which uses your KDE color scheme and changes with it. Any of them can take an accent color of your own, and you can write themes yourself.
 - **A settings page** in System Settings → Keyboard → PKBoard, with everything above — and a **Replay tutorial** button for the first-run tour.
-- **A tray icon** (show or hide, Settings…, About, Quit). You can also bind `--toggle`, `--show`, `--hide` and `--quit` to keyboard shortcuts.
+- **A tray icon:** tap it to stop the keyboard from opening at text fields, and tap it again to let it. While it is off, the icon is struck through. Its menu has show or hide, **Open by itself at text fields** (the same switch), Settings…, About and Quit. You can also bind `--toggle`, `--show`, `--hide` and `--quit` to keyboard shortcuts.
 
 ## Themes
 
@@ -185,7 +185,8 @@ When you type a word that none of your languages has, such as a name, the rightm
 |---|---|
 | Move the keyboard | Drag the ✛ grip in the strip. On the floating split, up and down moves both halves, and sideways moves them towards each other or apart. **Hold** it for the mode menu: slide to floating, floating split, docked or docked split, and let go. |
 | Resize the keyboard | Drag the arrow grip in the bottom-right corner. The top-left corner stays in place, and keys may stretch from half to one-and-a-half times square. To resize freely, drag the grip with the right mouse button. Docked, and on the floating split, the grip is in the strip, and an outline shows the coming size until you let go. |
-| Hide the keyboard | Click `×` (top-right corner), use the tray icon, or run `pkboard --toggle`. |
+| Hide the keyboard | Click `×` (top-right corner), choose **Hide** in the tray icon's menu, or run `pkboard --toggle`. |
+| Keep it from opening by itself | Tap the tray icon. The keyboard hides, the icon is struck through, and no text field opens it until you tap the icon again; it remembers this when it restarts. **Show** in the icon's menu and `pkboard --show` still open it (while it is docked, only in a text field), and the lock screen and login screen always have it. The same switch is in the menu: **Open by itself at text fields**. If the keyboard doesn't open at text fields anyway (see below), a tap on the icon shows or hides it instead. |
 | Use another monitor | The keyboard opens on the monitor with the pointer, and can't be dragged to another one. Hide it, move the pointer to the other monitor, and show it again. |
 | Open it when a text field is touched | Turn on **Show the keyboard when a text field is touched** in the settings (General tab, on by default). The keyboard opens when a text field gets focus and closes when you leave it — unless you opened it yourself, in which case it stays open. This needs PKBoard to be KWin's virtual keyboard, and works in apps that support Wayland text input (most KDE, Qt and GTK apps, and Firefox), not in X11 apps. |
 | Unlock the screen | Click **Virtual Keyboard** at the bottom left of the lock screen, or touch the password field: PKBoard opens below it. This needs PKBoard to be KWin's virtual keyboard. On Plasma 6.6 the button opens no on-screen keyboard at all (Plasma's own neither), so touch the password field there; the button works on Plasma 6.8. It doesn't appear on the login screen, which runs as a different user. |
@@ -194,7 +195,7 @@ When you type a word that none of your languages has, such as a name, the rightm
 
 Everything else — theme, opacity, docked layout, adaptive panes, the top row, symbols presets, key previews, smart typing, modifier taps, hold-alternates, gesture toggles, click sound and vibration, and the timing knobs — is in **System Settings → Keyboard → PKBoard**, also reachable from the tray's **Settings…**. The five tabs are General (layout and behavior), Keys, Typing, Gestures & Feedback, and Advanced.
 
-Settings are saved in `~/.config/pkboard/config`: position, size, mode, opacity, suggestions, learning, languages, hiding password keys, the top row, adaptive panes, smart typing, gesture toggles, theme, accent color, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
+Settings are saved in `~/.config/pkboard/config`: position, size, mode, opacity, suggestions, learning, languages, hiding password keys, the top row, adaptive panes, smart typing, gesture toggles, theme, accent color, whether the tray icon's switch is on, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login, unless it is switched off. It always shows the first time it runs.
 
 What it learns is saved in `~/.local/share/pkboard` (or `$XDG_DATA_HOME/pkboard`): words you type in `learned.txt`, pairs of words in `learned_next.txt`, what you type after two words in `learned_phrases.txt`, swipes that got it wrong in `learned_swipes.txt`, and handwriting that was read wrong in `learned_writing.txt`. Languages other than English have their own, such as `learned.it.txt`. A word that two of your languages share is learned in both. `learned_phrases.txt` is for all of them together, because a sentence can mix them; it keeps up to 20,000 phrases, and the ones you typed long ago and seldom make room for new ones. The words you added yourself are in `personal.txt`.
 
@@ -332,7 +333,9 @@ Your settings, themes and learned words are kept. To remove them too, delete `~/
 | `src/feedback.rs` | Click sound and vibration on key press |
 | `src/keys.rs` | Sends key presses through KWin's fake-input protocol, or through `uinput.rs` if KWin doesn't offer it |
 | `src/uinput.rs` | Virtual keyboard device through `/dev/uinput`. If it can't be opened, it tries again when a key needs it |
+| `src/opening.rs` | Whether the keyboard may open by itself now, and what a tap on the tray icon does |
 | `src/tray.rs` | Tray icon and menu; About dialog (with kdialog) |
+| `src/tray_icon.rs`, `assets/tray/` | The tray icon's drawings, on and off, in the panel's color |
 | `src/kde.rs` | Follows KDE's keyboard layout, light or dark setting, and color scheme; watches the clipboard; asks KWin to relaunch it as the input method when started without the protocol; sends notifications |
 | `src/ipc.rs` | Socket that makes sure only one copy runs, and handles `--toggle`, `--show`, `--hide`, `--reload`, `--forget`, `--tutorial`, `--quit` |
 | `src/config.rs` | Settings file |
