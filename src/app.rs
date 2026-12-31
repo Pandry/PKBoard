@@ -4531,12 +4531,8 @@ impl App {
                     (p.key_special, "Esc".to_string())
                 }
                 Target::Move => {
-                    // Lit while the keyboard stays open: its hold turns
-                    // that on and off.
-                    let lit = self.pinned();
-                    text_color = if lit { p.on_accent } else { p.text_dim };
-                    keep_fill = lit;
-                    (if lit { p.accent } else { p.suggestion }, "@move".to_string())
+                    text_color = p.text_dim;
+                    (p.suggestion, "@move".to_string())
                 }
                 Target::Emoji => (p.key_special, "@smile".to_string()),
                 Target::Handwriting => {
@@ -4673,6 +4669,13 @@ impl App {
                 continue;
             }
             let icon_drawn = self.draw_icon(pixmap, &label, x, y, w, h, f, fill, text_color);
+            if matches!(target, Target::Move) && self.pinned() {
+                // A small pin in the corner while the keyboard stays open:
+                // the grip's hold turns that on and off. No lit key, which
+                // would look held down.
+                let side = 12.0 * f;
+                self.draw_icon(pixmap, "@pin", x + w - side - f, y + 2.0 * f, side, side, f, fill, p.accent);
+            }
             if !icon_drawn && !label.is_empty() {
                 // A shipped emoji SVG beats the font's missing glyph.
                 let ep = (w.min(h) * 0.8) as u32;

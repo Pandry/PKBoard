@@ -2380,11 +2380,11 @@ def run_checks(binary, data):
         t.run(0.4)
         check("Two taps on the dock's grip reset its height", (before, (t.size, t.zone)), (((0, 450), 450), ((0, 343), 343)))
 
-    # The grip and the pin are lit while it stays open.
-    def around(t, name):
+    # The grip has a small pin while it stays open, and the menu's pin is lit.
+    def around(t, name, wide=12, tall=10):
         x, y = (at // 256 for at in t.pos(name))
         _, _, stride, picture = t.image
-        return b"".join(picture[row * stride + (x - 12) * 4 : row * stride + (x + 12) * 4] for row in range(y - 10, y + 10))
+        return b"".join(picture[row * stride + (x - wide) * 4 : row * stride + (x + wide) * 4] for row in range(y - tall, y + tall))
 
     with desktop("start_visible = false\n", hidden=True) as t:
         t.until(lambda: t.bus.tray)
@@ -2392,7 +2392,9 @@ def run_checks(binary, data):
         t.shows()
         looks = []
         for _ in range(3):
-            grip = around(t, "move")
+            t.point(*t.pos("hide"))
+            t.run(0.1)
+            grip = around(t, "move", 27, 18)  # The whole key: the mark is in its corner.
             hold(t, "grip", touch=True)
             t.run(0.7)
             release(t, touch=True)
@@ -2400,8 +2402,8 @@ def run_checks(binary, data):
             looks.append((grip, around(t, "mode:4")))
             t.click("mode:4", touch=True)
             t.run(0.3)
-        for what, (free, lit, again) in zip(("grip", "pin"), zip(*looks)):
-            check(f"The {what} is lit while it stays open", (free != lit, free == again), (True, True))
+        for what, (free, kept, again) in zip(("The grip has a pin", "The menu's pin is lit"), zip(*looks)):
+            check(f"{what} while it stays open", (free != kept, free == again), (True, True))
 
     with desktop(alone=True) as t:
         t.until(lambda: t.bus.tray)
