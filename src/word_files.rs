@@ -23,7 +23,7 @@ pub fn paths(language: Language, learn: bool) -> Paths {
     Paths {
         hunspell: if words.is_none() { language.hunspell() } else { None },
         words,
-        next: data_file(&language.file("next")),
+        next: data_file(&language.data_file("next")),
         learned: learned(&language.file("learned")),
         learned_next: learned(&language.file("learned_next")),
         learned_swipes: learned(&language.file("learned_swipes")),

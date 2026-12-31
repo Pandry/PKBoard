@@ -180,7 +180,8 @@ setup() {
     cp "$repo/install/install.sh" "$repo/install/70-pkboard-uinput.rules" "$repo/install/pkboard-login-screen" \
         "$repo/install/io.github.pandry.PKBoard.policy" "$repo/install/plasma-login-pkboard.conf" "$pkg/install/"
     echo "hello 100" > "$pkg/data/words.txt"
-    echo "how are:1" > "$pkg/data/next.txt"
+    echo "lists" > "$pkg/data/next.bin"
+    echo "credits" > "$pkg/data/LICENSES"
     echo "ciao 100" > "$pkg/data/words.it.txt"
     # install.sh globs these — empty folders make `install` fail.
     echo "test" > "$pkg/layouts/symbols.txt"
@@ -221,7 +222,7 @@ setup good
 install_sh; status=$?
 check "exits 0" '[ $status = 0 ]'
 check "binary installed" '[ -x "$HOME/.local/bin/pkboard" ]'
-check "word lists installed" '[ -f "$HOME/.local/share/pkboard/words.txt" ] && [ -f "$HOME/.local/share/pkboard/next.txt" ]'
+check "word lists installed" '[ -f "$HOME/.local/share/pkboard/words.txt" ] && [ -f "$HOME/.local/share/pkboard/next.bin" ] && [ -f "$HOME/.local/share/pkboard/LICENSES" ]'
 check "desktop file installed" '[ -f "$desktop" ]'
 check "KWin slot is PKBoard" '[ "$(im)" = "$desktop" ]'
 check "virtual keyboard enabled" '[ "$(kreadconfig6 --file kwinrc --group Wayland --key VirtualKeyboardEnabled)" = true ]'
@@ -338,10 +339,12 @@ echo "Upgrade: learned words and settings stay"
 echo "hello 3" > "$HOME/.local/share/pkboard/learned.txt"
 mkdir -p "$HOME/.config/pkboard" && echo "theme = light" > "$HOME/.config/pkboard/config"
 echo "old words" > "$HOME/.local/share/pkboard/words.txt"
+for old in next.txt next.it.txt; do echo "how are:1" > "$HOME/.local/share/pkboard/$old"; done
 install_sh; status=$?
 check "exits 0" '[ $status = 0 ]'
 check "learned words kept" '[ "$(cat "$HOME/.local/share/pkboard/learned.txt")" = "hello 3" ]'
 check "settings kept" '[ "$(cat "$HOME/.config/pkboard/config")" = "theme = light" ]'
+check "lists of the old format removed" '[ ! -e "$HOME/.local/share/pkboard/next.txt" ] && [ ! -e "$HOME/.local/share/pkboard/next.it.txt" ]'
 check "Italian word list installed" '[ -f "$HOME/.local/share/pkboard/words.it.txt" ]'
 check "word list replaced" '[ "$(cat "$HOME/.local/share/pkboard/words.txt")" = "hello 100" ]'
 
@@ -350,7 +353,7 @@ install_sh --uninstall; status=$?
 check "exits 0" '[ $status = 0 ]'
 check "binary removed" '[ ! -e "$HOME/.local/bin/pkboard" ]'
 check "desktop file removed" '[ ! -e "$desktop" ]'
-check "word lists removed" '[ ! -e "$HOME/.local/share/pkboard/words.txt" ] && [ ! -e "$HOME/.local/share/pkboard/next.txt" ] && [ ! -e "$HOME/.local/share/pkboard/words.it.txt" ]'
+check "word lists removed" '[ ! -e "$HOME/.local/share/pkboard/words.txt" ] && [ ! -e "$HOME/.local/share/pkboard/next.bin" ] && [ ! -e "$HOME/.local/share/pkboard/LICENSES" ] && [ ! -e "$HOME/.local/share/pkboard/words.it.txt" ]'
 check "learned words kept" '[ -f "$HOME/.local/share/pkboard/learned.txt" ]'
 check "settings kept" '[ -f "$HOME/.config/pkboard/config" ]'
 check "slot no longer PKBoard" '[ "$(im)" != "$desktop" ]'

@@ -89,7 +89,7 @@ const ABOUT_HTML: &str = concat!(
     env!("CARGO_PKG_DESCRIPTION"),
     ".</p><p>A fork of NebulaKeys, itself a fork of PointKeys.<br>Copyright © 2026 GraphicHealer and dlnkd. MIT License.</p>",
     "<p><small>Word list: FrequencyWords by Hermit Dave, CC BY-SA 4.0.<br>",
-    "Next words: Tatoeba, CC BY 2.0 FR.<br>",
+    "Next words: Tatoeba, CC BY 2.0 FR; OpenAssistant Conversations, Apache 2.0; Common Voice, CC0.<br>",
     "Inspired by vboard by mdev588 and Archisman Panigrahi.</small></p>",
 );
 
@@ -99,7 +99,7 @@ const ABOUT_TEXT: &str = concat!(
     env!("CARGO_PKG_REPOSITORY"),
     "\nA fork of NebulaKeys, itself a fork of PointKeys.\nCopyright © 2026 GraphicHealer and dlnkd. MIT License.",
     "\nWord list: FrequencyWords by Hermit Dave, CC BY-SA 4.0.",
-    "\nNext words: Tatoeba, CC BY 2.0 FR.",
+    "\nNext words: Tatoeba, CC BY 2.0 FR; OpenAssistant Conversations, Apache 2.0; Common Voice, CC0.",
     "\nInspired by vboard by mdev588 and Archisman Panigrahi.",
 );
 

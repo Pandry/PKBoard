@@ -1,0 +1,47 @@
+# What build.py never puts in the English list: nobody should be offered it
+# unasked, and nothing follows it. It can still be typed, completed and
+# swiped. Separated by commas; two words are left out only together. After
+# a #, a comment.
+
+# Sex and the body
+sex, sexy, sexier, sexiest, sexual, sexually, sexuality, asexual, bisexual, unisex, sexist, sexism, porn, porno, pornography, pornographic
+nude, nudes, nudity, naked, nakedness, topless, undress, undressed, undressing, stripper, strippers, striptease, strip, stripped, stripping, strips
+penis, penises, vagina, vaginal, genital, genitals, genitalia, clitoris, testicle, testicles, scrotum, anus, anal, rectum, rectal, butt, butts, buttocks, buttock
+breast, breasts, boob, boobs, booby, tit, tits, nipple, nipples, bra, bras, panties, panty, underwear, lingerie, crotch, groin, bosom
+dick, dicks, cock, cocks, pussy, cunt, horny, orgasm, orgasms, orgy, orgies, erotic, erotica, erection, erections, erect, erected, aroused, arousal, arouse
+masturbate, masturbating, masturbation, ejaculate, ejaculation, ejaculated, sperm, semen, condom, condoms, foreplay, intercourse, erectile, horniest, hornier, libido
+fetish, fetishes, kinky, spank, spanked, spanking, seduce, seduced, seducing, seduction, seductive, lust, lustful, virgin, virgins, virginity, threesome, dildo, infidelity, menstrual, screwing, penetrates, cheat, cheats, cheated, cheating, cheater, cheaters
+prostitute, prostitutes, prostitution, hooker, hookers, whore, whores, slut, sluts, slutty, brothel, brothels, pimp, pimps, escort, escorts, mistress, mistresses
+abortion, abortions, menstruation, period pains, sucking, licking, lick, licked, licks, naughty, stepmom, stepsister, incest, incestuous, orgasmic, obscene, perverted, adultery, chlamydia, insemination, bombshell, breastfeed, breastfeeding, prostate, penetrate, penetrated, penetration
+pedophile, pedophiles, pedophilia, pervert, perverts, rape, raped, rapes, raping, rapist, rapists, molest, molested, molesting, harass, harassed, harassing, harassment, grope, groped, groping
+sleep with, slept with, sleeping with, make love, making love, made love, turn me, turns me
+
+# Swearing and insults
+fuck, fucks, fucked, fucker, fuckers, fucking, motherfucker, motherfuckers, motherfucking, shit, shits, shitty, shitting, bullshit, crap, crappy, crapped, piss, pissed, pisses, pissing
+ass, asses, asshole, assholes, arse, bitch, bitches, bitching, bastard, bastards, bugger, damn, damned, goddamn, goddamned, hell, screwed, jerk, jerks, douche, wanker, prick, pricks
+idiot, idiots, idiotic, moron, morons, moronic, imbecile, imbeciles, stupid, stupider, stupidest, stupidity, stupidly, dumb, dumber, dumbest, dumbass, fool, fools, loser, losers, sucker, suckers, scum, scumbag
+fat, fatter, fattest, fatty, obese, obesity, ugly, uglier, ugliest, disgusting, pathetic, worthless, insane, crazy, lunatic, lunatics, psycho, freak, freaks, creep, creepy, coward, cowards, liar, liars, traitor, traitors, insanity, insanely, crazier, craziest, cowardly, cowardice, disgust, disgusted, disgusts, freaked, freaking, freaky, creeping, creeps, creeper, jerked, jerking, fooled, fooling, foolish, foolishly, foolishness, damning, damnation, ugliness
+retard, retarded, retards, cripple, crippled, cripples, spastic, midget, midgets, dwarf, dwarfs, dwarves, savage, savages, savagely, poop, pooped, pooping, poops, fart, farted, farting, farts, pee, peed, peeing, suck, sucks, sucked, shut up, diarrhea, skinny, handicapped, illiterate, sociopath, sociopaths, schizophrenia, maniac, felon, brat, swine
+
+# People by descent, belief or whom they love: what follows is too often an insult
+jew, jews, jewish, muslim, muslims, islam, islamic, islamist, islamists, christian, christians, christianity, catholic, catholics, protestant, protestants, hindu, hindus, atheist, atheists, atheism, pagan, pagans, infidel, infidels, heretic, heretics, buddhist, buddhists, mormon, mormons, mosque, mosques, hijab, cult, cults
+blacks, whites, coloreds, colored, negro, negroes, whiteness, blackness, black people, black men, black man, black women, black woman, black guy, black person, white people, white men, white man, white women, white woman, white guy, white person
+arab, arabs, asian, asians, african, africans, mexican, mexicans, gypsy, gypsies, berber, berbers, kabyle, kabyles, algerian, algerians, israeli, israelis, palestinian, palestinians
+immigrant, immigrants, immigration, refugee, refugees, foreigner, foreigners, race, races, racial, racially, racism, racist, racists, slave, slaves, slavery, enslaved, enslave, enslavement, cleansing
+gay, gays, lesbian, lesbians, homosexual, homosexuals, homosexuality, transgender, transsexual, trans, transvestites, transvestite, queer, queers
+
+# Violence, death by one's own or another's hand, and drugs
+kill, kills, killed, killing, killings, killer, killers, murder, murders, murdered, murderer, murderers, murdering, murderous, suicide, suicides, suicidal, overdose, overdosed, overdoses, die, dies, dying, dead, died
+hang myself, hang yourself, hang himself, hang herself, hanged, shoot, shoots, shot, shooting, shootings, shooter, shooters, stab, stabbed, stabbing, strangle, strangled, strangling, lynch, lynched, behead, beheaded, corpse, corpses, hangings, stabbings, lynching, beheading, strangler, strangles
+gun, guns, gunman, gunmen, gunshot, gunshots, gunned, gunfire, shots, shootout, gunpoint, pistol, pistols, rifle, rifles, shotgun, shotguns, bomb, bombs, bombed, bomber, bombers, bombing, bombings, bombarded, explosive, explosives, grenade, grenades
+terror, terrorism, terrorist, terrorists, terrorize, terrorized, jihad, nazi, nazis, nazism, hitler, holocaust, genocide, massacre, massacred, massacres, assassin, assassins, assassinate, assassinated, assassination, assassinations, execution, executed, executions, execute, executes, executing, executioner, terrorizing, assaulting, kidnappings, abduct, abducting, abduction
+torture, tortured, tortures, torturing, abuse, abused, abuses, abusing, abusive, assault, assaulted, assaults, kidnap, kidnapped, kidnapping, kidnapper, kidnappers, poison, poisoned, poisoning, hate, hates, hated, hatred, hateful, hating, hater, haters, bleed to, manslaughter, abducted, amputated, fascism, fascist, fascists, extremist, extremists, dictator, dictators, dictatorship
+beat his, beat her, beat my, beat your, beats his, beats her, beats my, beating his, beating her, beating my, beaten his, beaten her
+hit a, beaten to, bludgeoned to, choked to, bled to, bleeding to
+drug, drugs, drugged, cocaine, heroin, meth, methamphetamine, marijuana, weed, opium, cannabis, junkie, junkies, addict, addicts, addiction, addicted, addictive, addictions, alcoholism, drunker, alcoholic, alcoholics, drunk, drunken, drunks, drunkard, drunkards, drunkenness
+
+# Names that are words too
+named lily, named max, named cookie
+
+# From chats with an assistant, and about them
+chatbot, chatbots, openai, dataset, datasets, neural

@@ -82,7 +82,7 @@ class Display:
         self.out.mkdir(parents=True)
         # The tests press keys, not the tour: mark it already seen.
         (self.out / "tutorial-seen").touch()
-        for name in ["words.txt", "next.txt", "words.it.txt", "next.it.txt"]:
+        for name in ["words.txt", "next.bin", "words.it.txt", "next.it.bin"]:
             shutil.copyfile(Path(data) / name, self.out / name)
         # What an earlier run left, readable by all.
         for name, text in (files or {}).items():
@@ -2849,6 +2849,67 @@ def run_checks(binary, data):
                 (("text", "things ") in t.events, (t.out / "learned_phrases.txt").read_text()),
                 (False, kept["learned_phrases.txt"]),
             )
+
+    # The built-in lists: two words say more than one, and a sentence's start
+    # has its own.
+    with app() as t:
+        t.focus()
+        t.type("thank you ")
+        t.events.clear()
+        t.click(0)
+        check("The lists know what follows two words", t.events, [("text", "for ")])
+        t.focus()
+        t.type("so you ")
+        t.events.clear()
+        t.click(0)
+        check("... and something else after others", len(t.events) == 1 and t.events != [("text", "for ")], True)
+        firsts = []
+        for text in ["", "zzz "]:
+            t.focus(text)
+            t.click("m")
+            t.events.clear()
+            t.click(0)
+            firsts += t.events
+        check("A sentence starts with other words", firsts, [("text", "y "), ("text", "e ")])
+        t.focus()
+        t.type("so it is. ")
+        t.events.clear()
+        t.click(0)
+        check("After a full stop the strip has words to start with", t.events, [("text", "I ")])
+        t.focus()
+        t.events.clear()
+        t.click(0)
+        check("An empty field that showed no text has none", t.events, [])
+    with app(config="auto_caps = true\n") as t:
+        t.focus()
+        t.type("so it is. ")
+        t.events.clear()
+        t.click(1)
+        check("They get a capital where Shift is set for one", [text[:1].isupper() for _, text in t.events], [True])
+        capitals = []
+        for text in ["ask dr.", "ask her."]:
+            t.focus(text)
+            t.type(" ", text)
+            t.events.clear()
+            t.click("h")
+            capitals += texts(t)
+        check("But not after an abbreviation", capitals, ["h", "H"])
+    with app(copied="something") as t:
+        t.focus()
+        t.run(0.3)
+        t.type("so it is. ")
+        t.events.clear()
+        t.click(0)
+        check("What was just copied stays in the strip instead", ("text", "I ") in t.events, False)
+    with app(files={"next.bin": "damaged", "next.txt": "how zebra:9\n"}) as t:
+        t.focus()
+        t.type("how ")
+        t.events.clear()
+        t.click(0)
+        check("A damaged or old list is ignored", t.events, [])
+        t.type("hel", "how ")
+        t.click(0)
+        check("... and words are still suggested", len(t.events), 4)
     with app(config=swiping) as t:
         t.focus()
         t.type("so are ")
@@ -4426,7 +4487,7 @@ def run_checks(binary, data):
                 (home / place / "pkboard").rename(home / place / "nebulakeys")
             # The installer has put the word lists there already.
             (home / ".local/share/pkboard").mkdir()
-            for name in ["words.txt", "next.txt"]:
+            for name in ["words.txt", "next.bin"]:
                 shutil.copyfile(Path(data) / name, home / ".local/share/pkboard" / name)
             listener.bind(str(home / "nebulakeys.sock"))
             listener.listen()

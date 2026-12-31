@@ -112,18 +112,18 @@ impl Vocabulary {
     }
 
     /// Suggestions for `typed` in fixed slots (see `Predictor::arrange`).
-    /// `before`: the finished words before it, the last one nearest.
+    /// `before`: the finished words before it, the last one nearest. A
+    /// sentence's start counts as one: `predict::START`.
     pub fn arrange(&self, typed: &str, before: &[&str], previous: &[Option<String>]) -> Vec<Option<String>> {
         let after_two = self.typed_after(before);
-        let previous_word = before.last().map(|word| Before { word, typed: &after_two });
+        let previous_word = follows(before, &after_two);
         if let [(_, words)] = self.parts.as_slice() {
             return words.arrange(typed, previous_word, previous);
         }
         let mut all: Vec<Completion> = Vec::new();
         for ((_, words), context) in self.parts.iter().zip(self.context(before.last().copied())) {
-            let next_total = before.last().map_or(0.0, |previous| words.next_total(previous));
             all.extend(words.completions(typed, previous_word).into_iter().map(|completion| Completion {
-                next: completion.next.map(|next| next - next_total + context),
+                next: completion.next.map(|next| next + context),
                 score: completion.score - words.total() + context,
                 ..completion
             }));
@@ -134,16 +134,14 @@ impl Vocabulary {
 
     /// Up to `limit` words to suggest after the finished words `before`.
     pub fn next_words(&self, before: &[&str], limit: usize) -> Vec<String> {
-        let Some(&previous) = before.last() else { return Vec::new() };
         let after_two = self.typed_after(before);
-        let before = Before { word: previous, typed: &after_two };
+        let Some(before) = follows(before, &after_two) else { return Vec::new() };
         if let [(_, words)] = self.parts.as_slice() {
             return words.next_words(before, limit);
         }
         let mut all = Vec::new();
-        for ((_, words), context) in self.parts.iter().zip(self.context(Some(previous))) {
-            let shift = context - words.next_total(previous);
-            all.extend(words.scored_next_words(before, limit).into_iter().map(|(word, score)| (word, score + shift)));
+        for ((_, words), context) in self.parts.iter().zip(self.context(Some(before.word))) {
+            all.extend(words.scored_next_words(before, limit).into_iter().map(|(word, score)| (word, score + context)));
         }
         best(all, limit)
     }
@@ -153,7 +151,7 @@ impl Vocabulary {
     /// languages that join words so have a say.
     pub fn swipe(&self, path: &[swipe::Point], letters: &swipe::Letters, typed: &str, before: &[&str], limit: usize) -> Vec<String> {
         let after_two = self.typed_after(before);
-        let previous = before.last().map(|word| Before { word, typed: &after_two });
+        let previous = follows(before, &after_two);
         let joins = self.joins(typed);
         let mut all = Vec::new();
         for ((_, words), context) in self.parts.iter().zip(self.context(before.last().copied())) {
@@ -253,6 +251,12 @@ impl Vocabulary {
     }
 }
 
+/// The last words of `before`, with what was `typed` after the two.
+fn follows<'a>(before: &[&'a str], typed: &'a [(&'a str, u32)]) -> Option<Before<'a>> {
+    let (word, rest) = before.split_last()?;
+    Some(Before { word, earlier: rest.last().copied(), typed })
+}
+
 /// The `limit` best words, each once.
 fn best(mut words: Vec<(String, f32)>, limit: usize) -> Vec<String> {
     words.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -278,7 +282,7 @@ impl phrase::Words for Handwritten<'_> {
     fn find(&self, reading: &Reading, first: bool) -> Vec<(String, f32)> {
         let (typed, before) = if first { (self.typed, self.before) } else { ("", &[][..]) };
         let after_two = self.vocabulary.typed_after(before);
-        let previous = before.last().map(|word| Before { word, typed: &after_two });
+        let previous = follows(before, &after_two);
         let joins = self.vocabulary.joins(typed);
         let mut all = Vec::new();
         for ((_, words), context) in self.vocabulary.parts.iter().zip(self.vocabulary.context(before.last().copied())) {
@@ -306,7 +310,7 @@ impl phrase::Words for Handwritten<'_> {
             }
             most
         };
-        let (after, alone) = (likeliest(before.last().map(|word| Before { word, typed: &after_two })), likeliest(None));
+        let (after, alone) = (likeliest(follows(&before, &after_two)), likeliest(None));
         after
             .into_iter()
             .zip(alone)
@@ -318,6 +322,7 @@ impl phrase::Words for Handwritten<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::next_lists;
     use crate::predict::Paths;
     use crate::swipe::tests::{Noise, draw, qwerty};
     use std::path::{Path, PathBuf};
@@ -328,7 +333,7 @@ mod tests {
         let words = Predictor::load(Paths {
             words: Some(data.join(language.file("words"))),
             hunspell: None,
-            next: Some(data.join(language.file("next"))),
+            next: Some(data.join(language.data_file("next"))),
             learned: learned.join(language.file("learned")),
             learned_next: learned.join(language.file("learned_next")),
             learned_swipes: learned.join(language.file("learned_swipes")),
@@ -357,25 +362,28 @@ mod tests {
         words.arrange(typed, previous.as_slice(), &vec![None; 5]).into_iter().flatten().collect()
     }
 
+    /// Lists of next words, as in `next_lists::tests::file`.
+    type Next = &'static [(&'static str, &'static [(&'static str, u8)])];
+
     /// Languages with made-up lists, as (code, words, next words). One without
     /// counts has only a dictionary.
-    fn made_up(name: &str, parts: &[(&str, &str, &str)]) -> Vocabulary {
+    fn made_up(name: &str, parts: &[(&str, &str, Next)]) -> Vocabulary {
         let dir = std::env::temp_dir().join(format!("pkboard-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let file = |name: String, text: &str| {
+        let file = |name: String, text: &[u8]| {
             std::fs::write(dir.join(&name), text).unwrap();
             Some(dir.join(name))
         };
-        let read = |&(code, words, next): &(&str, &str, &str)| {
+        let read = |&(code, words, next): &(&str, &str, Next)| {
             let counted = words.contains(' ');
             if !counted {
-                file(format!("{code}.aff"), "SET UTF-8\n");
+                file(format!("{code}.aff"), b"SET UTF-8\n");
             }
-            let list = file(format!("{code}.dic"), words);
+            let list = file(format!("{code}.dic"), words.as_bytes());
             let paths = Paths {
                 words: list.clone().filter(|_| counted),
                 hunspell: list.filter(|_| !counted),
-                next: file(format!("{code}.next"), next),
+                next: file(format!("{code}.next"), &next_lists::tests::file(next)),
                 learned: "/nonexistent/learned".into(),
                 learned_next: "/nonexistent/learned_next".into(),
                 learned_swipes: "/nonexistent/learned_swipes".into(),
@@ -426,7 +434,7 @@ mod tests {
         // of, but as a rare word.
         let ink = crate::handwriting::tests::samples(include_str!("../tests/ink.txt"));
         let (_, strokes) = ink.iter().find(|(word, _)| word == "minimum").unwrap();
-        let words = made_up("written", &[("en", "the 890000\nmininum 1000\n", ""), ("it", "a 60\nminimum 40\n", "")]);
+        let words = made_up("written", &[("en", "the 890000\nmininum 1000\n", &[]), ("it", "a 60\nminimum 40\n", &[])]);
         let found = words.handwritten(&Reader::new().unwrap(), strokes, "", &[], 5).unwrap();
         assert_eq!((found.words, &found.others[0]), (vec!["minimum".into()], &phrase::Other { at: 0..1, text: "mininum".into() }));
     }
@@ -442,7 +450,7 @@ mod tests {
 
     #[test]
     fn your_own_words_are_read() {
-        let mut words = made_up("own", &[("en", "the 890000\n", "")]);
+        let mut words = made_up("own", &[("en", "the 890000\n", &[])]);
         assert_ne!(reading_of(UNCLEAR, &words), "Casa");
         words.set_personal(&["Casa".to_string()]);
         assert_eq!(reading_of(UNCLEAR, &words), "Casa");
@@ -450,7 +458,7 @@ mod tests {
 
     #[test]
     fn a_wrong_reading_gives_way_and_says_nothing_about_swipes() {
-        let words = made_up("wrong", &[("en", "the 890000\ncosa 1000\ncasa 1000\n", "")]);
+        let words = made_up("wrong", &[("en", "the 890000\ncosa 1000\ncasa 1000\n", &[])]);
         let first = reading_of(UNCLEAR, &words);
         let other = if first == "casa" { "cosa" } else { "casa" };
         let after = |by, times| {
@@ -523,7 +531,8 @@ mod tests {
     fn unequal(name: &str) -> Vocabulary {
         let english = "the 890000\na 100000\nzone 5000\ntable 1000\ncote 1000\n";
         let italian = "a 10\ntango 40\nzebra 10\ncoté 40\n";
-        made_up(name, &[("en", english, "a zone:1000000 table:1000\n"), ("it", italian, "a tango:60 zebra:40\n")])
+        let (after_en, after_it): (Next, Next) = (&[("a", &[("zone", 1), ("table", 110)])], &[("a", &[("tango", 8), ("zebra", 15)])]);
+        made_up(name, &[("en", english, after_en), ("it", italian, after_it)])
     }
 
     #[test]
@@ -544,7 +553,7 @@ mod tests {
 
     #[test]
     fn a_word_without_a_count_ranks_between_common_and_rare_ones() {
-        let words = made_up("unranked", &[("en", "the 1000000\ntable 100000\ntabard 3\n", ""), ("it", "1\ntaberna\n", "")]);
+        let words = made_up("unranked", &[("en", "the 1000000\ntable 100000\ntabard 3\n", &[]), ("it", "1\ntaberna\n", &[])]);
         assert_eq!(strip(&words, "tab", None), ["table", "taberna", "tabard"]);
     }
 
@@ -653,7 +662,7 @@ mod tests {
         let saved = read();
         // With learning off none of it counts, but it stays.
         words.set_use_learned(false);
-        assert_eq!(first(&words, &["ho", "un"]), first(&vocabulary(&["en", "it"], Path::new("/nonexistent")), &["un"]));
+        assert_eq!(first(&words, &["ho", "un"]), first(&vocabulary(&["en", "it"], Path::new("/nonexistent")), &["ho", "un"]));
         words.set_use_learned(true);
         words.unlearn("Pandolfi");
         words.save();

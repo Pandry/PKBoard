@@ -918,7 +918,8 @@ impl Dispatch2<ZwpInputMethodContextV1, App> for ImContextData {
                 // auto_caps: an empty field or a ". " before the cursor.
                 if app.sink.at_sentence_start() {
                     app.typing.sentence_start();
-                    app.dirty = true;
+                    // Shift gives the words that start a sentence a capital.
+                    app.update_suggestions();
                 }
             }
             Notice::Committed => app.field_state_committed(),
@@ -2225,8 +2226,13 @@ impl App {
     /// altcode preview keeps the spot during a run. Not on the lock
     /// screen — the copied text would show to anyone there.
     fn clipboard_chip(&self) -> Option<&str> {
+        self.fresh_copy().filter(|_| self.suggestions.iter().all(Option::is_none))
+    }
+
+    /// The copied text, for a while after it was copied.
+    fn fresh_copy(&self) -> Option<&str> {
         let (text, at) = self.clipboard.as_ref()?;
-        (at.elapsed() < CLIPBOARD_TTL && !self.locked() && self.suggestions.iter().all(Option::is_none)).then_some(text.as_str())
+        (at.elapsed() < CLIPBOARD_TTL && !self.locked()).then_some(text.as_str())
     }
 
     /// A running altcode, for the strip to preview.
@@ -2602,6 +2608,15 @@ impl App {
         self.word_menu_place()?.1.iter().position(|cell| cell.contains(pos.0 as f32, pos.1 as f32))
     }
 
+    /// `before`, the finished words before the one that is `typing`, and the
+    /// start of the sentence if that is known to come right before them.
+    fn since_start<'a>(&self, mut before: Vec<&'a str>, typing: &str) -> Vec<&'a str> {
+        if before.len() < 2 && self.sink.begins_sentence(&before, typing) {
+            before.insert(0, predict::START);
+        }
+        before
+    }
+
     fn update_suggestions(&mut self) {
         self.typed_word = None;
         let word = self.typing.word();
@@ -2616,17 +2631,25 @@ impl App {
             self.typed_word = self.typed_in_strip();
             // It covers the last slot of the strip: leave out what goes there.
             let covered = usize::from(self.typed_word.is_some()) * (1 + usize::from(self.altcode_preview().is_some()));
-            let mut slots = self.vocabulary.arrange(word, &self.typing.before(), &self.suggestions[..SUGGESTION_SLOTS - covered]);
+            let mut slots = self.vocabulary.arrange(
+                word,
+                &self.since_start(self.typing.before(), word),
+                &self.suggestions[..SUGGESTION_SLOTS - covered],
+            );
             slots.resize(SUGGESTION_SLOTS, None);
             slots
-        } else if self.typing.previous().is_some() {
+        } else {
+            let before = self.since_start(self.typing.before(), "");
+            let starts = before == [predict::START];
+            // A fresh copy waits in an empty strip: leave it empty.
+            let next =
+                if starts && self.fresh_copy().is_some() { Vec::new() } else { self.vocabulary.next_words(&before, SUGGESTION_SLOTS) };
+            let capital = starts && self.typing.shift_active();
             let mut next: Vec<Option<String>> =
-                self.vocabulary.next_words(&self.typing.before(), SUGGESTION_SLOTS).into_iter().map(Some).collect();
+                next.into_iter().map(|word| Some(if capital { predict::capitalized(&word) } else { word })).collect();
             next.resize(SUGGESTION_SLOTS, None);
             self.typed_word = self.typed_in_strip();
             next
-        } else {
-            vec![None; SUGGESTION_SLOTS]
         };
         self.dirty = true;
     }
@@ -3528,7 +3551,8 @@ impl App {
     /// and the finished words before them.
     fn before_guess(&self) -> (bool, Vec<&str>) {
         let joins = self.vocabulary.joins(self.typing.word());
-        (joins, self.typing.before_guess(joins))
+        let typing = if joins { self.typing.word() } else { "" };
+        (joins, self.since_start(self.typing.before_guess(joins), typing))
     }
 
     /// Strip keys that do nothing here. KWin places the lock screen's

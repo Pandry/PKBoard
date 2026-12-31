@@ -2,7 +2,7 @@ Name:           pkboard
 Version:        0.7.10
 Release:        1%{?dist}
 Summary:        On-screen keyboard for KDE Plasma on Wayland, for touch and mouse
-License:        MIT AND CC-BY-SA-4.0 AND CC-BY-4.0 AND CC-BY-2.0
+License:        MIT AND CC-BY-SA-4.0 AND CC-BY-4.0 AND CC-BY-2.0 AND Apache-2.0 AND CC0-1.0
 URL:            https://github.com/Pandry/PKBoard
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 
@@ -56,8 +56,9 @@ popd
 install -Dm0755 target/release/%{name} %{buildroot}%{_bindir}/%{name}
 install -Dm0644 data/words.txt %{buildroot}%{_datadir}/%{name}/words.txt
 install -Dm0644 data/words.it.txt %{buildroot}%{_datadir}/%{name}/words.it.txt
-install -Dm0644 data/next.txt %{buildroot}%{_datadir}/%{name}/next.txt
-install -Dm0644 data/next.it.txt %{buildroot}%{_datadir}/%{name}/next.it.txt
+install -Dm0644 data/next.bin %{buildroot}%{_datadir}/%{name}/next.bin
+install -Dm0644 data/next.it.bin %{buildroot}%{_datadir}/%{name}/next.it.bin
+install -Dm0644 data/LICENSES %{buildroot}%{_datadir}/%{name}/LICENSES
 install -Dm0644 assets/emoji/*.svg -t %{buildroot}%{_datadir}/%{name}/emoji/
 install -Dm0644 assets/emoji/NOTICE.txt %{buildroot}%{_datadir}/%{name}/emoji/NOTICE.txt
 install -Dm0644 /dev/stdin %{buildroot}%{_datadir}/applications/%{name}.desktop <<'DESKTOP'
@@ -161,7 +162,7 @@ fi
 %{_datadir}/metainfo/io.github.pandry.PKBoard.metainfo.xml
 %{_udevrulesdir}/70-pkboard-uinput.rules
 %{_libdir}/qt6/plugins/plasma/kcms/systemsettings/kcm_pkboard.so
-%license LICENSE packaging/DATA-LICENSES
+%license LICENSE
 %doc README.md
 
 %changelog

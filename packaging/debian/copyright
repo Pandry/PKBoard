@@ -13,9 +13,17 @@ Files: data/words.txt data/words.it.txt
 Copyright: Hermit Dave (FrequencyWords)
 License: CC-BY-SA-4.0
 
-Files: data/next.txt data/next.it.txt
-Copyright: Tatoeba (https://tatoeba.org)
-License: CC-BY-2.0
+Files: data/next.bin data/next.it.bin
+Copyright: Tatoeba (https://tatoeba.org) and the authors of its sentences
+           The OpenAssistant contributors (OpenAssistant Conversations, OASST1)
+           Mozilla Common Voice contributors
+License: CC-BY-2.0 and Apache-2.0 and CC0-1.0
+Comment: Which words often follow which, counted in sentences of these three;
+ data/next.it.bin in those of Tatoeba alone. See data/LICENSES.
+
+Files: data/LICENSES
+Copyright: The Apache Software Foundation (the text of its license)
+License: Apache-2.0
 
 Files: data/handwriting.bin tests/ink.txt tests/unclear.txt tests/pictures.txt
 Copyright: F. Prat, M. Castro, D. Llorens, A. Marzal, J. Vilar (UJI Pen Characters, Version 2)
@@ -44,3 +52,9 @@ License: MIT
  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  SOFTWARE.
+
+License: Apache-2.0
+ The full text is in /usr/share/common-licenses/Apache-2.0.
+
+License: CC0-1.0
+ The full text is in /usr/share/common-licenses/CC0-1.0.

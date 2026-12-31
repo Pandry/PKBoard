@@ -17,6 +17,7 @@ use std::path::PathBuf;
 
 use crate::corrections::{Corrections, Guess};
 use crate::language::{lower, unaccented};
+use crate::next_lists::{NextLists, Place};
 use crate::{handwriting, hunspell, swipe};
 
 /// A suggestion is shown only if clicking it saves at least this many clicks
@@ -48,26 +49,27 @@ impl Word {
     }
 }
 
-/// A word that often comes next, from `next.txt`.
-#[derive(Clone)]
-struct Next {
-    /// Index into `Predictor::words`.
-    word: u32,
-    base: f32,
-}
+/// In place of the word before the next one: a sentence starts there.
+pub const START: &str = "";
+
+/// The score of a next word that is certain. One a tenth as likely has 2.3
+/// less, and one that never comes there but is learned starts from 0.
+const CERTAIN: f32 = 10.0;
 
 /// What a word follows.
 #[derive(Clone, Copy)]
 pub struct Before<'a> {
-    /// The finished word before it.
+    /// The finished word before it, or `START`.
     pub word: &'a str,
+    /// The one before that, or `START`, if known.
+    pub earlier: Option<&'a str>,
     /// What you typed after that word and the one before it (see `phrases`).
     pub typed: &'a [(&'a str, u32)],
 }
 
 impl<'a> From<&'a str> for Before<'a> {
     fn from(word: &'a str) -> Self {
-        Before { word, typed: &[] }
+        Before { word, earlier: None, typed: &[] }
     }
 }
 
@@ -99,7 +101,7 @@ pub struct Paths {
     pub words: Option<PathBuf>,
     /// A Hunspell dictionary (`.dic`), for when there is no `words`.
     pub hunspell: Option<PathBuf>,
-    /// Common next words (`next.txt`).
+    /// Common next words (`next.bin`).
     pub next: Option<PathBuf>,
     /// Words you used (`learned.txt`).
     pub learned: PathBuf,
@@ -121,8 +123,8 @@ pub struct Predictor {
     ranked: bool,
     /// The logarithm of all of `words` together, on the scale of their `base`.
     total: f32,
-    /// Keyed by index into `words`, so each word is stored once.
-    next: HashMap<u32, Vec<Next>>,
+    /// Common next words.
+    next: NextLists,
     learned: HashMap<String, u32>,
     /// Word -> words you typed after it -> count, in dictionary spelling.
     learned_next: HashMap<String, HashMap<String, u32>>,
@@ -151,7 +153,7 @@ impl Predictor {
             joining: HashSet::new(),
             ranked: true,
             total: 0.0,
-            next: HashMap::new(),
+            next: NextLists::default(),
             learned: HashMap::new(),
             learned_next: HashMap::new(),
             corrections: Default::default(),
@@ -204,13 +206,7 @@ impl Predictor {
         placed.sort_by(|a, b| a.1.key().cmp(b.1.key()));
         let moved: HashMap<u32, u32> = placed.iter().zip(0..).filter_map(|((old, _), new)| Some(((*old)?, new))).collect();
         self.words = placed.into_iter().map(|(_, word)| word).collect();
-        let next = std::mem::take(&mut self.next).into_iter();
-        self.next = next
-            .filter_map(|(first, list)| {
-                let list = list.into_iter().filter_map(|next| Some(Next { word: *moved.get(&next.word)?, ..next }));
-                Some((*moved.get(&first)?, list.collect()))
-            })
-            .collect();
+        self.next.move_words(&moved);
     }
 
     /// Read `learned.txt`, `learned_next.txt`, `learned_swipes.txt` and
@@ -265,23 +261,10 @@ impl Predictor {
         }
     }
 
-    /// Read `next.txt`: "how to:8957 many:4371 ...".
+    /// Read `next.bin`.
     fn load_next(&mut self) {
-        let Some(text) = self.paths.next.as_ref().and_then(|path| fs::read_to_string(path).ok()) else { return };
-        for line in text.lines() {
-            let mut fields = line.split(' ');
-            let Some(first) = fields.next().and_then(|w| self.find(w)) else { continue };
-            let next: Vec<Next> = fields
-                .filter_map(|field| {
-                    let (word, count) = field.rsplit_once(':')?;
-                    let count: f32 = count.parse().ok()?;
-                    Some(Next { word: self.find(word)? as u32, base: count.max(1.0).ln() })
-                })
-                .collect();
-            if !next.is_empty() {
-                self.next.insert(first as u32, next);
-            }
-        }
+        let data = self.paths.next.as_ref().and_then(|path| fs::read(path).ok());
+        self.next = data.and_then(|data| NextLists::read(&data, |word| self.find(word))).unwrap_or_default();
     }
 
     /// The first dictionary entry spelled like `word` without apostrophes:
@@ -436,26 +419,20 @@ impl Predictor {
         ranked.into_iter().take(limit).map(|(i, score)| (self.words[i].form.to_string(), score)).collect()
     }
 
-    /// `total`, for the scores of the words after `previous`.
-    pub fn next_total(&self, previous: &str) -> f32 {
-        let (_, previous) = self.split_joining(previous);
-        let next = self.lookup(previous).and_then(|prev| self.next.get(&(prev as u32)));
-        next.map_or(0.0, |next| next.iter().map(|next| next.base.exp()).sum::<f32>().ln())
-    }
-
     /// Words likely to follow `previous` (index into `words` -> score):
     /// common next words, boosted by the ones you type after it, and again by
-    /// the ones you type after the last two words.
+    /// the ones you type after the last two words. The scores of two
+    /// languages can be compared.
     fn next_scores(&self, previous: Before) -> HashMap<usize, f32> {
-        let mut scores: HashMap<usize, f32> = HashMap::new();
-        let known = self.lookup(self.split_joining(previous.word).1);
-        for next in known.and_then(|prev| self.next.get(&(prev as u32))).into_iter().flatten() {
-            scores.insert(next.word as usize, next.base);
-        }
+        let place = |word| if word == START { Some(Place::Start) } else { self.lookup(self.split_joining(word).1).map(Place::After) };
+        let last = place(previous.word);
+        let listed = last.map_or(Vec::new(), |last| self.next.after(previous.earlier.and_then(place), last));
+        let mut scores: HashMap<usize, f32> = listed.into_iter().map(|(word, share)| (word, (share + CERTAIN).max(0.0))).collect();
         if !self.use_learned {
             return scores;
         }
-        let after_one = known.and_then(|prev| self.learned_next.get(&*self.words[prev].form)).into_iter().flatten();
+        let form = last.and_then(|last| if let Place::After(word) = last { Some(&*self.words[word].form) } else { None });
+        let after_one = form.and_then(|form| self.learned_next.get(form)).into_iter().flatten();
         // The two words may be another language's.
         let after_two = previous.typed.iter().map(|(word, count)| (*word, *count));
         for (word, count) in after_one.map(|(word, count)| (word.as_str(), *count)).chain(after_two) {
@@ -640,6 +617,12 @@ fn clicks_saved(typed: &str, suggestion: &str) -> usize {
     by_hand.saturating_sub(1)
 }
 
+/// "hello" -> "Hello".
+pub fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
+}
+
 /// "Hel" + "hello" -> "Hello"; "HEL" + "hello" -> "HELLO"; keeps "I'm" as is.
 fn match_case(typed: &str, form: &str) -> String {
     let mut typed_chars = typed.chars().filter(|c| c.is_alphabetic());
@@ -649,10 +632,7 @@ fn match_case(typed: &str, form: &str) -> String {
         return form.to_uppercase();
     }
     if first_upper {
-        let mut chars = form.chars();
-        if let Some(first) = chars.next() {
-            return first.to_uppercase().chain(chars).collect();
-        }
+        return capitalized(form);
     }
     form.to_string()
 }
@@ -666,7 +646,7 @@ mod tests {
         Predictor::load(Paths {
             words: Some(data.join("words.txt")),
             hunspell: None,
-            next: Some(data.join("next.txt")),
+            next: Some(data.join("next.bin")),
             learned: PathBuf::from("/nonexistent/learned.txt"),
             learned_next: PathBuf::from("/nonexistent/learned_next.txt"),
             learned_swipes: PathBuf::from("/nonexistent/learned_swipes.txt"),
@@ -681,7 +661,7 @@ mod tests {
         let mut p = Predictor::load(Paths {
             words: Some(data.join("words.txt")),
             hunspell: None,
-            next: Some(data.join("next.txt")),
+            next: Some(data.join("next.bin")),
             learned: PathBuf::from("/dev/null/learned.txt"),
             learned_next: PathBuf::from("/dev/null/learned_next.txt"),
             learned_swipes: PathBuf::from("/dev/null/learned_swipes.txt"),
@@ -699,7 +679,7 @@ mod tests {
         let mut p = Predictor::load(Paths {
             words: Some(data.join("words.txt")),
             hunspell: None,
-            next: Some(data.join("next.txt")),
+            next: Some(data.join("next.bin")),
             learned: dir.join("learned.txt"),
             learned_next: dir.join("learned_next.txt"),
             learned_swipes: dir.join("learned_swipes.txt"),
@@ -740,8 +720,52 @@ mod tests {
         }
     }
 
-    /// Slurs taken out of `data/words.txt`, with the `next.txt` lines for the
-    /// words after them, so they are never suggested, offered as a next word,
+    /// The words in one of our lists of next words, and "a b" for which comes
+    /// after which, in lowercase.
+    fn next_words_of(name: &str) -> HashSet<String> {
+        let data = fs::read(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data")).join(name)).unwrap();
+        crate::next_lists::tests::words_and_pairs(&data)
+    }
+
+    #[test]
+    fn shipped_next_words_leave_out_what_nobody_should_be_offered() {
+        let tools = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/next_words"));
+        for (list, unwanted) in [("next.bin", "unwanted.en.txt"), ("next.it.bin", "unwanted.it.txt")] {
+            let listed = next_words_of(list);
+            assert!(listed.len() > 10_000, "{list}");
+            let text = fs::read_to_string(tools.join(unwanted)).unwrap();
+            let words = text.lines().flat_map(|line| line.split('#').next().unwrap_or("").split(',')).map(str::trim);
+            for word in words.filter(|word| !word.is_empty()) {
+                assert!(!listed.contains(word), "{word} is in {list}: rebuild it");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sentence_has_its_own_first_words() {
+        let mut p = predictor();
+        assert_eq!(p.next_words(START.into(), 1), ["I"]);
+        // "me" is common, but rarely comes first.
+        assert_eq!(p.suggest("m", None, 1), ["me"]);
+        assert_eq!(p.suggest("m", Some(START.into()), 1), ["my"]);
+        // After the first word, that it was the first counts too.
+        let after = |p: &Predictor, earlier| p.next_words(Before { earlier, ..Before::from("I") }, 5);
+        assert_ne!(after(&p, Some(START)), after(&p, None));
+        p.set_use_learned(false);
+        assert_eq!(p.next_words(START.into(), 1), ["I"]);
+    }
+
+    #[test]
+    fn two_words_before_say_more_than_one() {
+        let p = predictor();
+        let next = |earlier, word| p.next_words(Before { word, earlier, typed: &[] }, 1);
+        assert_ne!(next(None, "you"), ["for"]);
+        assert_eq!(next(Some("thank"), "you"), ["for"]);
+        // What isn't a word tells nothing.
+        assert_eq!(next(Some("xqzzyv"), "you"), next(None, "you"));
+    }
+
+    /// Slurs taken out of `data/words.txt` and the lists of next words, so they are never suggested, offered as a next word,
     /// or learned. Typing them still works. Keep them out if the list is
     /// ever rebuilt.
     const SLURS: &str = "nigga niggas nigger niggers chink chinks kike gook gooks spic spics wop dago Jap Japs coon coons darkie darkies honky \
@@ -756,12 +780,9 @@ mod tests {
         for slur in &slurs {
             assert!(p.find(slur).is_none(), "{slur} is in words.txt");
         }
-        let data = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data"));
-        for line in fs::read_to_string(data.join("next.txt")).unwrap().lines() {
-            for field in line.split(' ') {
-                let word = field.rsplit_once(':').map_or(field, |(word, _)| word);
-                assert!(!slurs.iter().any(|slur| slur.eq_ignore_ascii_case(word)), "{word} in next.txt: {line}");
-            }
+        let listed = next_words_of("next.bin");
+        for slur in &slurs {
+            assert!(!listed.contains(&slur.to_lowercase()), "{slur} is in next.bin");
         }
         // Everyday words that start the same way are still suggested.
         for (typed, word) in
@@ -776,7 +797,7 @@ mod tests {
         Predictor::load(Paths {
             words: Some(data.join("words.it.txt")),
             hunspell: None,
-            next: Some(data.join("next.it.txt")),
+            next: Some(data.join("next.it.bin")),
             learned: dir.join("learned.it.txt"),
             learned_next: dir.join("learned_next.it.txt"),
             learned_swipes: dir.join("learned_swipes.it.txt"),
@@ -814,11 +835,11 @@ mod tests {
             crucco crucchi mongoloide mongoloidi spastico spastici ritardato ritardata ritardati ritardate giudeo giudei puttana puttane \
             troia troie zoccola zoccole mignotta mignotte baldracca sgualdrina";
         let data = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data"));
-        for name in ["words.it.txt", "next.it.txt"] {
-            let text = fs::read_to_string(data.join(name)).unwrap();
-            for slur in SLURS.split_whitespace() {
-                assert!(!text.split([' ', '\n', ':']).any(|word| word.eq_ignore_ascii_case(slur)), "{slur} in {name}");
-            }
+        let words = fs::read_to_string(data.join("words.it.txt")).unwrap();
+        let listed = next_words_of("next.it.bin");
+        for slur in SLURS.split_whitespace() {
+            assert!(!words.split([' ', '\n']).any(|word| word.eq_ignore_ascii_case(slur)), "{slur} in words.it.txt");
+            assert!(!listed.contains(slur), "{slur} in next.it.bin");
         }
     }
 
@@ -933,14 +954,14 @@ mod tests {
         let p = predictor();
         // On its own, "m" isn't completed to "many" or "much" first.
         let plain = p.suggest("m", None, 5);
-        assert_ne!(plain[0], "many");
+        assert!(!["many", "much"].contains(&plain[0].as_str()));
         // After "how", the common next words starting with "m" lead, best first.
         let after_how = p.suggest("m", Some("how".into()), 5);
-        assert_eq!(after_how[..2], ["many", "much"]);
-        // The rest of the strip is still filled by frequency.
-        assert_eq!(after_how[2..], plain.iter().filter(|w| *w != "many" && *w != "much").take(3).cloned().collect::<Vec<_>>());
+        assert_eq!(after_how[..2], ["much", "many"]);
+        // The rest is still filled by frequency: "how mars" isn't listed.
+        assert_eq!(p.suggest("mars", Some("how".into()), 5), p.suggest("mars", None, 5));
         // Case of the typed prefix and of the previous word doesn't matter.
-        assert_eq!(p.suggest("M", Some("How".into()), 1), ["Many"]);
+        assert_eq!(p.suggest("M", Some("How".into()), 1), ["Much"]);
         // A previous word with no next-word data changes nothing.
         assert_eq!(p.suggest("m", Some("xqzzyv".into()), 5), plain);
     }
@@ -948,10 +969,10 @@ mod tests {
     #[test]
     fn learned_pairs_lead_while_typing() {
         let mut p = predictor();
-        // "how are" isn't in the shipped list; one use puts it first.
-        assert_ne!(p.suggest("a", Some("how".into()), 1), ["are"]);
-        p.learn_pair("how", "are");
-        assert_eq!(p.suggest("a", Some("how".into()), 1), ["are"]);
+        // Rarer after "how" than "are" is, until it is used.
+        assert_ne!(p.suggest("a", Some("how".into()), 1), ["about"]);
+        p.learn_pair("how", "about");
+        assert_eq!(p.suggest("a", Some("how".into()), 1), ["about"]);
     }
 
     #[test]

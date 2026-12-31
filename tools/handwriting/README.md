@@ -158,12 +158,18 @@ on. These flatter: compare them with each other, not with real writing.
 
 | Two to six words in a row | Words right | As many words as written | All right | After one tap |
 | --- | --- | --- | --- | --- |
-| Print, English | 96% | 95% | 88% | 93% |
-| Print, Italian | 96% | 98% | 89% | 94% |
-| Joined up, English | 73% | 72% | 44% | 55% |
-| Joined up, Italian | 76% | 79% | 47% | 58% |
-| With a number among them, English | 82% | 80% | 57% | 66% |
-| With a number among them, Italian | 86% | 85% | 62% | 71% |
+| Print, English | 96% | 95% | 89% | 94% |
+| Print, Italian | 96% | 97% | 88% | 93% |
+| Joined up, English | 74% | 73% | 46% | 56% |
+| Joined up, Italian | 77% | 79% | 49% | 58% |
+| With a number among them, English | 83% | 80% | 58% | 68% |
+| With a number among them, Italian | 87% | 86% | 63% | 72% |
+
+These rows were measured again, on the same samples, when the lists of next
+words in `data/` changed: joined-up phrases gained up to two and a half points, print
+stayed within half a point. The network and the other rows are as before.
+`samples.py` puts words in a row that the lists have in a row, so new samples
+differ from those in the archive, which were made from the old lists.
 
 Half of those with a number are print, half joined up. The number itself is right
 in 83% to 91% of the print ones, 94% if it is alone.

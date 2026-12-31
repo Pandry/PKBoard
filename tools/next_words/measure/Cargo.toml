@@ -1,0 +1,12 @@
+[package]
+name = "measure"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not part of the keyboard: see ../README.md.
+[workspace]
+
+[dependencies]
+# For the names of keys in src/layout.rs, which src/handwriting uses.
+evdev = "0.13.2"

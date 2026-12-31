@@ -25,6 +25,7 @@ import math
 import pathlib
 import random
 import re
+import sys
 
 import numpy as np
 
@@ -34,8 +35,11 @@ from alphabet import amount, equation, read_words
 from screen import as_on_a_screen
 
 HERE = pathlib.Path(__file__).parent
+sys.path.append(str(HERE.parent / "next_words"))
+import show  # noqa: E402
+
 DATA = HERE.parents[1] / "data"
-LANGUAGES = {"en": ("words.txt", "next.txt"), "it": ("words.it.txt", "next.it.txt")}
+LANGUAGES = {"en": ("words.txt", "next.bin"), "it": ("words.it.txt", "next.it.bin")}
 
 
 def save(folder, name, samples):
@@ -61,10 +65,10 @@ class Language:
         self.words = read_words(DATA / words)
         self.following = {}
         known = {word for word, _ in self.words}
-        for line in open(DATA / following, encoding="utf-8"):
-            first, *rest = line.split()
-            pairs = [(word, int(count)) for word, count in (pair.rsplit(":", 1) for pair in rest) if word in known]
-            if pairs and first in known:
+        for earlier, first, after in show.read(DATA / following):
+            # The five likeliest after one word, each with its share.
+            pairs = [(word, math.exp(-cost / 16)) for word, cost in after[:5] if word in known]
+            if not earlier and pairs and first in known:
                 self.following[first] = pairs
 
     def word(self, rng):

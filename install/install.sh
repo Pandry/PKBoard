@@ -438,6 +438,8 @@ restore_slot() {
     slot_restored
 }
 
+# The lists of next words from before they were .bin files.
+remove_old_lists() { as_target rm -f "$data_dir/next.txt" "$data_dir/next.it.txt"; }
 # The settings page's plugin files, wherever the last build put them.
 kcm_files() { page_files "$kcm_prefix" 'kcm_pkboard*'; }
 kcm_plugin() { page_files "$kcm_prefix" kcm_pkboard.so | head -n 1; }
@@ -545,7 +547,8 @@ if $uninstall; then
     done
     if ours "$autostart"; then run_as_user rm -f "$autostart"; fi
     as_target rm -f "$bin_dest"
-    for words in "$here"/data/*.txt; do as_target rm -f "$data_dir/$(basename "$words")"; done
+    for file in "$here"/data/*; do as_target rm -f "$data_dir/$(basename "$file")"; done
+    remove_old_lists
     for layout in "$here"/layouts/*.txt; do as_target rm -f "$data_dir/layouts/$(basename "$layout")"; done
     as_target rmdir --ignore-fail-on-non-empty "$data_dir/layouts" 2>/dev/null || true
     for icon in "$here"/assets/emoji/*.svg; do as_target rm -f "$data_dir/emoji/$(basename "$icon")"; done
@@ -588,7 +591,8 @@ if ! $system && [[ -L "$old_data" && -d "$old_data" && ! -e "$data_dir" && ! -L 
     run_as_user cp -P "$old_data" "$data_dir"
 fi
 as_target install -Dm 0755 "$bin" "$bin_dest"
-for words in "$here"/data/*.txt; do as_target install -Dm 0644 "$words" "$data_dir/$(basename "$words")"; done
+for file in "$here"/data/*; do as_target install -Dm 0644 "$file" "$data_dir/$(basename "$file")"; done
+remove_old_lists
 for layout in "$here"/layouts/*.txt; do
     [ -e "$layout" ] || continue
     as_target install -Dm 0644 "$layout" "$data_dir/layouts/$(basename "$layout")"

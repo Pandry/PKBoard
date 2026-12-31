@@ -318,7 +318,8 @@ impl Typing {
         &self.word
     }
 
-    /// The finished word to suggest next words for, if any.
+    /// The last of `before`, if any.
+    #[cfg(test)]
     pub fn previous(&self) -> Option<&str> {
         self.previous.last().map(String::as_str)
     }
@@ -799,7 +800,8 @@ impl Typing {
                 // it can be read — it survives the backspaces and resets
                 // that clear `last_char` — which is the fallback.
                 let before = self.field_before.as_deref().and_then(|t| t.chars().last()).or(self.last_char);
-                self.cap_next |= matches!(before, Some('.' | '!' | '?'));
+                let abbreviated = self.field_before.as_deref().is_some_and(crate::sink::ends_in_abbreviation);
+                self.cap_next |= matches!(before, Some('.' | '!' | '?')) && !abbreviated;
                 self.last_space = before.map(|c| (c, Instant::now()));
             } else {
                 // The window is for a second space right after the first —
@@ -2737,6 +2739,13 @@ mod tests {
         t.click(KEY_COMMA);
         t.click(KEY_SPACE);
         assert!(!t.typing.shift_held());
+        // Nor does the dot of an abbreviation, where the field shows it.
+        for (before, arms) in [("ask dr.", false), ("ask her.", true)] {
+            t.typing.clear_mods();
+            t.typing.set_field_before(Some(before.into()));
+            t.click(KEY_SPACE);
+            assert_eq!(t.typing.shift_held(), arms, "{before}");
+        }
     }
 
     #[test]

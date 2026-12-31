@@ -9,7 +9,7 @@ pkgrel=1
 pkgdesc='Small, fast on-screen keyboard for KDE Plasma on Wayland, for mouse and touch'
 arch=('x86_64' 'aarch64')
 url='https://github.com/Pandry/PKBoard'
-license=('MIT' 'CC-BY-SA-4.0' 'CC-BY-4.0' 'LicenseRef-CC-BY-2.0-FR')
+license=('MIT' 'CC-BY-SA-4.0' 'CC-BY-4.0' 'LicenseRef-CC-BY-2.0-FR' 'Apache-2.0' 'CC0-1.0')
 depends=('plasma-workspace' 'kwin' 'libxkbcommon' 'fontconfig' 'libgcc' 'glibc'
          'qt6-base' 'qt6-declarative' 'kcmutils')
 optdepends=('kdialog: the About and Forget learned words dialogs')
@@ -50,8 +50,8 @@ package() {
   install -Dm0755 target/release/pkboard "$pkgdir/usr/bin/pkboard"
   install -Dm0644 data/words.txt "$pkgdir/usr/share/pkboard/words.txt"
   install -Dm0644 data/words.it.txt "$pkgdir/usr/share/pkboard/words.it.txt"
-  install -Dm0644 data/next.txt "$pkgdir/usr/share/pkboard/next.txt"
-  install -Dm0644 data/next.it.txt "$pkgdir/usr/share/pkboard/next.it.txt"
+  install -Dm0644 data/next.bin "$pkgdir/usr/share/pkboard/next.bin"
+  install -Dm0644 data/next.it.bin "$pkgdir/usr/share/pkboard/next.it.bin"
   install -Dm0644 assets/emoji/*.svg -t "$pkgdir/usr/share/pkboard/emoji/"
   install -Dm0644 assets/emoji/NOTICE.txt "$pkgdir/usr/share/pkboard/emoji/NOTICE.txt"
   install -Dm0644 packaging/pkboard.desktop "$pkgdir/usr/share/applications/pkboard.desktop"
@@ -67,5 +67,5 @@ package() {
   DESTDIR="$pkgdir" cmake --install kcm-build
   install -Dm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm0644 packaging/DATA-LICENSES "$pkgdir/usr/share/licenses/$pkgname/DATA-LICENSES"
+  install -Dm0644 data/LICENSES "$pkgdir/usr/share/licenses/$pkgname/DATA-LICENSES"
 }

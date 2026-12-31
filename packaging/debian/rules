@@ -21,8 +21,9 @@ override_dh_auto_install:
 	install -Dm0755 target/release/pkboard debian/pkboard/usr/bin/pkboard
 	install -Dm0644 data/words.txt debian/pkboard/usr/share/pkboard/words.txt
 	install -Dm0644 data/words.it.txt debian/pkboard/usr/share/pkboard/words.it.txt
-	install -Dm0644 data/next.txt debian/pkboard/usr/share/pkboard/next.txt
-	install -Dm0644 data/next.it.txt debian/pkboard/usr/share/pkboard/next.it.txt
+	install -Dm0644 data/next.bin debian/pkboard/usr/share/pkboard/next.bin
+	install -Dm0644 data/next.it.bin debian/pkboard/usr/share/pkboard/next.it.bin
+	install -Dm0644 data/LICENSES debian/pkboard/usr/share/doc/pkboard/DATA-LICENSES
 	install -Dm0644 assets/emoji/*.svg -t debian/pkboard/usr/share/pkboard/emoji/
 	install -Dm0644 assets/emoji/NOTICE.txt debian/pkboard/usr/share/pkboard/emoji/NOTICE.txt
 	install -Dm0644 packaging/pkboard.desktop debian/pkboard/usr/share/applications/pkboard.desktop

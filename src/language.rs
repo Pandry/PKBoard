@@ -110,7 +110,16 @@ impl Language {
     /// The name of this language's `name` file: "words" -> "words.it.txt".
     /// English has the plain names, from when it was the only one.
     pub fn file(&self, name: &str) -> String {
-        if self.code == ENGLISH.code { format!("{name}.txt") } else { format!("{name}.{}.txt", self.code) }
+        self.named(name, "txt")
+    }
+
+    /// The same for one that isn't text: "next" -> "next.it.bin".
+    pub fn data_file(&self, name: &str) -> String {
+        self.named(name, "bin")
+    }
+
+    fn named(&self, name: &str, kind: &str) -> String {
+        if self.code == ENGLISH.code { format!("{name}.{kind}") } else { format!("{name}.{}.{kind}", self.code) }
     }
 
     /// The `.dic` file of the installed Hunspell dictionary for this

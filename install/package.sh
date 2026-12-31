@@ -42,7 +42,7 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/$name/data" "$stage/$name/install" dist
 cp "$bin" README.md LICENSE "$stage/$name/"
-cp data/*.txt "$stage/$name/data/"
+cp data/* "$stage/$name/data/"
 cp -r layouts assets "$stage/$name/"
 cp install/install.sh install/70-pkboard-uinput.rules install/pkboard-login-screen \
     install/io.github.pandry.PKBoard.policy install/plasma-login-pkboard.conf \
