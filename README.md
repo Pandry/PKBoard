@@ -184,7 +184,7 @@ When you type a word that none of your languages has, such as a name, the rightm
 | To do this | Do this |
 |---|---|
 | Move the keyboard | Drag the ✛ grip in the strip. On the floating split, up and down moves both halves, and sideways moves them towards each other or apart. **Hold** it for the mode menu: slide to floating, floating split, docked or docked split, and let go. The pin at the end keeps the keyboard open (see below). |
-| Resize the keyboard | Drag the arrow grip in the bottom-right corner. The top-left corner stays in place, and keys may stretch from half to one-and-a-half times square. To resize freely, drag the grip with the right mouse button. Docked, and on the floating split, the grip is in the strip, and an outline shows the coming size until you let go. |
+| Resize the keyboard | Drag the arrow grip in the bottom-right corner. The top-left corner stays in place, and keys may stretch from half to one-and-a-half times square. To resize freely, drag the grip with the right mouse button. Docked, and on the floating split, the grip is in the strip, and the keyboard is shown stretched until you let go: then it is drawn anew at that size. |
 | Open it without a text field, for example for a shortcut | Choose **Show** in the tray icon's menu, or run `pkboard --show`. It stays, whatever has focus, until you hide it. Keys go to the window in front. F1 to F12 are in the top row, which is off at first; if it shows media keys, tap `fn` before. While it is docked, windows and Plasma's panel move up to make room. Maximized and tiled windows go back when it closes, but KWin leaves other windows where they were moved, and as small as they were made. |
 | Keep it when a text field opened it | **Hold** the ✛ grip and choose the pin at the end: now it stays as if you had opened it yourself. Choose the pin again, and it closes with the text field, or at once if there is none. While the keyboard stays, the grip shows a small pin. If PKBoard isn't KWin's virtual keyboard, there is no pin, as the keyboard never closes by itself. |
 | Hide the keyboard | Click `×` (top-right corner), choose **Hide** in the tray icon's menu, or run `pkboard --toggle`. |
@@ -312,7 +312,7 @@ Your settings, themes and learned words are kept. To remove them too, delete `~/
 | `src/hunspell.rs` | Reads the words of an installed Hunspell dictionary |
 | `src/pen.rs` | What a pen does, worked out from what the compositor reports about it, and what it may press |
 | `src/app/pen_input.rs` | Asks Wayland for pens, and passes what they do to the handlers in `app.rs` |
-| `src/wide_drag.rs` | Dragging the docked keyboard and the floating split: the size a resize comes to, and where its outline or the moving keys go |
+| `src/wide_drag.rs` | Dragging the docked keyboard and the floating split: the size a resize comes to, and where the picture of the keys goes meanwhile |
 | `src/app/wide_drag.rs` | Puts those on the screen, over the keyboard, so that it needn't be drawn at every step |
 | `src/app/writing.rs` | The writing area: feeds the pen or finger to `handwriting`, has the words read in the background, and types them |
 | `src/swipe.rs` | Swipe typing: finds the words a finger's path over the letters fits best |

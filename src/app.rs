@@ -63,7 +63,7 @@ use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
     xdg_activation_v1::XdgActivationV1,
 };
-use wide_drag::WideDrag;
+use wide_drag::{Board, WideDrag};
 
 use crate::config::{Config, ModifierTap, data_dir};
 use crate::discretion::Discretion;
@@ -1292,10 +1292,14 @@ pub fn run(mode: Mode) -> End {
         }
         if app.frame_pending {
             // One frame at a time, with the newest of what happened.
-        } else if app.wide.moved() {
-            app.show_drag();
-        } else if app.dirty && !app.wide.carrying() {
-            app.draw();
+        } else {
+            if app.dirty {
+                app.draw();
+            }
+            // Not after a frame of the keyboard itself: that is on its way.
+            if app.wide.moved() && !app.frame_pending {
+                app.show_drag();
+            }
         }
         let _ = app.conn.flush();
     }
@@ -4218,13 +4222,20 @@ impl App {
             }
             _ => surface.set_buffer_scale(self.scale.max(1)),
         }
+        let board = Board { buffer, size: (pw, ph), scale: f, sized: fractional };
+        if self.wide.carrying() {
+            // The keyboard is empty meanwhile.
+            self.change_picture(board);
+            self.dirty = false;
+            return;
+        }
         surface.damage_buffer(0, 0, pw, ph);
         surface.frame(&self.qh, FrameCallbackData(surface.clone()));
-        if buffer.attach_to(&surface).is_err() {
+        if board.buffer.attach_to(&surface).is_err() {
             return;
         }
         surface.commit();
-        self.wide_drawn(buffer, (pw, ph), f, fractional);
+        self.wide_drawn(board);
         self.frame_pending = true;
         self.dirty = false;
     }
@@ -6271,7 +6282,7 @@ impl App {
             let x = start_x + (self.pointer_pos.0 - start_local.0) as i32;
             let x = x.clamp(-room, room);
             if x != self.config.dock_x {
-                let carried = self.carry();
+                let carried = self.pick_up();
                 self.config.dock_x = x;
                 self.config_dirty = true;
                 if !carried {
@@ -6601,7 +6612,7 @@ impl App {
         if place == was {
             return false;
         }
-        let carried = !pane && self.carry();
+        let carried = !pane && self.pick_up();
         (self.config.split_inset, self.config.split_lift) = (place.inset, place.lift);
         self.config_dirty = true;
         self.hover = None;

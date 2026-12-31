@@ -1,14 +1,11 @@
 //! Dragging the docked keyboard or the floating split, which are as wide as
 //! the screen. To paint all of that anew for each step is slow, and each new
 //! height of the docked one has KWin rearrange the screen. So the keyboard
-//! stays as it is during a drag: a resize shows an outline of the size to
-//! come, and a move slides a picture of the keys. This works out the size, and
-//! where these pieces go; `app/wide_drag.rs` puts them on the screen.
+//! stays as it is during a drag, and a picture of its keys moves with a move
+//! and stretches with a resize. This works out the size, and which parts of
+//! the picture go where; `app/wide_drag.rs` puts them on the screen.
 
 use crate::split::Place;
-
-/// How thick the outline is, in logical pixels.
-const LINE: i32 = 3;
 
 /// What a resize changes: the width of the keys, and the keyboard's height.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +53,7 @@ pub struct Tile {
 
 impl Tile {
     /// The whole pixels that `start..end` touches, `height` high.
-    pub fn column(start: f32, end: f32, height: i32) -> Tile {
+    fn column(start: f32, end: f32, height: i32) -> Tile {
         let x = start.floor() as i32;
         Tile { x, y: 0, w: (end.ceil() as i32 - x).max(1), h: height.max(1) }
     }
@@ -80,35 +77,16 @@ impl Tile {
     }
 }
 
-/// What a piece of the outline is filled with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ink {
-    Inside,
-    Line,
-}
-
-/// The outline of the coming `size`, on a keyboard that is `height` high now.
-/// The keys lie from `start` on for `width` pixels: all of it, or if there are
-/// halves, each as wide as `half` at either end.
-pub fn outline(size: Size, (start, width): (f32, f32), half: Option<f32>, height: u32) -> Vec<(Tile, Ink)> {
+/// The parts of a keyboard `height` high that have keys. They lie from `start`
+/// on for `width` pixels: all of it, or if there are halves, each as wide as
+/// `half` at either end.
+pub fn key_tiles((start, width): (f32, f32), half: Option<f32>, height: u32) -> Vec<Tile> {
     let end = start + width;
     let columns = match half.map(|half| half.min(width / 2.0)) {
         Some(half) => vec![(start, start + half), (end - half, end)],
         None => vec![(start, end)],
     };
-    let high = size.height as i32;
-    columns.into_iter().flat_map(|(from, to)| frame(Tile::column(from, to, high).moved(0, height as i32 - high))).collect()
-}
-
-fn frame(t: Tile) -> [(Tile, Ink); 5] {
-    let sides = Tile { y: t.y + LINE, h: (t.h - 2 * LINE).max(1), ..t };
-    [
-        (Tile { x: t.x + LINE, w: (t.w - 2 * LINE).max(1), ..sides }, Ink::Inside),
-        (Tile { h: LINE, ..t }, Ink::Line),
-        (Tile { y: t.y + t.h - LINE, h: LINE, ..t }, Ink::Line),
-        (Tile { w: LINE, ..sides }, Ink::Line),
-        (Tile { x: t.x + t.w - LINE, w: LINE, ..sides }, Ink::Line),
-    ]
+    columns.into_iter().map(|(from, to)| Tile::column(from, to, height as i32)).collect()
 }
 
 /// Where the split's halves are, taken up at `from`, once they are at `to`.
@@ -146,26 +124,13 @@ mod tests {
         assert_eq!(wide.dragged((9.0, 0.0), Sideways::Nothing, MIN, MAX), wide);
     }
 
-    /// Every pixel of the outline's box is covered by exactly one piece.
     #[test]
-    fn the_outline_stands_on_the_bottom_edge_without_gaps() {
-        for height in [170, 343, 500] {
-            let size = Size { width: 400, height };
-            for (half, boxes) in
-                [(None, vec![(100, 400)]), (Some(150.0), vec![(100, 150), (350, 150)]), (Some(9e9), vec![(100, 200), (300, 200)])]
-            {
-                let pieces = outline(size, (100.0, 400.0), half, 343);
-                assert_eq!(pieces.len(), 5 * boxes.len());
-                let area: i32 = pieces.iter().map(|(t, _)| t.w * t.h).sum();
-                assert_eq!(area, boxes.iter().map(|(_, w)| w).sum::<i32>() * height as i32);
-                for (part, (x, w)) in pieces.chunks(5).zip(boxes) {
-                    assert_eq!(part.iter().map(|(t, _)| t.x).min(), Some(x));
-                    assert_eq!(part.iter().map(|(t, _)| t.x + t.w).max(), Some(x + w));
-                    assert_eq!(part.iter().map(|(t, _)| t.y).min(), Some(343 - height as i32));
-                    assert_eq!(part.iter().map(|(t, _)| t.y + t.h).max(), Some(343));
-                }
-            }
-        }
+    fn the_keys_are_one_tile_or_two_halves() {
+        let tiles = |half| key_tiles((100.0, 400.0), half, 343).iter().map(|t| (t.x, t.y, t.w, t.h)).collect::<Vec<_>>();
+        assert_eq!(tiles(None), [(100, 0, 400, 343)]);
+        assert_eq!(tiles(Some(150.0)), [(100, 0, 150, 343), (350, 0, 150, 343)]);
+        // Too wide for the screen, they meet in the middle.
+        assert_eq!(tiles(Some(9e9)), [(100, 0, 200, 343), (300, 0, 200, 343)]);
     }
 
     #[test]

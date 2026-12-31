@@ -1,16 +1,13 @@
 //! Puts what `wide_drag.rs` works out on the screen. The pieces are
 //! subsurfaces of the keyboard: they may reach past its edges, stay above it,
 //! let every press through, and appear and move together with its next commit.
-//! Each shows a part of a picture KWin already has, or a single pixel
-//! stretched: moving them uploads nothing.
+//! Each shows a part of the keyboard's last frame, or a single pixel. KWin
+//! takes that in once: to move and stretch them uploads nothing.
 
 use super::*;
-use crate::wide_drag::{Ink, Sideways, Size, Tile, halves_at, outline};
+use crate::wide_drag::{Sideways, Size, Tile, halves_at, key_tiles};
 use smithay_client_toolkit::shm::slot::Buffer;
 use wayland_client::protocol::{wl_buffer::WlBuffer, wl_subsurface::WlSubsurface};
-
-/// How strongly the outline's inside is tinted, of 255.
-const TINT: u8 = 70;
 
 pub(super) struct WideDrag {
     subcompositor: Option<SubcompositorState>,
@@ -18,7 +15,9 @@ pub(super) struct WideDrag {
     board: Option<Board>,
     /// The size a resize has reached.
     size: Option<Size>,
-    shown: Option<Shown>,
+    picture: Option<Picture>,
+    /// What `picture` replaces. It goes once that one shows.
+    stale: Option<Picture>,
     /// The drag went on since the last frame.
     moved: bool,
     settling: Option<Settling>,
@@ -34,28 +33,20 @@ struct Settling {
     drawn: bool,
 }
 
-struct Board {
-    buffer: Buffer,
-    size: (i32, i32),
-    scale: f32,
+/// A frame of the whole keyboard.
+pub(super) struct Board {
+    pub buffer: Buffer,
+    pub size: (i32, i32),
+    pub scale: f32,
     /// The viewport sets the surface's size, whatever the buffer's.
-    sized: bool,
+    pub sized: bool,
 }
 
-enum Shown {
-    Outline(Outline),
-    Carried(Carried),
-}
-
+/// The keys, taken off the keyboard to slide or stretch over it.
 // The pieces are declared, and so dropped, before the buffers they show.
-struct Outline {
-    pieces: Vec<Piece>,
-    inside: Plain,
-    line: Plain,
-}
-
-/// The keys, taken off the keyboard to slide over it.
-struct Carried {
+struct Picture {
+    /// What the resized dock has behind its keys.
+    backdrop: Option<(Piece, Plain)>,
     pieces: Vec<Piece>,
     /// Where they were on the keyboard: the dock's keys, or the two halves.
     tiles: Vec<Tile>,
@@ -101,7 +92,7 @@ impl Drop for Piece {
 
 impl WideDrag {
     pub(super) fn new(subcompositor: Option<SubcompositorState>) -> Self {
-        WideDrag { subcompositor, board: None, size: None, shown: None, moved: false, settling: None }
+        WideDrag { subcompositor, board: None, size: None, picture: None, stale: None, moved: false, settling: None }
     }
 
     /// Whether the drag has something new to show.
@@ -111,7 +102,7 @@ impl WideDrag {
 
     /// Whether the keys are off the keyboard, which then isn't drawn.
     pub(super) fn carrying(&self) -> bool {
-        matches!(self.shown, Some(Shown::Carried(_))) && self.settling.is_none()
+        self.picture.is_some() && self.settling.is_none()
     }
 
     /// Whether a drag has to wait for the end of the one before.
@@ -131,8 +122,8 @@ impl WideDrag {
 
     /// The surface goes, or went: so does all that was on it.
     pub(super) fn surface_gone(&mut self) {
-        (self.shown, self.board, self.size, self.moved) = (None, None, None, false);
-        self.settling = None;
+        (self.picture, self.stale, self.board) = (None, None, None);
+        (self.size, self.moved, self.settling) = (None, false, None);
     }
 }
 
@@ -167,8 +158,9 @@ impl App {
         let max = Size { width: (ow as f32 - margin) as u32, height: high as u32 };
         let size = start.dragged(by, sideways, Size { width: MIN_W, height: MIN_H }, max);
         if self.wide.size.unwrap_or(start) != size {
+            // Even if it can't be shown, the size changes at the end.
             self.wide.size = Some(size);
-            self.wide.moved = true;
+            self.pick_up();
         }
     }
 
@@ -216,12 +208,12 @@ impl App {
     }
 
     /// The keyboard was drawn, and committed.
-    pub(super) fn wide_drawn(&mut self, buffer: Buffer, size: (i32, i32), scale: f32, sized: bool) {
-        self.wide.board = Some(Board { buffer, size, scale, sized });
+    pub(super) fn wide_drawn(&mut self, board: Board) {
+        self.wide.board = Some(board);
         if let Some(settling) = &mut self.wide.settling
             && !std::mem::replace(&mut settling.drawn, true)
         {
-            self.wide.shown = None;
+            (self.wide.picture, self.wide.stale) = (None, None);
             self.conn.display().sync(&self.qh, Settled);
         }
     }
@@ -237,30 +229,71 @@ impl App {
         }
     }
 
-    /// A move of the dock's keys or the split's halves is about to begin or go
-    /// on: slide a picture of them. False if it can't, so that the keyboard
-    /// has to be drawn at every step.
-    pub(super) fn carry(&mut self) -> bool {
+    /// A drag is about to begin or go on: show a picture of the keys instead
+    /// of the keyboard's own. False if that can't be.
+    pub(super) fn pick_up(&mut self) -> bool {
         if !self.wide.carrying() {
-            let height = self.size().1 as i32;
-            let tiles: Vec<Tile> = match self.split_panels() {
-                Some(panels) => panels.iter().map(|&(start, end)| Tile::column(start, end, height)).collect(),
-                None => {
-                    let (x, w) = self.key_area();
-                    vec![Tile::column(x, x + w, height)]
-                }
-            };
-            let from = self.split_place(self.output_size());
-            let Some(board) = self.wide.board.take() else { return false };
-            let new = |tile: &Tile| self.new_piece(board.buffer.wl_buffer(), Some(tile.source(f64::from(board.scale), board.size)));
-            let Some(pieces) = tiles.iter().map(new).collect() else {
-                self.wide.board = Some(board);
+            if self.wide.subcompositor.is_none() || self.viewporter.is_none() {
                 return false;
-            };
-            self.wide.shown = Some(Shown::Carried(Carried { pieces, tiles, from, empty: None, board }));
+            }
+            if self.dirty {
+                // Else the picture could have a key lit that is let go by now.
+                self.draw();
+                if self.dirty {
+                    return false;
+                }
+            }
+            let Some(board) = self.wide.board.take() else { return false };
+            match self.picture_of(board) {
+                Ok(picture) => self.wide.picture = Some(picture),
+                Err(board) => {
+                    self.wide.board = Some(board);
+                    return false;
+                }
+            }
         }
         self.wide.moved = true;
         true
+    }
+
+    /// The keyboard changed during a drag, for example as a password field
+    /// took the focus and the suggestions went.
+    pub(super) fn change_picture(&mut self, board: Board) {
+        let Ok(mut picture) = self.picture_of(board) else { return };
+        if let Some(old) = self.wide.picture.take() {
+            // The surface itself is where it was.
+            picture.from.lift = old.from.lift;
+            self.wide.stale = Some(old);
+        }
+        self.wide.picture = Some(picture);
+        self.wide.moved = true;
+    }
+
+    fn picture_of(&self, board: Board) -> Result<Picture, Board> {
+        // The first piece is the lowest.
+        let backdrop = if self.docked() && self.wide.size.is_some() { self.new_backdrop() } else { None };
+        let tiles = self.key_tiles();
+        let new = |tile: &Tile| self.new_piece(board.buffer.wl_buffer(), Some(tile.source(f64::from(board.scale), board.size)));
+        let Some(pieces) = tiles.iter().map(new).collect() else { return Err(board) };
+        Ok(Picture { backdrop, pieces, tiles, from: self.split_place(self.output_size()), empty: None, board })
+    }
+
+    /// Where the keyboard has keys, at the size and place it has now.
+    fn key_tiles(&self) -> Vec<Tile> {
+        let size = self.wide_size();
+        // Some keys reach past the middle of the unsplit keyboard.
+        let half = self.split_active().then(|| size.width as f32 / 2.0 + self.split_overhang(size.width) + layout::KEY_GAP);
+        key_tiles(self.key_area(), half, size.height)
+    }
+
+    fn new_backdrop(&self) -> Option<(Piece, Plain)> {
+        let color = self.plain(1, 1, self.dock_color())?;
+        Some((self.new_piece(color.buffer.wl_buffer(), None)?, color))
+    }
+
+    fn dock_color(&self) -> Rgba {
+        let bg = self.palette().bg;
+        Rgba(bg.0, bg.1, bg.2, 255)
     }
 
     fn new_piece(&self, buffer: &WlBuffer, source: Option<(f64, f64, f64, f64)>) -> Option<Piece> {
@@ -284,49 +317,63 @@ impl App {
         self.wide.moved = false;
         let Some(surface) = self.surface() else { return };
         // Out of `self` while it is worked on.
-        let shown = match (self.wide.shown.take(), self.wide.size) {
-            (Some(Shown::Carried(mut carried)), _) => {
-                self.slide(&mut carried, &surface);
-                Shown::Carried(carried)
-            }
-            (Some(Shown::Outline(outline)), Some(size)) => self.show_outline(outline, size),
-            (_, Some(size)) => match self.new_outline() {
-                Some(outline) => self.show_outline(outline, size),
-                // It can't be shown: the size still changes at the end.
-                None => return,
-            },
-            (other, None) => {
-                self.wide.shown = other;
-                return;
-            }
+        let Some(mut picture) = self.wide.picture.take() else { return };
+        let tiles = match self.wide.size {
+            Some(size) => self.resized_tiles(size),
+            None => self.moved_tiles(&picture),
         };
-        self.wide.shown = Some(shown);
+        for (piece, tile) in picture.pieces.iter_mut().zip(tiles) {
+            piece.put(tile);
+        }
+        if let (Some((backdrop, _)), Some(size)) = (&mut picture.backdrop, self.wide.size) {
+            let whole = Tile { x: 0, y: 0, w: self.size().0 as i32, h: size.height as i32 };
+            backdrop.put(whole.moved(0, self.top_shift(size)));
+        }
+        if picture.empty.is_none() {
+            // The pieces show this frame from now on: nothing may be drawn over
+            // it before KWin gives it back. (An error means it's marked already.)
+            let _ = picture.board.buffer.activate();
+            // The resized dock's background is a piece of its own: this one
+            // would still show the old height.
+            let solid = self.docked() && picture.backdrop.is_none();
+            picture.empty = self.attach_empty_board(&surface, &picture.board, solid);
+        }
+        self.wide.picture = Some(picture);
         surface.frame(&self.qh, FrameCallbackData(surface.clone()));
         surface.commit();
+        self.wide.stale = None;
         self.frame_pending = true;
     }
 
-    fn slide(&mut self, carried: &mut Carried, surface: &wl_surface::WlSurface) {
-        let tiles = match carried.tiles[..] {
-            [left, right] => halves_at([left, right], carried.from, self.split_place(self.output_size())).to_vec(),
-            _ => {
-                let x = self.key_area().0.floor() as i32;
-                carried.tiles.iter().map(|tile| Tile { x, ..*tile }).collect()
-            }
-        };
-        for (piece, tile) in carried.pieces.iter_mut().zip(tiles) {
-            piece.put(tile);
-        }
-        if carried.empty.is_none() {
-            carried.empty = self.attach_empty_board(surface, &carried.board);
+    fn moved_tiles(&self, picture: &Picture) -> Vec<Tile> {
+        match picture.tiles[..] {
+            [left, right] => halves_at([left, right], picture.from, self.split_place(self.output_size())).to_vec(),
+            _ => self.key_tiles(),
         }
     }
 
-    /// The keyboard without its keys: the dock's background, or nothing. As
-    /// large as before, so nothing around it moves.
-    fn attach_empty_board(&self, surface: &wl_surface::WlSurface, board: &Board) -> Option<Plain> {
-        let bg = self.palette().bg;
-        let color = if self.docked() { Rgba(bg.0, bg.1, bg.2, 255) } else { Rgba(0, 0, 0, 0) };
+    /// Where the keys will be at the coming `size`.
+    fn resized_tiles(&mut self, size: Size) -> Vec<Tile> {
+        let shift = self.top_shift(size);
+        // Ask the layout, as if it had that size.
+        let (now, saved_height) = (self.wide_size(), self.config.height);
+        self.set_wide_size(size);
+        let tiles = self.key_tiles();
+        self.set_wide_size(now);
+        // More than there is room for, maybe.
+        self.config.height = saved_height;
+        tiles.into_iter().map(|tile| tile.moved(0, shift)).collect()
+    }
+
+    /// How far down the top edge goes with `size`: the bottom one stays.
+    fn top_shift(&self, size: Size) -> i32 {
+        self.wide_size().height as i32 - size.height as i32
+    }
+
+    /// The keyboard without its keys: the dock's background if `solid`, or
+    /// nothing. As large as before, so nothing around it moves.
+    fn attach_empty_board(&self, surface: &wl_surface::WlSurface, board: &Board, solid: bool) -> Option<Plain> {
+        let color = if solid { self.dock_color() } else { Rgba(0, 0, 0, 0) };
         // As the last frame was, not as the scale is now: that may be news.
         let (w, h) = if board.sized { (1, 1) } else { board.size };
         let empty = self.plain(w, h, color)?;
@@ -344,34 +391,6 @@ impl App {
         Some(Plain { buffer, _pool: pool })
     }
 
-    fn new_outline(&self) -> Option<Outline> {
-        let Rgba(r, g, b, _) = self.palette().accent;
-        let pixel = |alpha: u8| self.plain(1, 1, Rgba(r, g, b, alpha));
-        Some(Outline { inside: pixel(TINT)?, line: pixel(255)?, pieces: Vec::new() })
-    }
-
-    fn show_outline(&mut self, mut shown: Outline, size: Size) -> Shown {
-        // Ask the layout where the keys would be at that size.
-        let now = self.wide_size();
-        let saved = self.config.height;
-        self.set_wide_size(size);
-        let area = self.key_area();
-        self.set_wide_size(now);
-        // More than there is room for, maybe.
-        self.config.height = saved;
-        // Some keys reach past the middle of the unsplit keyboard.
-        let half = self.split_active().then(|| size.width as f32 / 2.0 + self.split_overhang(size.width) + layout::KEY_GAP);
-        for (i, (tile, ink)) in outline(size, area, half, now.height).into_iter().enumerate() {
-            if shown.pieces.len() == i {
-                let pixel = if ink == Ink::Line { &shown.line } else { &shown.inside };
-                let Some(piece) = self.new_piece(pixel.buffer.wl_buffer(), None) else { break };
-                shown.pieces.push(piece);
-            }
-            shown.pieces[i].put(tile);
-        }
-        Shown::Outline(shown)
-    }
-
     /// The drag ended, or was cancelled. A size that wasn't applied by now is
     /// forgotten; moves stay where they got to.
     pub(super) fn end_wide_drag(&mut self) {
@@ -379,10 +398,8 @@ impl App {
         if self.wide.settling() {
             return;
         }
-        let up = match &self.wide.shown {
-            Some(Shown::Carried(carried)) if self.floating_split() => {
-                f64::from(self.split_place(self.output_size()).lift - carried.from.lift)
-            }
+        let up = match &self.wide.picture {
+            Some(picture) if self.floating_split() => f64::from(self.split_place(self.output_size()).lift - picture.from.lift),
             Some(_) => 0.0,
             None => return,
         };

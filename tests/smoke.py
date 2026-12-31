@@ -539,16 +539,14 @@ class Display:
             assert x >= 0 and y >= 0 and x + sw <= w and y + sh <= h, "a source past the buffer ends the connection"
 
     def boxes(self):
-        """The outline's boxes: each is an inside and four lines."""
-        parts = [(*p["at"], *p["size"]) for p in self.pieces.values()]
-        return [self.around(parts[i : i + 5]) for i in range(0, len(parts), 5)]
+        """Where the pieces are, the lowest first: x, y, width, height."""
+        return [(*p["at"], *p["size"]) for p in self.pieces.values()]
 
-    def outline(self):
-        """The box around all pieces on the screen: x, y, width, height."""
-        return self.around([(*p["at"], *p["size"]) for p in self.pieces.values()]) if self.pieces else None
-
-    @staticmethod
-    def around(boxes):
+    def covered(self):
+        """The box around all pieces on the screen."""
+        boxes = self.boxes()
+        if not boxes:
+            return None
         x, y = min(b[0] for b in boxes), min(b[1] for b in boxes)
         return x, y, max(b[0] + b[2] for b in boxes) - x, max(b[1] + b[3] for b in boxes) - y
 
@@ -3115,7 +3113,7 @@ def run_checks(binary, data):
             fingers(t, ("down", 2, (x * 256, y * 256)))
             slide(t, x, y - up)
             fingers(t, ("up", 2))
-            t.run(0.2)
+            t.until(lambda: t.size[1] == height, 3)
             check(
                 f"Resizing the split up by {up}",
                 (t.size, t.margin, [(top, h) for _, top, _, h in t.region]),
@@ -3132,12 +3130,12 @@ def run_checks(binary, data):
         top = 800 - t.margin[2] - t.size[1]
         for i in range(5):
             slide(t, x + i % 2, y + 20 - top)
-            heights.append(t.outline()[3])
+            heights.append(t.covered()[3])
         fingers(t, ("up", 2))
         t.run(0.2)
         check(
             "Resizing the split under a still finger",
-            (heights, t.size[1], t.margin, t.outline()),
+            (heights, t.size[1], t.margin, t.covered()),
             ([323] * 5, 323, (0, 0, 800 - 343, 0), None),
         )
 
@@ -3178,7 +3176,10 @@ def run_checks(binary, data):
         touch = {"touch": True, "pen": "pen"}.get(how, False)
         t.run(0.2)
         x, y = resize_grip(t) if grip == "resize" else t.hits()["move"]
+        drawn = t.commits
         hold(t, (x * 256, y * 256), touch)
+        # The lit grip is a frame of its own.
+        t.until(lambda: t.slow or t.commits > drawn, 2)
         t.geometries, t.damage, t.steps = t.geometries[-1:], [], 0
 
         def drag(right, down, wait=0.02):
@@ -3187,39 +3188,79 @@ def run_checks(binary, data):
 
         return drag, lambda: (release(t, touch), t.run(0.25))
 
-    # The width, height and place of the box that the outline makes.
-    for name, config, by, boxes, size, saved in [
-        ("dock", docked, (-60, -120), [(616, -120, 816, 463)], (2048, 463), (936, 816, 463, 0, 0, 0)),
-        ("smaller dock", docked, (50, 90), [(506, 90, 1036, 253)], (2048, 253), (936, 1036, 253, 0, 0, 0)),
-        ("full dock", docked + "dock_layout = full\n", (-60, -120), [(0, -120, 2048, 463)], (2048, 463), (936, 936, 463, 0, 0, 0)),
-        ("split dock", docked + "split = true\n", (-60, -120), [(0, -120, 535, 463), (1513, -120, 535, 463)], (2048, 463), (936, 996, 463, 0, 0, 0)),
-        ("floating split", halves + "split_inset = 70\n", (-60, -120), [(70, -120, 535, 463), (1443, -120, 535, 463)], (2048, 463), (996, 936, 463, 0, 70, 0)),
+    # Resizing stretches the keys' picture from where they were to where they
+    # will be. A dock's own background is a piece below them.
+    centred, left, right = (556, 0, 936, 343), (0, 0, 503, 343), (1545, 0, 503, 343)
+    for name, config, by, was, will, size, saved in [
+        ("dock", docked, (-60, -120), [centred], [(616, -120, 816, 463)], (2048, 463), (936, 816, 463, 0, 0, 0)),
+        ("smaller dock", docked, (50, 90), [centred], [(506, 90, 1036, 253)], (2048, 253), (936, 1036, 253, 0, 0, 0)),
+        ("full dock", docked + "dock_layout = full\n", (-60, -120), [(0, 0, 2048, 343)], [(0, -120, 2048, 463)], (2048, 463), (936, 936, 463, 0, 0, 0)),
+        ("split dock", docked + "split = true\n", (-60, -120), [left, right], [(0, -120, 535, 463), (1513, -120, 535, 463)], (2048, 463), (936, 996, 463, 0, 0, 0)),
+        ("floating split", halves + "split_inset = 70\n", (-60, -120), [(70, 0, 503, 343), (1475, 0, 503, 343)], [(70, -120, 535, 463), (1443, -120, 535, 463)], (2048, 463), (996, 936, 463, 0, 70, 0)),
     ]:
+        behind = [(0, 343 - size[1], *size)] if docked in config else []
         for how in ("mouse", "touch", "pen"):
             with wide(config) as t:
                 before = saved_size(t)
                 drag, let_go = grab(t, how, "resize")
+                drawn = t.board
                 for i in range(1, 11):
                     drag(by[0] * i / 10, by[1] * i / 10)
                 t.run(0.1)
-                through = all(p["region"] == [] for p in t.pieces.values())
+                pieces = list(t.pieces.values())
+                keys = pieces[len(behind) :]
+                off = [max(abs(a - b * 1.25) for a, b in zip(p["source"], box)) for p, box in zip(keys, was)]
                 check(
-                    f"Resizing the {name} only shows an outline, {how}",
-                    (t.boxes(), through, t.geometries, t.damage, t.steps <= 10, saved_size(t) == before),
-                    (boxes, True, [(2048, 343)], [], True, True),
+                    f"Resizing the {name} stretches the picture of its keys, {how}",
+                    (t.boxes(), [p["buffer"] == drawn for p in pieces], max(off) < 1, all(p["region"] == [] for p in pieces)),
+                    (behind + will, [False] * len(behind) + [True] * len(will), True, True),
+                )
+                # Nothing is drawn meanwhile: only the empty board, once.
+                check(
+                    f"Resizing the {name} leaves the keyboard as large, and empty, {how}",
+                    (t.geometries, t.image[:2], set(t.image[3]), len(t.damage), t.steps <= 10, saved_size(t) == before),
+                    ([(2048, 343)], (1, 1), {0}, 1, True, True),
                 )
                 t.order.clear()
                 let_go()
                 check(
-                    f"The outline of the {name} goes with the first new frame, {how}",
-                    t.order[: 1 + 5 * len(boxes)],
-                    [("frame", size)] + ["piece gone"] * 5 * len(boxes),
+                    f"The picture of the {name} goes with the first new frame, {how}",
+                    t.order[: 1 + len(pieces)],
+                    [("frame", size)] + ["piece gone"] * len(pieces),
                 )
                 check(
                     f"Resizing the {name} ends in one new size, {how}",
-                    (t.outline(), t.geometries, t.image[:2], saved_size(t)),
+                    (t.covered(), t.geometries, t.image[:2], saved_size(t)),
                     (None, [(2048, 343), size], (2560, int(size[1] * 1.25 + 0.5)), saved),
                 )
+
+    # A key let go just before is still lit in the last frame, if the next is
+    # late. The picture, which stays for the whole drag, is of a newer one.
+    for grip, config in [("resize", docked), ("move", docked), ("resize", halves), ("move", halves)]:
+        with wide(config) as t:
+            t.run(0.6)  # Past the check that follows the start.
+            x, y = (v * 5 // 1024 for v in t.pos("q"))
+
+            def key(buffer):
+                """A line of the picture through the key."""
+                fd, off, _, _, stride = t.buffers[buffer]
+                return os.pread(fd, 100, off + (y - 15) * stride + (x - 12) * 4)
+
+            unlit = key(t.board)
+            t.slow = True
+            hold(t, "q", touch=True)
+            lit = key(t.board) != unlit
+            release(t, touch=True)
+            late = key(t.board) != unlit
+            drag, let_go = grab(t, "touch", grip)
+            drag(0, -14)
+            drag(-20, -60)
+            t.slow = False
+            t.end_frame()
+            t.run(0.1)
+            shown = [p["buffer"] for p in t.pieces.values() if p["source"]]
+            check(f"No key stays lit in the picture, {grip}, {config.split()[2]}", (lit, late, {key(b) == unlit for b in shown}), (True, True, {True}))
+            let_go()
 
     # The keys themselves move, all of them along.
     for name, config, by, at, saved in [
@@ -3255,11 +3296,80 @@ def run_checks(binary, data):
                 now = t.hits()
                 check(
                     f"Moving the {name} ends with them there, {how}",
-                    (t.outline(), t.geometries, now["esc"][0] - hits["esc"][0], saved_size(t)),
+                    (t.covered(), t.geometries, now["esc"][0] - hits["esc"][0], saved_size(t)),
                     (None, [(2048, 343)], by[0] if config == docked else -by[0], saved),
                 )
 
-    # The outline shows the halves as they will be: up to the keys next to the
+    # A password field takes the focus during a drag: the words from before
+    # leave the strip at once. It is one new picture, in the same places.
+    for grip, config in [("resize", docked), ("move", docked), ("resize", halves), ("move", halves)]:
+        with wide(config) as t:
+            t.focus()
+            t.type("he")
+            t.run(0.6)
+            drag, let_go = grab(t, "touch", grip)
+            drag(0, -14)
+            drag(-20, -60)
+            t.run(0.1)
+            before, places = {p["buffer"] for p in t.pieces.values() if p["source"]}, t.boxes()
+            x, y = (v * 5 // 1024 for v in t.pos(0))
+
+            def word(buffers):
+                """Whether the pictures have a word in the first suggestion's place."""
+                pixels = set()
+                for fd, off, _, _, stride in (t.buffers[b] for b in buffers):
+                    for row in range(y - 6, y + 6):
+                        pixels |= set(struct.unpack("=40I", os.pread(fd, 160, off + row * stride + (x - 20) * 4)))
+                return len(pixels) > 1
+
+            had_word = word(before)
+            t.order.clear()
+            t.focus(purpose=8)
+            t.run(0.2)
+            after = {p["buffer"] for p in t.pieces.values() if p["source"]}
+            gone = t.order[:1] == ["piece gone"]  # Before the new ones showed.
+            check(
+                f"A new field during a drag, {grip}, {config.split()[2]}",
+                (had_word, word(after), len(after), before & after, t.boxes() == places, gone, len(t.geometries)),
+                (True, False, 1, set(), True, False, 1),
+            )
+            drag(-30, -70)
+            t.run(0.1)
+            check(f"... and the drag goes on, {grip}, {config.split()[2]}", (t.boxes() != places, {p["buffer"] for p in t.pieces.values() if p["source"]} == after), (True, True))
+            let_go()
+            check(f"... to its end, {grip}, {config.split()[2]}", (t.covered(), t.exited()), (None, None))
+
+    # Several at once: none is drawn over a picture that still shows, which the
+    # display here would stop at.
+    for grip, config in [("resize", docked), ("move", halves)]:
+        with wide(config) as t:
+            t.focus()
+            t.type("he")
+            t.run(0.4)
+            drag, let_go = grab(t, "touch", grip)
+            drag(-20, -40)
+            for purpose in [8, 0] * 4:
+                t.focus(purpose=purpose)
+                t.run(0.05)
+            let_go()
+            check(f"Fields that change quickly during a drag, {grip}, {config.split()[2]}", (t.covered(), t.exited()), (None, None))
+
+    # So does another scale: the picture is sharp again, and as large.
+    for grip, config in [("resize", docked), ("move", halves)]:
+        with wide(config) as t:
+            t.run(0.6)
+            drag, let_go = grab(t, "touch", grip)
+            drag(0, -14)
+            drag(-20, -60)
+            t.run(0.1)
+            places = t.boxes()
+            t.send("fractional_scale", 0, 240)
+            t.until(lambda: any(t.buffers[p["buffer"]][2] == 4096 for p in t.pieces.values()))
+            sizes = {t.buffers[p["buffer"]][2:4] for p in t.pieces.values() if p["source"]}
+            check(f"Another scale during a drag, {grip}", (sizes, t.boxes() == places, t.image[:2], len(t.geometries)), ({(4096, 686)}, True, (1, 1), 1))
+            let_go()
+
+    # The picture shows the halves as they will be: up to the keys next to the
     # gap, whose edge is what the input region of the floating split has.
     for by in [(0, -50), (-100, -50), (200, 60)]:
         with wide(halves + "split_inset = 70\n") as t:
@@ -3268,7 +3378,7 @@ def run_checks(binary, data):
             coming = t.boxes()
             let_go()
             close = [max(abs(a - b) for a, b in zip((x, w), (rx, rw))) <= 2 for (x, _, w, _), (rx, _, rw, _) in zip(coming, t.region)]
-            check(f"The outline fits the new halves, {by}", (len(coming), close), (2, [True, True]))
+            check(f"The picture fits the new halves, {by}", (len(coming), close), (2, [True, True]))
 
     # KWin sends no motion as the keyboard's top edge moves under a resting
     # mouse: the next press is where that is now, not where it was.
@@ -3315,8 +3425,13 @@ def run_checks(binary, data):
                     go(-50, -114 - 10 * i)
                 t.slow = False
                 t.end_frame()
-                t.run(0.1)
-                caught_up = {y - t.margin[2] for _, y in (p["at"] for p in t.pieces.values())}
+
+                def reached():
+                    """How far down the halves are from where they began."""
+                    return {p["at"][1] - t.margin[2] for p in t.pieces.values() if "at" in p}
+
+                t.until(lambda: t.margin[2] and reached() == {-100 - 10 * steps})
+                caught_up = reached()
                 go(-50, -164)
                 release(t, touch)
                 t.run(0.2)
@@ -3354,24 +3469,24 @@ def run_checks(binary, data):
             drag(-20, -20)  # Out of the deadzone.
             t.slow = True
             drag(-25, -25)
-            first, t.steps = t.outline(), 0
+            first, t.steps = t.covered(), 0
             for i in range(30):
                 drag(-30 - i, -30 - i, wait=0.002)
             t.run(0.1)
-            waited, same = t.steps, t.outline() == first
+            waited, same = t.steps, t.covered() == first
             t.end_frame()
             t.run(0.1)
             check(
                 f"One frame for many steps, {grip}, {config.split()[2]}",
-                (waited, same, t.steps, t.outline() != first),
+                (waited, same, t.steps, t.covered() != first),
                 (0, True, 1, True),
             )
             t.slow = False
             t.end_frame()
             let_go()
-            check(f"... and the drag ends as usual, {grip}, {config.split()[2]}", (t.outline(), len(t.waiting)), (None, 0))
+            check(f"... and the drag ends as usual, {grip}, {config.split()[2]}", (t.covered(), len(t.waiting)), (None, 0))
 
-    # Whatever cuts a resize short: the outline goes, and the size stays.
+    # Whatever cuts a resize short: the picture goes, and the size stays.
     def screen_gone(t):
         t.send("wl_registry", 1, list(t.globals).index("wl_output") + 1)
 
@@ -4974,7 +5089,9 @@ def run_checks(binary, data):
         check("Space, two of them and Enter keep the pane", stays, [True] * 3)
         write(t, "hello", pause=0)
         t.click("enter")
-        check("Enter types the word first", (t.events[-3:], "write" in t.hits()), ([("text", "hello "), ("key", 28, 1), ("key", 28, 0)], True))
+        word_first = [("text", "hello "), ("key", 28, 1), ("key", 28, 0)]
+        t.until(lambda: t.events[-3:] == word_first)
+        check("Enter types the word first", (t.events[-3:], "write" in t.hits()), (word_first, True))
         t.click("handwriting")
         check("The pen goes back to the letters", "a" in t.hits(), True)
 
