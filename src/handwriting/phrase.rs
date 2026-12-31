@@ -28,8 +28,9 @@ pub trait Words: Sync {
     /// `first`: it is the first one.
     fn find(&self, reading: &Reading, first: bool) -> Vec<(String, f32)>;
 
-    /// How much to add to the score of each of `words` after `previous`.
-    fn after(&self, previous: &str, words: &[(String, f32)]) -> Vec<f32>;
+    /// How much to add to the score of each of `words` after `written`: the one
+    /// or two words before it, the last one nearest. One is the first of all.
+    fn after(&self, written: &[&str], words: &[(String, f32)]) -> Vec<f32>;
 }
 
 /// What was written.
@@ -133,7 +134,7 @@ fn best_way(pieces: &[Piece], spans: &[Span], words: &impl Words) -> Option<Way>
             let space = space(pieces, span);
             for way in &ways[span.from] {
                 let after = match way.words.last() {
-                    Some(&(before, word)) => words.after(&spans[before].found[word].0, &span.found),
+                    Some(_) => words.after(&last_two(&way.words, spans), &span.found),
                     None => vec![0.0; span.found.len()],
                 };
                 for (w, ((_, score), after)) in span.found.iter().zip(after).enumerate() {
@@ -153,11 +154,16 @@ fn best_way(pieces: &[Piece], spans: &[Span], words: &impl Words) -> Option<Way>
 /// How well these words explain the ink and follow each other.
 fn score(way: &[Chosen], pieces: &[Piece], spans: &[Span], words: &impl Words) -> f32 {
     let alone: f32 = way.iter().map(|&(s, word)| space(pieces, &spans[s]) + spans[s].found[word].1).sum();
-    let pairs = way.windows(2).map(|pair| {
-        let [(a, before), (b, word)] = pair else { return 0.0 };
-        words.after(&spans[*a].found[*before].0, &spans[*b].found[*word..=*word]).iter().sum::<f32>()
-    });
-    alone + pairs.sum::<f32>()
+    let after =
+        way.iter().enumerate().skip(1).map(|(place, &(span, word))| {
+            words.after(&last_two(&way[..place], spans), &spans[span].found[word..=word]).iter().sum::<f32>()
+        });
+    alone + after.sum::<f32>()
+}
+
+/// The last words of `way`, at most two.
+fn last_two<'a>(way: &[Chosen], spans: &'a [Span]) -> Vec<&'a str> {
+    way[way.len().saturating_sub(2)..].iter().map(|&(span, word)| spans[span].found[word].0.as_str()).collect()
 }
 
 /// Everything that one correction could make of `way`: another word in the
@@ -210,7 +216,7 @@ mod tests {
     use super::*;
     use crate::handwriting::tests::samples;
 
-    /// Knows some words, and pairs that follow each other.
+    /// Knows some words, and which follow one word or two.
     struct Known<'a>(&'a [&'a str], &'a [(&'a str, &'a str)]);
 
     impl Words for Known<'_> {
@@ -219,8 +225,12 @@ mod tests {
             reading.choose(reading.words(words, &[], 5), 5)
         }
 
-        fn after(&self, previous: &str, words: &[(String, f32)]) -> Vec<f32> {
-            words.iter().map(|(word, _)| if self.1.contains(&(previous, word)) { 5.0 } else { 0.0 }).collect()
+        fn after(&self, written: &[&str], words: &[(String, f32)]) -> Vec<f32> {
+            let previous = [written[written.len() - 1], &written.join(" ")];
+            words
+                .iter()
+                .map(|(word, _)| if previous.iter().any(|previous| self.1.contains(&(previous, word))) { 5.0 } else { 0.0 })
+                .collect()
         }
     }
 
@@ -287,6 +297,12 @@ mod tests {
         let known = Known(&[], &[("eat", "this")]);
         let way = best_way(&pieces, &spans, &known).unwrap();
         assert_eq!(phrase(&way, &pieces, &spans, &known, 1).words, ["eat", "this"]);
+        // A third one looks at both words before it.
+        let pieces = [piece(0.0), piece(2.0), piece(2.0)];
+        let spans: Vec<Span> = spans.into_iter().chain([span(2, 3, &[("tame", -1.0), ("time", -2.0)])]).collect();
+        let known = Known(&[], &[("cat tins", "time")]);
+        let way = best_way(&pieces, &spans, &known).unwrap();
+        assert_eq!(phrase(&way, &pieces, &spans, &known, 1).words, ["cat", "tins", "time"]);
     }
 
     #[test]

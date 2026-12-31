@@ -258,15 +258,16 @@ impl App {
             return;
         }
         let Some(reader) = self.writing.reader.clone() else { return };
-        let (_, previous) = self.before_word();
-        let (typed, previous) = (self.typing.word().to_string(), previous.map(str::to_string));
+        let (_, before) = self.before_guess();
+        let (typed, before) = (self.typing.word().to_string(), before.into_iter().map(str::to_string).collect::<Vec<_>>());
         // Its own copy of the words, which costs nothing unless one is learned
         // in the meantime.
         let (vocabulary, tx) = (self.vocabulary.clone(), self.tx.clone());
         let id = self.writing.queue.start(strokes.clone());
         let read = move || {
             wait_for_test();
-            let phrase = vocabulary.handwritten(&reader, &strokes, &typed, previous.as_deref(), SUGGESTION_SLOTS);
+            let before: Vec<&str> = before.iter().map(String::as_str).collect();
+            let phrase = vocabulary.handwritten(&reader, &strokes, &typed, &before, SUGGESTION_SLOTS);
             drop(vocabulary);
             let _ = tx.send(Msg::Written { id, phrase, capital });
         };
@@ -288,7 +289,7 @@ impl App {
         }
         if let Some(phrase) = phrase {
             dlog(format!("handwriting: {} words", phrase.words.len()));
-            let (joins, _) = self.before_word();
+            let (joins, _) = self.before_guess();
             self.typing.set_field_before(self.sink.before_cursor());
             let out = self.typing.written(phrase.words, phrase.others, capital, joins);
             self.send(out);

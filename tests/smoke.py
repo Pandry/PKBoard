@@ -1549,6 +1549,7 @@ def run_checks(binary, data):
             t.focus()
             tap(t, "a", "p", "bk", " ", "shift", "q")
             keys = [("text", "a"), ("text", "p"), ("key", 14, 1), ("key", 14, 0), ("text", " "), ("text", "Q")]
+            t.until(lambda: len(t.events) >= len(keys))
             check(f"A pen taps keys on the {title}", t.events, keys)
 
     with app() as t:
@@ -2760,6 +2761,108 @@ def run_checks(binary, data):
             check(f"Sliding on Backspace, then Shift, still means another word, {by}", texts(t)[-1].lower() != "hello ", True)
             check(f"... and the wrong one is noted, {by}", t.save()["learned_swipes.txt"], ["hello 1"])
 
+    # What follows two words, once a field has shown them.
+    def phrases(t):
+        return t.save().get("learned_phrases.txt", [])
+
+    def say(t, *lines):
+        for line in lines:
+            t.focus()
+            t.type(line)
+
+    for config, best in [("", "things "), ("learning = false\n", None)]:
+        with app(config=config) as t:
+            say(t, *["how are things "] * 4, *["who are they "] * 5, "how are ")
+            t.events.clear()
+            t.click(0)
+            first = t.events[-1][1]
+            check(f"Two words tell what comes next, {config or 'learning on'}", first == "things ", bool(best))
+            if best:
+                t.report("how are things ")
+                say(t, "who are t")
+                t.events.clear()
+                t.click(0)
+                check("... and which completion is meant", t.events, [("text", "hey ")])
+                t.report("who are they ")
+            learned = phrases(t)
+            check("Phrases are saved, the latest last", learned, ["how are things 5", "who are they 6"] if best else [])
+            if best:
+                mode = (t.out / "learned_phrases.txt").stat().st_mode & 0o777
+                t.command("--forget")
+                t.run(0.2)
+                check("Phrases are private, and forgotten with the rest", (mode, (t.out / "learned_phrases.txt").exists()), (0o600, False))
+    kept = {"learned_phrases.txt": "how are things 9\n", "learned_next.txt": "are things 9\n"}
+    with app(files=kept) as t:
+        say(t, "how are ")
+        t.events.clear()
+        t.click(0)
+        t.report("how are things ")
+        check("Phrases of last time count", (t.events, phrases(t)), ([("text", "things ")], ["how are things 10"]))
+    with app() as t:
+        # A new line, a full stop, another field and a moved cursor.
+        say(t, "how are. things ", "how are ")
+        t.focus()
+        t.type("things ")
+        t.focus("how are")
+        t.report("how are", pos=0)
+        t.type("so ", "")
+        t.focus(purpose=8)
+        t.type("how are things ")
+        t.focus()
+        for letter in "how are things ":
+            t.click(letter)  # The field never shows it.
+        check("No phrase across these, nor of a password", phrases(t), [])
+    with app(files={"personal.txt": "zorpone\n", "learned_phrases.txt": "how is zorpone 2\nhow are things 1\n"}) as t:
+        t.focus("ask ")
+        t.type("zorp", "ask ")
+        t.click(0, right=True)
+        t.click("word:1")
+        t.run(0.1)
+        check("Removing a word takes its phrases", (t.out / "learned_phrases.txt").read_text(), "how are things 1\n")
+    with app(config="languages = en it\n") as t:
+        t.run(0.5)
+        say(t, "ho un meeting domani ")
+        check("A phrase can mix two languages", phrases(t), ["ho un meeting 1", "un meeting domani 1"])
+    # "chose" and "choose" are the same swipe. "chose" was typed after these two.
+    learned = {"learned_phrases.txt": "say me chose 200\n"}
+    swiped = []
+    for text in ["say me ", "ask me "]:
+        with app(config=swiping, files=learned) as t:
+            t.focus()
+            t.type(text)
+            t.events.clear()
+            swipe(t, "chose")
+            swiped += texts(t)
+    check("A swipe looks at both words before it", swiped, ["chose ", "choose "])
+    # The login screen neither reads nor writes them.
+    with tempfile.NamedTemporaryFile("w", suffix=".conf") as file:
+        file.write("suggestions = true\nlearning = true\n")
+        file.flush()
+        with app(files=kept, env={"PKBOARD_GREETER": "1", "PKBOARD_GREETER_CONFIG": file.name}) as t:
+            say(t, *["who are they "] * 5, "how are ")
+            t.events.clear()
+            t.click(0)
+            t.command("--quit")
+            t.exited()
+            check(
+                "The login screen has nothing to do with phrases",
+                (("text", "things ") in t.events, (t.out / "learned_phrases.txt").read_text()),
+                (False, kept["learned_phrases.txt"]),
+            )
+    with app(config=swiping) as t:
+        t.focus()
+        t.type("so are ")
+        swipe(t, "hello")
+        shown = texts(t)[-1]
+        t.report("so are " + shown)
+        t.events.clear()
+        t.click(0)
+        picked = texts(t)[-1]
+        t.report("so are " + picked)
+        t.click(".")
+        t.report("so are " + picked.strip() + ".")
+        check("Only the picked word is in a phrase", phrases(t), [f"so are {picked.strip().lower()} 1"])
+
     # Typed passwords can be kept off the screen: no frame may tell one key
     # from another, while it is hovered, tapped or let go, or held if it has
     # no choices to open. Space is one of those.
@@ -3339,6 +3442,28 @@ def run_checks(binary, data):
         t.report("oh hello the world ")
         learned = t.save()
         check("Words written together are all learned", (learned["learned.txt"], learned["learned_next.txt"]), (["hello 1", "the 1"], ["hello the 1"]))
+    # Phrases with written words: those that stay, but none that is deleted,
+    # picked over, or never shows.
+    for title, want in [("stays", ["say oh hello 1"]), ("is deleted", []), ("is picked over", []), ("never shows", [])]:
+        with app(config=by_hand) as t:
+            t.focus()
+            t.type("say oh ")
+            t.click("handwriting")
+            write(t, "hello")
+            if title != "never shows":
+                t.report("say oh hello ")
+            if title == "is deleted":
+                t.click("bk")
+                t.report("say oh ")
+            if title == "is picked over":
+                t.events.clear()
+                t.click(1)
+                t.report("say oh " + next(e[1] for e in t.events if e[0] == "text"))
+            write(t, "world")
+            if title == "stays":
+                t.report("say oh hello world ")
+            phrases = t.save().get("learned_phrases.txt", [])
+            check(f"Phrases when a written word {title}", [phrase for phrase in phrases if "hello" in phrase], want)
     # A word that no dictionary has, before another.
     with app(config=by_hand) as t:
         t.focus("oh ")

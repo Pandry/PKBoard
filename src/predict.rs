@@ -56,6 +56,21 @@ struct Next {
     base: f32,
 }
 
+/// What a word follows.
+#[derive(Clone, Copy)]
+pub struct Before<'a> {
+    /// The finished word before it.
+    pub word: &'a str,
+    /// What you typed after that word and the one before it (see `phrases`).
+    pub typed: &'a [(&'a str, u32)],
+}
+
+impl<'a> From<&'a str> for Before<'a> {
+    fn from(word: &'a str) -> Self {
+        Before { word, typed: &[] }
+    }
+}
+
 /// The share of all words that one of an unranked dictionary is taken to have
 /// next to another language's, as a logarithm: about what the words people
 /// type have. Its real share is unknown. The same goes for a word you added.
@@ -315,6 +330,14 @@ impl Predictor {
         Some(self.words[self.lookup(word)?].base - self.total)
     }
 
+    /// The dictionary's spelling of `word`, without what joins it. `exactly`:
+    /// only if that differs in nothing but case.
+    pub fn form(&self, word: &str, exactly: bool) -> Option<&str> {
+        let (_, word) = self.split_joining(word);
+        let found = if exactly { self.find(word) } else { self.lookup(word) };
+        found.map(|i| &*self.words[i].form)
+    }
+
     /// The dictionary entry for a finished word, as typed.
     fn lookup(&self, word: &str) -> Option<usize> {
         self.find(word).or_else(|| self.find_key(word))
@@ -323,7 +346,7 @@ impl Predictor {
     /// Up to `limit` completions of `typed`, best first, matching its case.
     /// After the finished word `previous`, words likely to follow it come
     /// first (best next word first), then the rest by frequency.
-    pub fn suggest(&self, typed: &str, previous: Option<&str>, limit: usize) -> Vec<String> {
+    pub fn suggest(&self, typed: &str, previous: Option<Before>, limit: usize) -> Vec<String> {
         let mut matches = self.completions(typed, previous);
         matches.sort_by(Completion::order);
         matches.truncate(limit);
@@ -331,7 +354,7 @@ impl Predictor {
     }
 
     /// Every completion of `typed`, in no order.
-    pub fn completions(&self, typed: &str, previous: Option<&str>) -> Vec<Completion> {
+    pub fn completions(&self, typed: &str, previous: Option<Before>) -> Vec<Completion> {
         let (joining, typed) = self.split_joining(typed);
         let key = unaccented(typed);
         if key.is_empty() {
@@ -356,14 +379,14 @@ impl Predictor {
     /// Up to `limit` words a swipe along `path` could mean, best first, each
     /// with its score. What you use counts for less than in `suggest`: the
     /// path says more.
-    pub fn swipe(&self, path: &[swipe::Point], letters: &swipe::Letters, previous: Option<&str>, limit: usize) -> Vec<(String, f32)> {
+    pub fn swipe(&self, path: &[swipe::Point], letters: &swipe::Letters, previous: Option<Before>, limit: usize) -> Vec<(String, f32)> {
         let ranked = swipe::rank(path, letters, self.words.iter().map(|w| (w.key(), &*w.form)), self.likelihood(previous), limit);
         ranked.into_iter().map(|(i, score)| (self.words[i].form.to_string(), score)).collect()
     }
 
     /// The words that handwriting could mean, each with its score, for
     /// `Reading::choose`. `shift` is added to how likely each is.
-    pub fn handwritten(&self, reading: &handwriting::Reading, previous: Option<&str>, shift: f32, limit: usize) -> Vec<(String, f32)> {
+    pub fn handwritten(&self, reading: &handwriting::Reading, previous: Option<Before>, shift: f32, limit: usize) -> Vec<(String, f32)> {
         let likelihood = self.likelihood(previous);
         let used = |i| likelihood(i) + shift;
         let words = self.words.iter().enumerate().map(|(i, word)| handwriting::Candidate { word: &word.form, used: used(i) });
@@ -373,14 +396,14 @@ impl Predictor {
 
     /// How likely each of `words` is after `previous`, as in `handwritten`.
     /// None for those that aren't in the dictionary.
-    pub fn used_after(&self, previous: Option<&str>, words: &[(String, f32)]) -> Vec<Option<f32>> {
+    pub fn used_after(&self, previous: Option<Before>, words: &[(String, f32)]) -> Vec<Option<f32>> {
         let likelihood = self.likelihood(previous);
         words.iter().map(|(word, _)| self.lookup(self.split_joining(word).1).map(&likelihood)).collect()
     }
 
     /// How likely each word (an index into `words`) is to come after
     /// `previous`, as a logarithm, whatever was drawn for it.
-    fn likelihood(&self, previous: Option<&str>) -> impl Fn(usize) -> f32 {
+    fn likelihood(&self, previous: Option<Before>) -> impl Fn(usize) -> f32 {
         let next = previous.map(|previous| self.next_scores(previous)).unwrap_or_default();
         move |i| {
             let word = &self.words[i];
@@ -396,18 +419,18 @@ impl Predictor {
     /// pointer is heading for doesn't move; freed slots take the best new
     /// words. Pass empty slots to start a new word.
     /// `previous_word` is the finished word before `typed`, if any.
-    pub fn arrange(&self, typed: &str, previous_word: Option<&str>, previous: &[Option<String>]) -> Vec<Option<String>> {
+    pub fn arrange(&self, typed: &str, previous_word: Option<Before>, previous: &[Option<String>]) -> Vec<Option<String>> {
         keep_slots(previous, self.suggest(typed, previous_word, usize::MAX))
     }
 
-    /// Up to `limit` words to suggest after the finished word `previous`,
-    /// best first: common next words, boosted by the ones you type after it.
-    pub fn next_words(&self, previous: &str, limit: usize) -> Vec<String> {
+    /// Up to `limit` words to suggest after `previous`, best first: common
+    /// next words, boosted by the ones you type there.
+    pub fn next_words(&self, previous: Before, limit: usize) -> Vec<String> {
         self.scored_next_words(previous, limit).into_iter().map(|(word, _)| word).collect()
     }
 
     /// `next_words`, each with its score.
-    pub fn scored_next_words(&self, previous: &str, limit: usize) -> Vec<(String, f32)> {
+    pub fn scored_next_words(&self, previous: Before, limit: usize) -> Vec<(String, f32)> {
         let mut ranked: Vec<(usize, f32)> = self.next_scores(previous).into_iter().collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         ranked.into_iter().take(limit).map(|(i, score)| (self.words[i].form.to_string(), score)).collect()
@@ -421,16 +444,21 @@ impl Predictor {
     }
 
     /// Words likely to follow `previous` (index into `words` -> score):
-    /// common next words, boosted by the ones you type after it.
-    fn next_scores(&self, previous: &str) -> HashMap<usize, f32> {
+    /// common next words, boosted by the ones you type after it, and again by
+    /// the ones you type after the last two words.
+    fn next_scores(&self, previous: Before) -> HashMap<usize, f32> {
         let mut scores: HashMap<usize, f32> = HashMap::new();
-        let (_, previous) = self.split_joining(previous);
-        let Some(prev) = self.lookup(previous) else { return scores };
-        for next in self.next.get(&(prev as u32)).into_iter().flatten() {
+        let known = self.lookup(self.split_joining(previous.word).1);
+        for next in known.and_then(|prev| self.next.get(&(prev as u32))).into_iter().flatten() {
             scores.insert(next.word as usize, next.base);
         }
-        let learned = if self.use_learned { self.learned_next.get(&*self.words[prev].form) } else { None };
-        for (word, &count) in learned.into_iter().flatten() {
+        if !self.use_learned {
+            return scores;
+        }
+        let after_one = known.and_then(|prev| self.learned_next.get(&*self.words[prev].form)).into_iter().flatten();
+        // The two words may be another language's.
+        let after_two = previous.typed.iter().map(|(word, count)| (*word, *count));
+        for (word, count) in after_one.map(|(word, count)| (word.as_str(), *count)).chain(after_two) {
             if let Some(i) = self.find(word) {
                 *scores.entry(i).or_insert(0.0) += 4.0 * (1.0 + count as f32).ln();
             }
@@ -541,13 +569,16 @@ impl Predictor {
     }
 }
 
-/// The learned words and pairs in `dir`, of every language: `learned.txt`,
-/// `learned.it.txt`, `learned_next.txt`, `learned_swipes.txt`...
+/// What the names of the files with learned things start with. "Forget" in
+/// kcm/kcm_pkboard.cpp has them too.
+const LEARNED: [&str; 5] = ["learned.", "learned_next.", "learned_phrases.", "learned_swipes.", "learned_writing."];
+
+/// The files with learned things in `dir`, of every language: `learned.txt`,
+/// `learned.it.txt`, `learned_next.txt`...
 pub fn learned_files(dir: &std::path::Path) -> Vec<PathBuf> {
     let learned = |path: &PathBuf| {
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
-        name.ends_with(".txt")
-            && ["learned.", "learned_next.", "learned_swipes.", "learned_writing."].iter().any(|start| name.starts_with(start))
+        name.ends_with(".txt") && LEARNED.iter().any(|start| name.starts_with(start))
     };
     fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).filter(learned).collect()
 }
@@ -557,7 +588,7 @@ pub fn learned_files(dir: &std::path::Path) -> Vec<PathBuf> {
 pub fn unlearn_in_files(dir: &std::path::Path, word: &str) -> Result<(), String> {
     for path in learned_files(dir) {
         let text = fs::read_to_string(&path).unwrap_or_default();
-        // One or two words and a count, in lowercase for swipes.
+        // One to three words and a count, some in lowercase.
         let same = |found: &str| found == word || found == word.to_lowercase();
         let has = |line: &str| line.rsplit_once(' ').is_some_and(|(words, _)| words.split(' ').any(same));
         if text.lines().any(has) {
@@ -692,19 +723,19 @@ mod tests {
     #[test]
     fn next_words_come_from_the_shipped_list() {
         let p = predictor();
-        assert_eq!(p.next_words("how", 2), ["to", "many"]);
-        assert_eq!(p.next_words("How", 1), ["to"]);
-        assert_eq!(p.next_words("i", 1), ["don't"]);
+        assert_eq!(p.next_words("how".into(), 2), ["to", "many"]);
+        assert_eq!(p.next_words("How".into(), 1), ["to"]);
+        assert_eq!(p.next_words("i".into(), 1), ["don't"]);
         // Dictionary spelling: "im" finds "I'm".
-        assert_eq!(p.next_words("im", 1), ["not"]);
-        assert!(p.next_words("xqzzyv", 5).is_empty());
+        assert_eq!(p.next_words("im".into(), 1), ["not"]);
+        assert!(p.next_words("xqzzyv".into(), 5).is_empty());
     }
 
     #[test]
     fn shipped_list_has_no_names() {
         let p = predictor();
         for word in ["see", "thank", "want", "tell", "ask", "with", "and"] {
-            let next = p.next_words(word, 5);
+            let next = p.next_words(word.into(), 5);
             assert!(!next.iter().any(|w| ["Tom", "tom", "Mary", "Boston"].contains(&w.as_str())), "{word}: {next:?}");
         }
     }
@@ -768,13 +799,13 @@ mod tests {
         assert!(!p.suggest("del", None, usize::MAX).iter().any(|word| word.ends_with('\'')));
         assert!(p.suggest("p", None, usize::MAX).contains(&"po'".to_string()));
         assert!(p.joins("L'") && !p.joins("po'") && !p.joins("l"));
-        assert_eq!(p.next_words("grazie", 2), ["per", "a"]);
-        assert_eq!(p.next_words("po'", 1), ["di"]);
+        assert_eq!(p.next_words("grazie".into(), 2), ["per", "a"]);
+        assert_eq!(p.next_words("po'".into(), 1), ["di"]);
         p.learn("l'acqua");
         p.learn_pair("l'acqua", "calda");
         assert_eq!(p.learned.keys().collect::<Vec<_>>(), ["acqua"]);
-        assert_eq!(p.next_words("acqua", 1), ["calda"]);
-        assert_eq!(p.next_words("dell'acqua", 1), ["calda"]);
+        assert_eq!(p.next_words("acqua".into(), 1), ["calda"]);
+        assert_eq!(p.next_words("dell'acqua".into(), 1), ["calda"]);
     }
 
     #[test]
@@ -815,7 +846,13 @@ mod tests {
         let saved = fs::read_to_string(dir.join("learned.xx.txt")).unwrap();
         fs::write(dir.join("learned.txt"), "hello 1\n").unwrap();
         fs::write(dir.join("words.xx.txt"), "").unwrap();
-        // Forgetting covers every language, and nothing else.
+        for kind in ["learned_next", "learned_phrases", "learned_swipes", "learned_writing"] {
+            fs::write(dir.join(format!("{kind}.txt")), "").unwrap();
+            fs::write(dir.join(format!("{kind}.it.txt")), "").unwrap();
+        }
+        let settings_page = include_str!("../kcm/kcm_pkboard.cpp");
+        assert!(LEARNED.iter().all(|start| settings_page.contains(&format!("\"{start}*txt\""))));
+        // Forgetting covers every kind and language, and nothing else.
         forget_files(&dir).unwrap();
         let mut left: Vec<_> = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         left.sort();
@@ -828,7 +865,8 @@ mod tests {
     fn a_word_you_added_is_like_any_other() {
         let dir = std::env::temp_dir().join(format!("pkboard-added-{}", std::process::id()));
         let mut p = italian(&dir);
-        let next = |p: &Predictor| (p.next_words("grazie", 5), p.next_words("po'", 5), p.suggest("a", Some("grazie"), 5));
+        let next =
+            |p: &Predictor| (p.next_words("grazie".into(), 5), p.next_words("po'".into(), 5), p.suggest("a", Some("grazie".into()), 5));
         let before = next(&p);
         assert!(!p.knows("Pandolfi") && !p.knows("grokkare"));
         p.set_personal(&["Pandolfi", "grokkare", "acqua"].map(String::from));
@@ -844,7 +882,10 @@ mod tests {
             p.learn_pair("grazie", "pandolfi");
         }
         p.learn_pair("Pandolfi", "grokkare");
-        assert_eq!((p.next_words("grazie", 1), p.next_words("pandolfi", 1)), (vec!["Pandolfi".into()], vec!["grokkare".into()]));
+        assert_eq!(
+            (p.next_words("grazie".into(), 1), p.next_words("pandolfi".into(), 1)),
+            (vec!["Pandolfi".into()], vec!["grokkare".into()])
+        );
         p.save();
         // Another language's file, which isn't loaded.
         fs::write(dir.join("learned.txt"), "Pandolfi 2\nhello 1\n").unwrap();
@@ -864,25 +905,25 @@ mod tests {
     #[test]
     fn days_months_and_languages_are_kept() {
         let p = predictor();
-        assert!(p.next_words("speak", 5).contains(&"English".to_string()));
-        assert!(p.next_words("on", 5).len() == 5);
-        assert!(!p.next_words("Monday", 5).is_empty());
-        assert!(!p.next_words("December", 5).is_empty());
+        assert!(p.next_words("speak".into(), 5).contains(&"English".to_string()));
+        assert!(p.next_words("on".into(), 5).len() == 5);
+        assert!(!p.next_words("Monday".into(), 5).is_empty());
+        assert!(!p.next_words("December".into(), 5).is_empty());
     }
 
     #[test]
     fn learned_pairs_boost_and_add_next_words() {
         let mut p = predictor();
-        assert_ne!(p.next_words("how", 1), ["are"]);
+        assert_ne!(p.next_words("how".into(), 1), ["are"]);
         for _ in 0..30 {
             p.learn_pair("How", "are");
         }
-        assert_eq!(p.next_words("how", 1), ["are"]);
+        assert_eq!(p.next_words("how".into(), 1), ["are"]);
         // A pair the shipped list doesn't have.
         for _ in 0..3 {
             p.learn_pair("speak", "English");
         }
-        assert!(p.next_words("speak", 5).contains(&"English".to_string()));
+        assert!(p.next_words("speak".into(), 5).contains(&"English".to_string()));
         p.learn_pair("speak", "xqzzyv"); // not a dictionary word: never stored
         assert!(!p.learned_next["speak"].contains_key("xqzzyv"));
     }
@@ -894,23 +935,23 @@ mod tests {
         let plain = p.suggest("m", None, 5);
         assert_ne!(plain[0], "many");
         // After "how", the common next words starting with "m" lead, best first.
-        let after_how = p.suggest("m", Some("how"), 5);
+        let after_how = p.suggest("m", Some("how".into()), 5);
         assert_eq!(after_how[..2], ["many", "much"]);
         // The rest of the strip is still filled by frequency.
         assert_eq!(after_how[2..], plain.iter().filter(|w| *w != "many" && *w != "much").take(3).cloned().collect::<Vec<_>>());
         // Case of the typed prefix and of the previous word doesn't matter.
-        assert_eq!(p.suggest("M", Some("How"), 1), ["Many"]);
+        assert_eq!(p.suggest("M", Some("How".into()), 1), ["Many"]);
         // A previous word with no next-word data changes nothing.
-        assert_eq!(p.suggest("m", Some("xqzzyv"), 5), plain);
+        assert_eq!(p.suggest("m", Some("xqzzyv".into()), 5), plain);
     }
 
     #[test]
     fn learned_pairs_lead_while_typing() {
         let mut p = predictor();
         // "how are" isn't in the shipped list; one use puts it first.
-        assert_ne!(p.suggest("a", Some("how"), 1), ["are"]);
+        assert_ne!(p.suggest("a", Some("how".into()), 1), ["are"]);
         p.learn_pair("how", "are");
-        assert_eq!(p.suggest("a", Some("how"), 1), ["are"]);
+        assert_eq!(p.suggest("a", Some("how".into()), 1), ["are"]);
     }
 
     #[test]
@@ -941,10 +982,10 @@ mod tests {
         }
         p.set_use_learned(false);
         assert_eq!(p.suggest("hel", None, 1), ["help"]);
-        assert_ne!(p.next_words("how", 1), ["are"]);
+        assert_ne!(p.next_words("how".into(), 1), ["are"]);
         p.set_use_learned(true);
         assert_eq!(p.suggest("hel", None, 1), ["hello"]);
-        assert_eq!(p.next_words("how", 1), ["are"]);
+        assert_eq!(p.next_words("how".into(), 1), ["are"]);
     }
 
     #[test]
@@ -992,9 +1033,9 @@ mod tests {
         let p = predictor();
         let mut slots = vec![None; 5];
         for typed in ["s", "sh", "sha", "shap"] {
-            slots = p.arrange(typed, Some("the"), &slots);
+            slots = p.arrange(typed, Some("the".into()), &slots);
         }
-        assert_eq!(p.arrange("shap", Some("the"), &slots), slots);
+        assert_eq!(p.arrange("shap", Some("the".into()), &slots), slots);
         // Arranging "shap" from an empty strip can give a different order,
         // which is why the shown strip is kept.
         assert!(slots.iter().flatten().count() > 1);

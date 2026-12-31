@@ -12,7 +12,8 @@
 use crate::corrections::{self, Corrections, Guess};
 use crate::handwriting::{self, Reader, Reading, Stroke, phrase};
 use crate::language::Language;
-use crate::predict::{Completion, Predictor, keep_slots};
+use crate::phrases::Phrases;
+use crate::predict::{Before, Completion, Predictor, keep_slots};
 use crate::swipe;
 use std::sync::Arc;
 
@@ -32,11 +33,13 @@ pub struct Vocabulary {
     parts: Vec<(Language, Arc<Predictor>)>,
     /// The user's own words, which every language gets.
     personal: Vec<String>,
+    /// What was typed after which two words, of any language.
+    phrases: Arc<Phrases>,
 }
 
 impl Vocabulary {
-    pub fn new(language: Language, words: Predictor) -> Self {
-        Vocabulary { parts: vec![(language, Arc::new(words))], personal: Vec::new() }
+    pub fn new(language: Language, words: Predictor, phrases: Phrases) -> Self {
+        Vocabulary { parts: vec![(language, Arc::new(words))], personal: Vec::new(), phrases: Arc::new(phrases) }
     }
 
     pub fn has(&self, language: Language) -> bool {
@@ -98,14 +101,27 @@ impl Vocabulary {
         self.parts.iter().any(|(_, words)| words.joins(typed))
     }
 
+    /// What was typed after the last two of `before`, as far as they are
+    /// words. An accent left out is no other word.
+    fn typed_after(&self, before: &[&str]) -> Vec<(&str, u32)> {
+        let form = |word| [true, false].into_iter().find_map(|exactly| self.parts.iter().find_map(|(_, words)| words.form(word, exactly)));
+        match before {
+            [.., earlier, previous] => form(earlier).zip(form(previous)).map_or(Vec::new(), |(a, b)| self.phrases.after([a, b])),
+            _ => Vec::new(),
+        }
+    }
+
     /// Suggestions for `typed` in fixed slots (see `Predictor::arrange`).
-    pub fn arrange(&self, typed: &str, previous_word: Option<&str>, previous: &[Option<String>]) -> Vec<Option<String>> {
+    /// `before`: the finished words before it, the last one nearest.
+    pub fn arrange(&self, typed: &str, before: &[&str], previous: &[Option<String>]) -> Vec<Option<String>> {
+        let after_two = self.typed_after(before);
+        let previous_word = before.last().map(|word| Before { word, typed: &after_two });
         if let [(_, words)] = self.parts.as_slice() {
             return words.arrange(typed, previous_word, previous);
         }
         let mut all: Vec<Completion> = Vec::new();
-        for ((_, words), context) in self.parts.iter().zip(self.context(previous_word)) {
-            let next_total = previous_word.map_or(0.0, |previous| words.next_total(previous));
+        for ((_, words), context) in self.parts.iter().zip(self.context(before.last().copied())) {
+            let next_total = before.last().map_or(0.0, |previous| words.next_total(previous));
             all.extend(words.completions(typed, previous_word).into_iter().map(|completion| Completion {
                 next: completion.next.map(|next| next - next_total + context),
                 score: completion.score - words.total() + context,
@@ -116,15 +132,18 @@ impl Vocabulary {
         keep_slots(previous, each_once(all.into_iter().map(|completion| completion.word)))
     }
 
-    /// Up to `limit` words to suggest after the finished word `previous`.
-    pub fn next_words(&self, previous: &str, limit: usize) -> Vec<String> {
+    /// Up to `limit` words to suggest after the finished words `before`.
+    pub fn next_words(&self, before: &[&str], limit: usize) -> Vec<String> {
+        let Some(&previous) = before.last() else { return Vec::new() };
+        let after_two = self.typed_after(before);
+        let before = Before { word: previous, typed: &after_two };
         if let [(_, words)] = self.parts.as_slice() {
-            return words.next_words(previous, limit);
+            return words.next_words(before, limit);
         }
         let mut all = Vec::new();
         for ((_, words), context) in self.parts.iter().zip(self.context(Some(previous))) {
             let shift = context - words.next_total(previous);
-            all.extend(words.scored_next_words(previous, limit).into_iter().map(|(word, score)| (word, score + shift)));
+            all.extend(words.scored_next_words(before, limit).into_iter().map(|(word, score)| (word, score + shift)));
         }
         best(all, limit)
     }
@@ -132,10 +151,12 @@ impl Vocabulary {
     /// Up to `limit` words a swipe along `path` could mean, best first.
     /// `typed` is what is before it without a space: after "l'", only the
     /// languages that join words so have a say.
-    pub fn swipe(&self, path: &[swipe::Point], letters: &swipe::Letters, typed: &str, previous: Option<&str>, limit: usize) -> Vec<String> {
+    pub fn swipe(&self, path: &[swipe::Point], letters: &swipe::Letters, typed: &str, before: &[&str], limit: usize) -> Vec<String> {
+        let after_two = self.typed_after(before);
+        let previous = before.last().map(|word| Before { word, typed: &after_two });
         let joins = self.joins(typed);
         let mut all = Vec::new();
-        for ((_, words), context) in self.parts.iter().zip(self.context(previous)) {
+        for ((_, words), context) in self.parts.iter().zip(self.context(before.last().copied())) {
             if !joins || words.joins(typed) {
                 let shift = context - words.total();
                 // More than asked for: corrections can move one up.
@@ -156,15 +177,8 @@ impl Vocabulary {
     /// The words that these strokes mean, and up to `limit` others that they
     /// could. `typed` is what is before them without a space (see `swipe`).
     /// Unlike a swipe, they may be something that no dictionary has.
-    pub fn handwritten(
-        &self,
-        reader: &Reader,
-        strokes: &[Stroke],
-        typed: &str,
-        previous: Option<&str>,
-        limit: usize,
-    ) -> Option<phrase::Phrase> {
-        phrase::read(reader, strokes, &Handwritten { vocabulary: self, typed, previous }, limit)
+    pub fn handwritten(&self, reader: &Reader, strokes: &[Stroke], typed: &str, before: &[&str], limit: usize) -> Option<phrase::Phrase> {
+        phrase::read(reader, strokes, &Handwritten { vocabulary: self, typed, before }, limit)
     }
 
     /// How much the word `previous` counts against each language: nothing for
@@ -184,6 +198,15 @@ impl Vocabulary {
         self.each(|words| words.learn_pair(previous, word));
     }
 
+    /// Note that the last of `words` was typed right after the other two, if
+    /// each is a word of some language here, or the user's own.
+    pub fn learn_phrase(&mut self, words: [&str; 3]) {
+        let form = |word| self.parts.iter().find_map(|(_, words)| words.form(word, true)).map(str::to_string);
+        if let [Some(a), Some(b), Some(c)] = words.map(form) {
+            Arc::make_mut(&mut self.phrases).learn([&a, &b, &c]);
+        }
+    }
+
     /// See `Predictor::guess_deleted`.
     pub fn guess_deleted(&mut self, by: Guess, word: &str) {
         self.each(|words| words.guess_deleted(by, word));
@@ -197,6 +220,7 @@ impl Vocabulary {
     /// Forget that `word` was ever used.
     pub fn unlearn(&mut self, word: &str) {
         self.each(|words| words.unlearn(word));
+        Arc::make_mut(&mut self.phrases).unlearn(word);
     }
 
     pub fn set_use_learned(&mut self, on: bool) {
@@ -207,12 +231,17 @@ impl Vocabulary {
         for (_, words) in self.parts.iter_mut().filter(|(_, words)| words.unsaved()) {
             Arc::make_mut(words).save();
         }
+        if self.phrases.unsaved()
+            && let Err(err) = Arc::make_mut(&mut self.phrases).save()
+        {
+            eprintln!("pkboard: could not save the phrases you typed: {err}");
+        }
     }
 
     /// Forget what was learned in every language here. The error names a file
     /// that couldn't be written; the others are still cleared.
     pub fn forget(&mut self) -> Result<(), String> {
-        let mut result = Ok(());
+        let mut result = Arc::make_mut(&mut self.phrases).forget();
         for (_, words) in &mut self.parts {
             result = result.and(Arc::make_mut(words).forget());
         }
@@ -237,19 +266,22 @@ fn each_once(words: impl Iterator<Item = String>) -> Vec<String> {
     words.filter(|word| seen.insert(word.clone())).collect()
 }
 
-/// The words to look for in handwriting after `typed` and `previous`.
+/// The words to look for in handwriting after `typed` and the finished words
+/// `before` it.
 struct Handwritten<'a> {
     vocabulary: &'a Vocabulary,
     typed: &'a str,
-    previous: Option<&'a str>,
+    before: &'a [&'a str],
 }
 
 impl phrase::Words for Handwritten<'_> {
     fn find(&self, reading: &Reading, first: bool) -> Vec<(String, f32)> {
-        let (typed, previous) = if first { (self.typed, self.previous) } else { ("", None) };
+        let (typed, before) = if first { (self.typed, self.before) } else { ("", &[][..]) };
+        let after_two = self.vocabulary.typed_after(before);
+        let previous = before.last().map(|word| Before { word, typed: &after_two });
         let joins = self.vocabulary.joins(typed);
         let mut all = Vec::new();
-        for ((_, words), context) in self.vocabulary.parts.iter().zip(self.vocabulary.context(previous)) {
+        for ((_, words), context) in self.vocabulary.parts.iter().zip(self.vocabulary.context(before.last().copied())) {
             if !joins || words.joins(typed) {
                 all.extend(words.handwritten(reading, previous, context - words.total(), CANDIDATES));
             }
@@ -260,11 +292,13 @@ impl phrase::Words for Handwritten<'_> {
         found
     }
 
-    fn after(&self, previous: &str, words: &[(String, f32)]) -> Vec<f32> {
+    fn after(&self, written: &[&str], words: &[(String, f32)]) -> Vec<f32> {
+        let before = [self.before, written].concat();
+        let after_two = self.vocabulary.typed_after(&before);
         // How likely each is in the language where it is likeliest.
-        let likeliest = |previous: Option<&str>| {
+        let likeliest = |previous: Option<Before>| {
             let mut most = vec![None; words.len()];
-            for ((_, part), context) in self.vocabulary.parts.iter().zip(self.vocabulary.context(previous)) {
+            for ((_, part), context) in self.vocabulary.parts.iter().zip(self.vocabulary.context(previous.map(|before| before.word))) {
                 for (most, used) in most.iter_mut().zip(part.used_after(previous, words)) {
                     let used = used.map(|used| used - part.total() + context);
                     *most = if used.unwrap_or(f32::MIN) > most.unwrap_or(f32::MIN) { used } else { *most };
@@ -272,7 +306,7 @@ impl phrase::Words for Handwritten<'_> {
             }
             most
         };
-        let (after, alone) = (likeliest(Some(previous)), likeliest(None));
+        let (after, alone) = (likeliest(before.last().map(|word| Before { word, typed: &after_two })), likeliest(None));
         after
             .into_iter()
             .zip(alone)
@@ -308,7 +342,11 @@ mod tests {
     }
 
     fn vocabulary(codes: &[&str], learned: &Path) -> Vocabulary {
-        Vocabulary { parts: codes.iter().map(|code| part(code, learned)).map(shared).collect(), personal: Vec::new() }
+        Vocabulary {
+            parts: codes.iter().map(|code| part(code, learned)).map(shared).collect(),
+            personal: Vec::new(),
+            phrases: Arc::new(Phrases::load(Some(learned.join("learned_phrases.txt")))),
+        }
     }
 
     fn both() -> Vocabulary {
@@ -316,7 +354,7 @@ mod tests {
     }
 
     fn strip(words: &Vocabulary, typed: &str, previous: Option<&str>) -> Vec<String> {
-        words.arrange(typed, previous, &vec![None; 5]).into_iter().flatten().collect()
+        words.arrange(typed, previous.as_slice(), &vec![None; 5]).into_iter().flatten().collect()
     }
 
     /// Languages with made-up lists, as (code, words, next words). One without
@@ -347,7 +385,7 @@ mod tests {
         };
         let parts = parts.iter().map(read).map(shared).collect();
         std::fs::remove_dir_all(&dir).unwrap();
-        Vocabulary { parts, personal: Vec::new() }
+        Vocabulary { parts, personal: Vec::new(), phrases: Arc::default() }
     }
 
     #[test]
@@ -356,7 +394,7 @@ mod tests {
         let words = both();
         for (word, strokes) in crate::handwriting::tests::samples(include_str!("../tests/ink.txt")) {
             for previous in [None, Some("the"), Some("che")] {
-                let found = words.handwritten(&reader, &strokes, "", previous, 5).unwrap();
+                let found = words.handwritten(&reader, &strokes, "", previous.as_slice(), 5).unwrap();
                 assert_eq!(found.words, [word.as_str()], "after {previous:?}");
                 // Each once, though both languages may have it.
                 assert!(found.others.iter().enumerate().all(|(i, other)| other.text != word && !found.others[..i].contains(other)));
@@ -367,9 +405,9 @@ mod tests {
     #[test]
     fn written_words_count_after_each_other_in_any_language() {
         let words = both();
-        let listen = Handwritten { vocabulary: &words, typed: "", previous: None };
+        let listen = Handwritten { vocabulary: &words, typed: "", before: &[] };
         let scored = |list: &[&str]| list.iter().map(|word| (word.to_string(), 0.0)).collect::<Vec<_>>();
-        let after = |previous: &str, list: &[&str]| phrase::Words::after(&listen, previous, &scored(list));
+        let after = |previous: &str, list: &[&str]| phrase::Words::after(&listen, &[previous], &scored(list));
         for (previous, next, other) in [("thank", "you", "yon"), ("per", "favore", "favola")] {
             let scores = after(previous, &[next, other]);
             assert!(scores[0] > scores[1] + 0.5, "{previous}: {scores:?}");
@@ -389,14 +427,14 @@ mod tests {
         let ink = crate::handwriting::tests::samples(include_str!("../tests/ink.txt"));
         let (_, strokes) = ink.iter().find(|(word, _)| word == "minimum").unwrap();
         let words = made_up("written", &[("en", "the 890000\nmininum 1000\n", ""), ("it", "a 60\nminimum 40\n", "")]);
-        let found = words.handwritten(&Reader::new().unwrap(), strokes, "", None, 5).unwrap();
+        let found = words.handwritten(&Reader::new().unwrap(), strokes, "", &[], 5).unwrap();
         assert_eq!((found.words, &found.others[0]), (vec!["minimum".into()], &phrase::Other { at: 0..1, text: "mininum".into() }));
     }
 
     /// The first sample of `ink`, read with these words.
     fn reading_of(ink: &str, words: &Vocabulary) -> String {
         let ink = crate::handwriting::tests::samples(ink);
-        words.handwritten(&Reader::new().unwrap(), &ink[0].1, "", None, 5).unwrap().words.join(" ")
+        words.handwritten(&Reader::new().unwrap(), &ink[0].1, "", &[], 5).unwrap().words.join(" ")
     }
 
     /// "casa", which could be "cosa" as well.
@@ -425,6 +463,29 @@ mod tests {
     }
 
     #[test]
+    fn a_phrase_helps_reading_after_and_among_written_words() {
+        let other = if reading_of(UNCLEAR, &both()) == "casa" { "cosa" } else { "casa" };
+        let mut words = both();
+        let ink = crate::handwriting::tests::samples(UNCLEAR);
+        let read = |words: &Vocabulary, before: &[&str]| {
+            words.handwritten(&Reader::new().unwrap(), &ink[0].1, "", before, 5).unwrap().words.join(" ")
+        };
+        let unlearned = read(&words, &["quando", "dove"]);
+        for _ in 0..20 {
+            words.learn_phrase(["quando", "dove", other]);
+        }
+        assert_eq!((unlearned != other, read(&words, &["quando", "dove"]) == other), (true, true));
+        assert_eq!(read(&words, &["sempre", "dove"]), unlearned);
+        // The first of the written words may follow one that was typed.
+        let scored = [(other.to_string(), 0.0)];
+        let after = |before: &[&str], written: &[&str]| {
+            phrase::Words::after(&Handwritten { vocabulary: &words, typed: "", before }, written, &scored)[0]
+        };
+        assert!(after(&["quando"], &["dove"]) > after(&["sempre"], &["dove"]));
+        assert!(after(&[], &["quando", "dove"]) > after(&[], &["sempre", "dove"]));
+    }
+
+    #[test]
     fn a_clone_keeps_what_it_had() {
         let mut words = both();
         let before = words.clone();
@@ -448,7 +509,7 @@ mod tests {
         let words = vocabulary(&languages.split(' ').collect::<Vec<_>>(), Path::new("/nonexistent"));
         for (_, strokes) in crate::handwriting::tests::samples(&ink) {
             let begun = std::time::Instant::now();
-            let found = words.handwritten(&reader, &strokes, "", None, 4);
+            let found = words.handwritten(&reader, &strokes, "", &[], 4);
             let took = begun.elapsed().as_secs_f32() * 1000.0;
             let phrase = found.unwrap_or(phrase::Phrase { words: Vec::new(), others: Vec::new() });
             let others: String =
@@ -471,13 +532,13 @@ mod tests {
         assert_eq!(strip(&words, "ta", None), ["tango", "table"]);
         let letters = qwerty();
         let path = draw(&letters, "cote", 0.0, &mut Noise(7));
-        assert_eq!(words.swipe(&path, &letters, "", None, 2), ["coté", "cote"]);
+        assert_eq!(words.swipe(&path, &letters, "", &[], 2), ["coté", "cote"]);
     }
 
     #[test]
     fn nor_does_it_among_next_words() {
         let words = unequal("next");
-        assert_eq!(words.next_words("a", 4), ["zone", "tango", "zebra", "table"]);
+        assert_eq!(words.next_words(&["a"], 4), ["zone", "tango", "zebra", "table"]);
         assert_eq!(strip(&words, "ta", Some("a")), ["tango", "table"]);
     }
 
@@ -492,9 +553,9 @@ mod tests {
         let none = Path::new("/nonexistent");
         let (words, (_, predictor)) = (vocabulary(&["en"], none), part("en", none));
         for (typed, previous) in [("h", None), ("m", Some("how")), ("dont", None)] {
-            assert_eq!(strip(&words, typed, previous), predictor.suggest(typed, previous, 5));
+            assert_eq!(strip(&words, typed, previous), predictor.suggest(typed, previous.map(Before::from), 5));
         }
-        assert_eq!(words.next_words("how", 5), predictor.next_words("how", 5));
+        assert_eq!(words.next_words(&["how"], 5), predictor.next_words("how".into(), 5));
     }
 
     #[test]
@@ -504,12 +565,12 @@ mod tests {
         assert_eq!(strip(&words, "tomorro", None)[0], "tomorrow");
         // "in" and "come" are in both lists.
         for typed in ["i", "com"] {
-            let all: Vec<String> = words.arrange(typed, None, &vec![None; 5000]).into_iter().flatten().collect();
+            let all: Vec<String> = words.arrange(typed, &[], &vec![None; 5000]).into_iter().flatten().collect();
             let once: std::collections::HashSet<&String> = all.iter().collect();
             assert_eq!(once.len(), all.len(), "{typed}");
         }
-        assert_eq!(words.next_words("grazie", 1), ["per"]);
-        assert_eq!(words.next_words("how", 1), ["to"]);
+        assert_eq!(words.next_words(&["grazie"], 1), ["per"]);
+        assert_eq!(words.next_words(&["how"], 1), ["to"]);
     }
 
     #[test]
@@ -533,8 +594,8 @@ mod tests {
         // After "l'", the path of "house" can only mean an Italian word.
         let letters = qwerty();
         let path = draw(&letters, "house", 0.0, &mut Noise(7));
-        assert_eq!(words.swipe(&path, &letters, "", None, 1), ["house"]);
-        assert!(!words.swipe(&path, &letters, "l'", None, 6).contains(&"house".to_string()));
+        assert_eq!(words.swipe(&path, &letters, "", &[], 1), ["house"]);
+        assert!(!words.swipe(&path, &letters, "l'", &[], 6).contains(&"house".to_string()));
     }
 
     #[test]
@@ -559,6 +620,73 @@ mod tests {
     }
 
     #[test]
+    fn two_words_say_more_than_one() {
+        let dir = std::env::temp_dir().join(format!("pkboard-two-{}", std::process::id()));
+        let mut words = vocabulary(&["en", "it"], &dir);
+        words.set_personal(&["Pandolfi".to_string()]);
+        // As typed: the phrase and its last two words.
+        let phrases = [
+            ["how", "are", "things"],
+            ["who", "are", "they"],
+            ["Mister", "Pandolfi", "said"],
+            ["ho", "un", "meeting"],
+            ["un", "meeting", "domani"],
+        ];
+        for [a, b, c] in phrases {
+            for _ in 0..3 {
+                words.learn_pair(b, c);
+                words.learn_phrase([a, b, c]);
+            }
+        }
+        let first = |words: &Vocabulary, before: &[&str]| words.next_words(before, 1).pop();
+        for [a, b, c] in phrases {
+            assert_eq!(first(&words, &[a, b]).as_deref(), Some(c), "after {a} {b}");
+            assert_eq!(words.arrange(&c[..1], &[a, b], &[None])[0].as_deref(), Some(c));
+        }
+        // What isn't a word is in no phrase, and is no reason to guess.
+        words.learn_phrase(["how", "xqzzyv", "things"]);
+        words.learn_phrase(["how", "are", "xqzzyv"]);
+        assert!(!words.next_words(&["how", "are"], 9).contains(&"xqzzyv".to_string()));
+        assert_eq!(words.next_words(&["xqzzyv", "are"], 5), words.next_words(&["are"], 5));
+        words.save();
+        let read = || std::fs::read_to_string(dir.join("learned_phrases.txt")).unwrap();
+        let saved = read();
+        // With learning off none of it counts, but it stays.
+        words.set_use_learned(false);
+        assert_eq!(first(&words, &["ho", "un"]), first(&vocabulary(&["en", "it"], Path::new("/nonexistent")), &["un"]));
+        words.set_use_learned(true);
+        words.unlearn("Pandolfi");
+        words.save();
+        let without = read();
+        words.forget().unwrap();
+        let forgotten = (read(), first(&words, &["ho", "un"]) == Some("meeting".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(saved, "how are things 3\nwho are they 3\nmister pandolfi said 3\nho un meeting 3\nun meeting domani 3\n");
+        assert_eq!(without, saved.replace("mister pandolfi said 3\n", ""));
+        assert_eq!(forgotten, (String::new(), false));
+    }
+
+    #[test]
+    fn a_phrase_helps_a_swipe_but_a_correction_wins() {
+        let (letters, before) = (qwerty(), ["say", "me"]);
+        let mut words = vocabulary(&["en"], Path::new("/nonexistent"));
+        // Halfway between the paths of the two.
+        let [path, other] = ["hell", "hello"].map(|word| draw(&letters, word, 0.0, &mut Noise(7)));
+        let path = [path, other[other.len() - 12..other.len() - 5].to_vec()].concat();
+        let first = |words: &Vocabulary, before: &[&str]| words.swipe(&path, &letters, "", before, 1).pop().unwrap();
+        for _ in 0..3 {
+            words.learn_phrase(["say", "me", "hell"]);
+        }
+        assert_eq!((first(&words, &["me"]), first(&words, &before)), ("hello".into(), "hell".into()));
+        // Now "hello" is meant there, and picked.
+        for _ in 0..2 {
+            words.guess_kept(Guess::Swipe, "hello", &["hell".into()]);
+            words.learn_phrase(["say", "me", "hello"]);
+        }
+        assert_eq!(first(&words, &before), "hello");
+    }
+
+    #[test]
     fn your_own_words_are_in_every_language() {
         let none = Path::new("/nonexistent");
         let mut words = vocabulary(&["en"], none);
@@ -575,11 +703,11 @@ mod tests {
             for _ in 0..30 {
                 words.learn_pair(before, "Pandolfi");
             }
-            assert_eq!(words.next_words(before, 1), ["Pandolfi"]);
+            assert_eq!(words.next_words(&[before], 1), ["Pandolfi"]);
         }
         let letters = qwerty();
         let path = draw(&letters, "pandolfi", 0.0, &mut Noise(7));
-        assert_eq!(words.swipe(&path, &letters, "", None, 1), ["Pandolfi"]);
+        assert_eq!(words.swipe(&path, &letters, "", &[], 1), ["Pandolfi"]);
         assert_eq!((words.joined("l'acqua"), words.joined("don't"), words.joined("acqua")), ("l'", "", ""));
     }
 
@@ -602,7 +730,7 @@ mod tests {
                 learned_writing,
             })
         };
-        let mut words = Vocabulary::new(germany, dictionary());
+        let mut words = Vocabulary::new(germany, dictionary(), Phrases::default());
         let loaded = dictionary();
         // Typed while the other region's list was loading.
         words.learn("gut");
@@ -638,7 +766,7 @@ mod tests {
             let (mut noise, mut first, mut shown, mut total) = (Noise(7), 0, 0, 0);
             for word in common.take(3000).step_by(40).filter(|word| word.len() > 2) {
                 let path = draw(&letters, &crate::language::unaccented(word), 0.25, &mut noise);
-                let found = words.swipe(&path, &letters, "", None, 5);
+                let found = words.swipe(&path, &letters, "", &[], 5);
                 total += 1;
                 first += usize::from(found.first().is_some_and(|found| found == word));
                 shown += usize::from(found.iter().any(|found| found == word));
@@ -654,7 +782,7 @@ mod tests {
         let (letters, mut noise, mut first) = (qwerty(), Noise(7), [0; 2]);
         for i in 0..2 * tries {
             let meant = pair[i % 2];
-            let found = words.swipe(&draw(&letters, meant, 0.25, &mut noise), &letters, "", None, 6);
+            let found = words.swipe(&draw(&letters, meant, 0.25, &mut noise), &letters, "", &[], 6);
             first[i % 2] += usize::from(found.first().is_some_and(|found| found == meant));
             if correct && found.iter().any(|found| found == meant) {
                 let wrong: Vec<String> = found.into_iter().take(1).filter(|found| found != meant).collect();
@@ -682,7 +810,7 @@ mod tests {
         let (letters, mut noise) = (qwerty(), Noise(7));
         let mut words = vocabulary(&["en"], Path::new("/nonexistent"));
         let path = draw(&letters, "hello", 0.25, &mut noise);
-        let offered = |words: &Vocabulary, limit| words.swipe(&path, &letters, "", None, limit);
+        let offered = |words: &Vocabulary, limit| words.swipe(&path, &letters, "", &[], limit);
         let found = offered(&words, 3);
         for _ in 0..2 {
             words.guess_kept(Guess::Swipe, &found[2], &found[..2]);
@@ -700,7 +828,7 @@ mod tests {
         }
         let finds = |word: &String| word == "for";
         let found =
-            (0..100).filter(|_| words.swipe(&draw(&letters, "for", 0.25, &mut noise), &letters, "", None, 6).first().is_some_and(finds));
+            (0..100).filter(|_| words.swipe(&draw(&letters, "for", 0.25, &mut noise), &letters, "", &[], 6).first().is_some_and(finds));
         assert!(found.count() > 50);
     }
 }

@@ -571,7 +571,7 @@ void PKBoardModule::forgetLearned()
         : QDir::homePath() + QStringLiteral("/.local/share");
     // Every language's: learned.txt, learned.it.txt, learned_next.txt...
     QDir dir(base + QStringLiteral("/pkboard"));
-    const QStringList files = dir.entryList({QStringLiteral("learned.*txt"), QStringLiteral("learned_next.*txt"), QStringLiteral("learned_swipes.*txt"), QStringLiteral("learned_writing.*txt")}, QDir::Files | QDir::Hidden);
+    const QStringList files = dir.entryList({QStringLiteral("learned.*txt"), QStringLiteral("learned_next.*txt"), QStringLiteral("learned_phrases.*txt"), QStringLiteral("learned_swipes.*txt"), QStringLiteral("learned_writing.*txt")}, QDir::Files | QDir::Hidden);
     for (const QString &file : files) {
         dir.remove(file);
     }

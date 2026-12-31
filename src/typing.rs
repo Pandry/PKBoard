@@ -29,13 +29,16 @@ pub enum Output {
     Learn(String),
     /// Remember that the second word was typed right after the first.
     LearnPair(String, String),
+    /// Remember that the third word was typed right after the other two.
+    LearnPhrase([String; 3]),
     /// Remember that a `word` swiped or written stayed, after it was picked
     /// over `wrong`. The field shows it as `shown`: "l'acqua".
     Kept { by: Guess, shown: String, word: String, wrong: Vec<String> },
     /// Remember that such a word was deleted right away.
     Deleted(Guess, String),
-    /// All of this once the field shows several words, typed at once.
-    Together(String, Vec<Output>),
+    /// Several words typed at once: `learn` this once the field shows them,
+    /// and `learn_after` if it also shows the ones `before` them.
+    Together { shown: String, learn: Vec<Output>, before: Vec<String>, learn_after: Vec<Output> },
     /// A media row entry that isn't a key: run a command, open a URL,
     /// launch an app. The app runs it; the field sees nothing.
     Action(Action),
@@ -44,8 +47,36 @@ pub enum Output {
 impl Output {
     /// Something to remember, and nothing to send.
     pub fn is_learning(&self) -> bool {
-        matches!(self, Output::Learn(_) | Output::LearnPair(..) | Output::Kept { .. } | Output::Deleted(..) | Output::Together(..))
+        matches!(
+            self,
+            Output::Learn(_)
+                | Output::LearnPair(..)
+                | Output::LearnPhrase(_)
+                | Output::Kept { .. }
+                | Output::Deleted(..)
+                | Output::Together { .. }
+        )
     }
+}
+
+/// That `word` was typed right after the words in `before`, the last of them
+/// nearest to it.
+fn learn_next(before: &[String], word: &str) -> Vec<Output> {
+    let mut out = Vec::new();
+    if let [.., previous] = before {
+        out.push(Output::LearnPair(previous.clone(), word.into()));
+    }
+    if let [.., earlier, previous] = before {
+        out.push(Output::LearnPhrase([earlier.clone(), previous.clone(), word.into()]));
+    }
+    out
+}
+
+/// `before`, with `word` after it: the last two words.
+fn followed_by(mut before: Vec<String>, word: String) -> Vec<String> {
+    before.push(word);
+    before.drain(..before.len().saturating_sub(2));
+    before
 }
 
 #[derive(Default)]
@@ -66,9 +97,10 @@ pub struct Typing {
     caps_window: Duration,
     /// The word being typed, for suggestions.
     word: String,
-    /// The last finished word, while only a space has come after it: next
-    /// words are suggested for it, and the next word is learned as its pair.
-    previous: Option<String>,
+    /// The last finished word, while only a space has come after it, and
+    /// before it the one it followed in the same way, if any: next words are
+    /// suggested for them, and the next word is learned as following them.
+    previous: Vec<String>,
     /// A password or other sensitive field: learn nothing.
     pub sensitive: bool,
     /// The screen itself asks for a password: the lock or login screen, whose
@@ -132,8 +164,8 @@ pub struct Typing {
 /// below the suggestion strip. Learning the ended word waits for that key.
 struct Undo {
     word: String,
-    previous: Option<String>,
-    /// Learn/LearnPair outputs held back; sent on any key but Backspace.
+    previous: Vec<String>,
+    /// Learning held back; sent on any key but Backspace.
     learn: Vec<Output>,
 }
 
@@ -144,8 +176,8 @@ struct Swiped {
     words: Vec<Guessed>,
     /// What the first was joined to: "l'" in "l'acqua".
     joined: String,
-    /// The finished word before them.
-    before: Option<String>,
+    /// The finished words before them, as in `Typing::previous`.
+    before: Vec<String>,
     /// What else they could be, best first.
     others: Vec<Other>,
     /// How they were typed.
@@ -164,7 +196,7 @@ struct Guessed {
 impl Swiped {
     fn new(by: Guess, words: Vec<String>, others: Vec<Other>) -> Self {
         let words = words.into_iter().map(|word| Guessed { word, wrong: Vec::new() }).collect();
-        Swiped { words, joined: String::new(), before: None, others, by, replaced: Vec::new() }
+        Swiped { words, joined: String::new(), before: Vec::new(), others, by, replaced: Vec::new() }
     }
 
     /// The words from `place` on, as they were typed.
@@ -233,17 +265,27 @@ impl Swiped {
         // A number isn't learned, and at the end it isn't looked for either.
         let is_word = |guessed: &Guessed| guessed.word.contains(char::is_alphabetic);
         self.words.truncate(self.words.iter().rposition(is_word).map_or(0, |last| last + 1));
-        let (mut joined, mut before, by) = (self.joined, self.before, self.by);
-        let mut out = Vec::new();
+        let (mut joined, by) = (self.joined, self.by);
+        // What reaches back to the words before these is apart.
+        let (mut learn, mut learn_after, mut previous) = (Vec::new(), Vec::new(), self.before.clone());
         let shown = format!("{joined}{}", self.words.iter().map(|guessed| guessed.word.as_str()).collect::<Vec<_>>().join(" "));
         let several = self.words.len() > 1;
-        for Guessed { word, wrong } in self.words {
+        for (place, Guessed { word, wrong }) in self.words.into_iter().enumerate() {
             let shown = std::mem::take(&mut joined) + &word;
-            out.extend(before.replace(shown.clone()).map(|before| Output::LearnPair(before, shown.clone())));
-            out.push(Output::Learn(shown.clone()));
-            out.push(Output::Kept { by, shown, word, wrong });
+            for output in learn_next(&previous, &shown) {
+                let back = if let Output::LearnPhrase(_) = output { 2 } else { 1 };
+                if back > place { &mut learn_after } else { &mut learn }.push(output);
+            }
+            previous = followed_by(previous, shown.clone());
+            learn.push(Output::Learn(shown.clone()));
+            learn.push(Output::Kept { by, shown, word, wrong });
         }
-        if several { vec![Output::Together(shown, out)] } else { out }
+        if several {
+            vec![Output::Together { shown, learn, before: self.before, learn_after }]
+        } else {
+            learn_after.extend(learn);
+            learn_after
+        }
     }
 }
 
@@ -278,7 +320,20 @@ impl Typing {
 
     /// The finished word to suggest next words for, if any.
     pub fn previous(&self) -> Option<&str> {
-        self.previous.as_deref()
+        self.previous.last().map(String::as_str)
+    }
+
+    /// The finished words that the next one follows: at most two, the last of
+    /// them nearest to it.
+    pub fn before(&self) -> Vec<&str> {
+        self.previous.iter().map(String::as_str).collect()
+    }
+
+    /// The same for words swiped or written now, which end one typed so far. `joins`: that
+    /// takes the next one without a space ("l'").
+    pub fn before_guess(&self, joins: bool) -> Vec<&str> {
+        let ended = Some(self.word()).filter(|word| !word.is_empty() && !joins);
+        self.before().into_iter().chain(ended).collect()
     }
 
     /// The words just finished, the last one first, each with what came after
@@ -289,7 +344,7 @@ impl Typing {
                 let word = |place: usize| if place == 0 { &swiped.joined } else { "" }.to_string() + &swiped.words[place].word;
                 (0..swiped.words.len()).rev().map(|place| (word(place), format!(" {}", swiped.text(place + 1)))).collect()
             }
-            _ => self.previous.iter().map(|word| (word.clone(), " ".to_string())).collect(),
+            _ => self.previous.last().into_iter().map(|word| (word.clone(), " ".to_string())).collect(),
         }
     }
 
@@ -540,19 +595,17 @@ impl Typing {
         self.auto_space = false;
         let mut out = self.flush_undo();
         let word = std::mem::take(&mut self.word);
-        let previous = self.previous.take();
+        let previous = std::mem::take(&mut self.previous);
         if !learn || self.sensitive || word.is_empty() {
             return out;
         }
-        if let Some(previous) = previous {
-            out.push(Output::LearnPair(previous, word.clone()));
-        }
+        out.extend(learn_next(&previous, &word));
         // One-letter words are too short to suggest, but "I" and "a" still pair.
         if word.chars().count() > 1 {
             out.push(Output::Learn(word.clone()));
         }
         if then_space {
-            self.previous = Some(word);
+            self.previous = followed_by(previous, word);
         }
         out
     }
@@ -713,10 +766,11 @@ impl Typing {
         self.last_char = Some(' ');
         self.last_space = swiped.words.last().and_then(|guessed| guessed.word.chars().last()).map(|c| (c, Instant::now()));
         self.auto_space = true;
-        let before = self.previous.take();
+        let before = std::mem::take(&mut self.previous);
         if !self.sensitive {
-            let joined = if swiped.words.len() == 1 { swiped.joined.as_str() } else { "" };
-            self.previous = swiped.words.last().map(|guessed| format!("{joined}{}", guessed.word));
+            let first = std::iter::once(swiped.joined.as_str()).chain(std::iter::repeat(""));
+            let words = swiped.words.iter().zip(first).map(|(guessed, joined)| format!("{joined}{}", guessed.word));
+            self.previous = words.fold(before.clone(), followed_by);
         }
         self.swiped = Some(Swiped { before, ..swiped });
         self.clear_mods();
@@ -993,7 +1047,7 @@ impl Typing {
                         out.extend(self.end_word(learn));
                     } else if self.word.pop().is_none() {
                         // The space after the previous word is gone.
-                        self.previous = None;
+                        self.previous.clear();
                     }
                 }
             }
@@ -1041,7 +1095,7 @@ impl Typing {
         self.restorable = None;
         self.swiped = None;
         self.word.clear();
-        self.previous = None;
+        self.previous.clear();
         self.last_char = None;
         self.last_space = None;
         vec![Output::Key { code: layout::KEY_BACKSPACE, held: vec![layout::MOD_CTRL_L] }]
@@ -1073,7 +1127,7 @@ impl Typing {
         {
             let delete = swiped.text(swiped.others[at].at.start);
             let text = swiped.pick(at);
-            self.previous = swiped.before.take();
+            self.previous = std::mem::take(&mut swiped.before);
             self.typed_words(swiped);
             return vec![Output::Replace { delete, text }];
         }
@@ -1112,19 +1166,27 @@ impl Unconfirmed {
         self.0.push(learning);
     }
 
-    /// Take the learning the field now shows. `shows` gets a word, or the
-    /// word before it and the word, and says whether they are the last words
+    /// Take the learning the field now shows. `shows` gets a word, or it
+    /// and the one or two before it, and says whether they are the last words
     /// before the cursor in the field's report of its text.
     pub fn confirmed(&mut self, shows: impl Fn(&[&str]) -> bool) -> Vec<Output> {
         let (shown, waiting): (Vec<Output>, Vec<Output>) = std::mem::take(&mut self.0).into_iter().partition(|learning| match learning {
             Output::Learn(word) => shows(&[word]),
             Output::LearnPair(previous, word) => shows(&[previous, word]),
+            Output::LearnPhrase(words) => shows(&words.each_ref().map(String::as_str)),
             Output::Kept { shown, .. } => shows(&[shown]),
-            Output::Together(words, _) => shows(&words.split(' ').collect::<Vec<_>>()),
+            Output::Together { shown, .. } => shows(&shown.split(' ').collect::<Vec<_>>()),
             _ => false,
         });
         self.0 = waiting;
-        let apart = |learning| if let Output::Together(_, all) = learning { all } else { vec![learning] };
+        let apart = |learning| match learning {
+            Output::Together { shown, mut learn, before, learn_after } => {
+                let all: Vec<&str> = before.iter().map(String::as_str).chain(shown.split(' ')).collect();
+                learn.extend(learn_after.into_iter().filter(|_| shows(&all)));
+                learn
+            }
+            _ => vec![learning],
+        };
         shown.into_iter().flat_map(apart).collect()
     }
 
@@ -1136,7 +1198,11 @@ impl Unconfirmed {
 /// The word, or words, that learning is for, as the field shows them.
 fn learned_word(output: &Output) -> &str {
     match output {
-        Output::Learn(word) | Output::LearnPair(_, word) | Output::Kept { shown: word, .. } | Output::Together(word, _) => word,
+        Output::Learn(word)
+        | Output::LearnPair(_, word)
+        | Output::LearnPhrase([.., word])
+        | Output::Kept { shown: word, .. }
+        | Output::Together { shown: word, .. } => word,
         _ => "",
     }
 }
@@ -1218,6 +1284,11 @@ mod tests {
                 }
             }
             text
+        }
+
+        /// Click keys and collect everything that comes of it.
+        fn type_all(&mut self, codes: &[u16]) -> Vec<Output> {
+            codes.iter().flat_map(|&code| self.click(code)).collect()
         }
 
         /// `modifier_tap = toggle`, with every named modifier tap-cycling.
@@ -1584,6 +1655,51 @@ mod tests {
     }
 
     #[test]
+    fn a_word_is_learned_after_the_two_before_it() {
+        let phrases = |out: Vec<Output>| out.into_iter().filter(|o| matches!(o, Output::LearnPhrase(_))).collect::<Vec<_>>();
+        let how_are = |codes: &[u16]| {
+            let mut t = Test::new("us");
+            t.type_keys(&[KEY_H, KEY_O, KEY_W, KEY_SPACE, KEY_A, KEY_R, KEY_E]);
+            t.type_keys(codes);
+            let mut out = t.type_all(&[KEY_H, KEY_E]);
+            out.extend(t.click(KEY_SPACE));
+            (phrases(out), t)
+        };
+        let (learned, t) = how_are(&[KEY_SPACE]);
+        assert_eq!(learned, [phrase(["how", "are", "he"])]);
+        // Only the last two stay.
+        assert_eq!(t.typing.before(), ["are", "he"]);
+        // Not over the end of a sentence or line, nor for the text elsewhere
+        // that a deleted space leaves.
+        for codes in [&[KEY_DOT, KEY_SPACE][..], &[KEY_SPACE, KEY_ENTER], &[KEY_SPACE, KEY_BACKSPACE, KEY_SPACE]] {
+            assert_eq!(how_are(codes).0, [], "{codes:?}");
+        }
+        // A swipe ends the word before it, and what it was picked over or
+        // deleted for is in no phrase.
+        let mut t = Test::new("us");
+        t.type_keys(&[KEY_H, KEY_I]);
+        assert_eq!((t.typing.before_guess(false), t.typing.before_guess(true)), (vec!["hi"], vec![]));
+        swipe(&mut t, H, &["how"]);
+        swipe(&mut t, H, &["hello", "hero", "her"]);
+        assert_eq!(phrases(t.typing.accept("hero")), []);
+        assert_eq!(t.typing.before(), ["how", "hero"]);
+        t.typing.set_field_before(Some("hi how hero ".into()));
+        assert_eq!(phrases(t.click(KEY_BACKSPACE)), []);
+        assert_eq!(t.typing.before(), ["hi", "how"]);
+        swipe(&mut t, H, &["her"]);
+        assert_eq!(phrases(t.click(KEY_A)), [phrase(["hi", "how", "her"])]);
+        // Ctrl+Backspace leaves nobody knows what.
+        swipe(&mut t, H, &["him"]);
+        t.typing.word_delete();
+        assert_eq!(t.typing.before(), Vec::<&str>::new());
+        // A password field keeps no words at all.
+        t.typing.field_reset(None);
+        t.typing.sensitive = true;
+        t.type_keys(&[KEY_H, KEY_I, KEY_SPACE, KEY_H, KEY_I, KEY_SPACE, KEY_H, KEY_I]);
+        assert_eq!((phrases(t.click(KEY_SPACE)), t.typing.before()), (vec![], vec![]));
+    }
+
+    #[test]
     fn an_accepted_suggestion_pairs_and_chains() {
         let mut t = Test::new("us");
         t.type_keys(&[KEY_H, KEY_I, KEY_SPACE]);
@@ -1679,6 +1795,19 @@ mod tests {
         // So does arming a modifier.
         t.type_keys(&[KEY_W, KEY_E, KEY_L, KEY_L, KEY_4]);
         assert!(t.click(MOD_CTRL_L).contains(&Output::Learn("well".into())));
+    }
+
+    #[test]
+    fn a_phrase_waits_until_all_of_it_shows() {
+        // A password prompt that hides what is typed shows none of it, and a
+        // field that shows only the end may be another one.
+        let all = ["how", "are", "things"];
+        let mut held = Unconfirmed::default();
+        held.hold(phrase(all));
+        for shown in 0..3 {
+            assert_eq!(held.confirmed(|words| all[3 - shown..].ends_with(words)), [], "{shown} words show");
+        }
+        assert_eq!(held.confirmed(|words| all.ends_with(words)), [phrase(all)]);
     }
 
     #[test]
@@ -1811,6 +1940,10 @@ mod tests {
         Output::Learn(word.into())
     }
 
+    fn phrase(words: [&str; 3]) -> Output {
+        Output::LearnPhrase(words.map(String::from))
+    }
+
     fn pair(previous: &str, word: &str) -> Output {
         Output::LearnPair(previous.into(), word.into())
     }
@@ -1832,12 +1965,12 @@ mod tests {
             f.send(t.click(code));
         }
         assert_eq!(f.report, "");
-        assert_eq!(f.learned[3..], [pair("hello", "we"), learn("we")]);
+        assert_eq!(f.learned[3..], [pair("hello", "we"), phrase(["hi", "hello", "we"]), learn("we")]);
         // Ended by a digit: learned on the next key.
         for code in [KEY_W, KEY_E, KEY_5, KEY_A] {
             f.send(t.click(code));
         }
-        assert_eq!(f.learned[5..], [learn("we")]);
+        assert_eq!(f.learned[6..], [learn("we")]);
         // A field that reports the whole text, with the newline.
         let mut t = Test::new("us");
         let mut f = Field::new(true);
@@ -1889,7 +2022,7 @@ mod tests {
         assert_eq!(f.text, "hi we hello ");
         assert!(f.learned.is_empty());
         // Only the last word's learning is still held, and the field changing drops it.
-        assert_eq!(f.held.confirmed(|_| true), [pair("we", "hello"), learn("hello")]);
+        assert_eq!(f.held.confirmed(|_| true), [pair("we", "hello"), phrase(["hi", "we", "hello"]), learn("hello")]);
         f.held.hold(learn("we"));
         f.held.clear();
         assert!(f.held.confirmed(|_| true).is_empty());
@@ -2267,34 +2400,49 @@ mod tests {
             let wrong = wrong.iter().map(|word| word.to_string()).collect();
             Output::Kept { by: Guess::Writing, shown: word.into(), word: word.into(), wrong }
         };
-        let all = vec![
-            pair("oh", "Hallo"),
+        let learn = vec![
             word("Hallo"),
             stayed("Hallo", &["hello"]),
             pair("Hallo", "worlds"),
             word("worlds"),
             stayed("worlds", &["world"]),
             pair("worlds", "again"),
+            phrase(["Hallo", "worlds", "again"]),
             word("again"),
             stayed("again", &[]),
         ];
-        assert_eq!(learned, [Output::Together("Hallo worlds again".into(), all.clone()), text("hey ")]);
+        let learn_after = vec![pair("oh", "Hallo"), phrase(["oh", "Hallo", "worlds"])];
+        let together = Output::Together {
+            shown: "Hallo worlds again".into(),
+            learn: learn.clone(),
+            before: vec!["oh".into()],
+            learn_after: learn_after.clone(),
+        };
+        assert_eq!(learned, [together, text("hey ")]);
         // As soon as the field shows them all.
         let mut held = Unconfirmed::default();
         held.hold(learned[0].clone());
         assert_eq!(held.confirmed(|words| words == ["again"]), []);
-        assert_eq!(held.confirmed(|words| words == ["Hallo", "worlds", "again"]), all);
+        assert_eq!(held.confirmed(|words| words == ["Hallo", "worlds", "again"]), learn);
+        // What reaches back to the word before them needs that shown too.
+        held.hold(learned[0].clone());
+        assert_eq!(held.confirmed(|words| ["oh", "Hallo", "worlds", "again"].ends_with(words)), [learn, learn_after].concat());
+        assert_eq!(t.typing.before(), ["again", "hey"]);
         // A number after them can't be told from what ended the last word.
         let mut t = Test::new("us");
         write(&mut t, "hello world 12", &[]);
         let learned = swipe(&mut t, H, &["hey"]);
-        assert!(matches!(&learned[0], Output::Together(shown, all) if shown == "hello world" && all.len() == 5), "{learned:?}");
+        assert!(matches!(&learned[0], Output::Together { shown, learn, .. } if shown == "hello world" && learn.len() == 5), "{learned:?}");
         // Backspace deletes them all, where they still show.
         let mut t = Test::new("us");
         write(&mut t, "hello world", &others);
         t.typing.set_field_before(Some("Oh hello world ".into()));
         assert_eq!(t.click(KEY_BACKSPACE).len(), "hello world ".len());
         assert!(t.typing.swiped_others().is_none());
+        // Deleted, they are in no phrase, and nothing follows them.
+        assert_eq!(t.typing.before(), Vec::<&str>::new());
+        let learned = [swipe(&mut t, H, &["her"]), t.click(KEY_A)].concat();
+        assert!(!learned.iter().any(|output| matches!(output, Output::LearnPhrase(_) | Output::Together { .. })), "{learned:?}");
         // Shift is for the first word.
         let mut t = Test::new("us");
         t.tap_mode();
@@ -2315,7 +2463,9 @@ mod tests {
         let out = t.typing.accept("hello world");
         assert_eq!(out, [Output::Replace { delete: "helloworld a gain ".into(), text: "hello world a gain ".into() }]);
         // No word was wrong.
-        let Some(Output::Together(shown, learned)) = swipe(&mut t, H, &["hey"]).into_iter().next() else { panic!("nothing learned") };
+        let Some(Output::Together { shown, learn: learned, .. }) = swipe(&mut t, H, &["hey"]).into_iter().next() else {
+            panic!("nothing learned")
+        };
         assert_eq!(shown, "hello world a gain");
         assert!(learned.iter().all(|output| !matches!(output, Output::Kept { wrong, .. } if !wrong.is_empty())));
     }

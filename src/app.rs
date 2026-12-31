@@ -1207,7 +1207,7 @@ pub fn run(mode: Mode) -> End {
             typing.set_password_screen(crate::config::greeter());
             typing
         },
-        vocabulary: Vocabulary::new(language::ENGLISH, predictor),
+        vocabulary: Vocabulary::new(language::ENGLISH, predictor, word_files::phrases(keyboard)),
         personal,
         typed_word: None,
         word_menu: None,
@@ -2321,7 +2321,7 @@ impl App {
         }
         for output in outputs {
             match output {
-                Output::Learn(_) | Output::LearnPair(..) | Output::Kept { .. } | Output::Together(..) => {
+                Output::Learn(_) | Output::LearnPair(..) | Output::LearnPhrase(_) | Output::Kept { .. } | Output::Together { .. } => {
                     if self.recording() {
                         self.unconfirmed.hold(output);
                         // Before anything sent after it.
@@ -2392,6 +2392,7 @@ impl App {
             match learning {
                 Output::Learn(word) => self.vocabulary.learn(&word),
                 Output::LearnPair(previous, word) => self.vocabulary.learn_pair(&previous, &word),
+                Output::LearnPhrase(words) => self.vocabulary.learn_phrase(words.each_ref().map(String::as_str)),
                 Output::Kept { by, word, wrong, .. } => self.vocabulary.guess_kept(by, &word, &wrong),
                 _ => continue,
             }
@@ -2615,11 +2616,12 @@ impl App {
             self.typed_word = self.typed_in_strip();
             // It covers the last slot of the strip: leave out what goes there.
             let covered = usize::from(self.typed_word.is_some()) * (1 + usize::from(self.altcode_preview().is_some()));
-            let mut slots = self.vocabulary.arrange(word, self.typing.previous(), &self.suggestions[..SUGGESTION_SLOTS - covered]);
+            let mut slots = self.vocabulary.arrange(word, &self.typing.before(), &self.suggestions[..SUGGESTION_SLOTS - covered]);
             slots.resize(SUGGESTION_SLOTS, None);
             slots
-        } else if let Some(previous) = self.typing.previous() {
-            let mut next: Vec<Option<String>> = self.vocabulary.next_words(previous, SUGGESTION_SLOTS).into_iter().map(Some).collect();
+        } else if self.typing.previous().is_some() {
+            let mut next: Vec<Option<String>> =
+                self.vocabulary.next_words(&self.typing.before(), SUGGESTION_SLOTS).into_iter().map(Some).collect();
             next.resize(SUGGESTION_SLOTS, None);
             self.typed_word = self.typed_in_strip();
             next
@@ -3515,18 +3517,18 @@ impl App {
             }
         }
         let path: Vec<swipe::Point> = swipe.points.iter().map(|p| (p.0 / unit.0, p.1 / unit.1)).collect();
-        let (joins, previous) = self.before_word();
-        let words = self.vocabulary.swipe(&path, &letters, self.typing.word(), previous, SUGGESTION_SLOTS + 1);
+        let (joins, before) = self.before_guess();
+        let words = self.vocabulary.swipe(&path, &letters, self.typing.word(), &before, SUGGESTION_SLOTS + 1);
         dlog(format!("swipe: {} points, {} words", path.len(), words.len()));
         let out = self.typing.swipe(&swipe.typed, words, joins);
         self.send_quiet(out);
     }
 
-    /// Whether a word swiped or written now joins what is typed so far
-    /// ("l'"), and the word before it.
-    fn before_word(&self) -> (bool, Option<&str>) {
+    /// Whether words swiped or written now join what is typed so far ("l'"),
+    /// and the finished words before them.
+    fn before_guess(&self) -> (bool, Vec<&str>) {
         let joins = self.vocabulary.joins(self.typing.word());
-        (joins, Some(self.typing.word()).filter(|word| !word.is_empty() && !joins).or(self.typing.previous()))
+        (joins, self.typing.before_guess(joins))
     }
 
     /// Strip keys that do nothing here. KWin places the lock screen's

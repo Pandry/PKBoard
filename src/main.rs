@@ -21,6 +21,7 @@ mod login;
 mod modifiers;
 mod pen;
 mod personal;
+mod phrases;
 mod plasma_keyboard;
 mod predict;
 mod render;
