@@ -20,6 +20,9 @@ others, for the figures to report:
   stray-*                         phrases without, and a dot by the hand
   letters, numbers, equations     from separate characters
   lone                            a sign on its own, or a word of one letter
+  apart                           characters with spaces between them: letters,
+                                  numbers, lists and sums
+  hyphens-*                       phrases with "well-known" or a dash in them
 
 `--benchmark` adds icrow-*: only to measure a finished model with.
 """
@@ -119,9 +122,33 @@ def numbers_with_signs(language, rng, i):
     ]
 
 
-def in_a_row(words, rng):
+# What people note down with spaces in between.
+APART = ("1 2 3 4 5", "2 x 3", "a b c d", "1, 2, 3", "A B C", "7 + 5 = 12", "9 - 4 = 5", "0 6 1 2 7 7", "10 - 12", "x y z", "3 / 4", "a) b) c)")
+
+
+def characters_apart(rng, i):
+    """Half are these, the others much the same."""
+    if i % 2:
+        return rng.choice(APART).split(" ")
+    kind = rng.choice(("digits", "letters", "sum", "list"))
+    if kind == "sum":
+        a, b = rng.randrange(1, 50), rng.randrange(1, 50)
+        return f"{a} + {b} = {a + b}".split(" ") if rng.random() < 0.5 else f"{a + b} - {b} = {a}".split(" ")
+    some = [rng.choice("abcdefghijklmnopqrstuvwxyz" if kind == "letters" else "0123456789") for _ in range(rng.randint(2, 6))]
+    return [one + "," for one in some[:-1]] + some[-1:] if kind == "list" else some
+
+
+def with_a_hyphen(language, rng):
+    """A phrase of which two words are one, or have a dash between them."""
+    words = language.phrase(rng)[:4]
+    place = rng.randrange(len(words) - 1)
+    between = [f"{words[place]}-{words[place + 1]}"] if rng.random() < 0.7 else [words[place], "-", words[place + 1]]
+    return words[:place] + between + words[place + 2 :]
+
+
+def in_a_row(words, rng, space=1.7):
     """The strokes of several words on one line."""
-    usual = 1.7 * math.exp(rng.gauss(0, 0.3))
+    usual = space * math.exp(rng.gauss(0, 0.3))
     line, x = [], 0.0
     for strokes in words:
         left = min(s[:, 0].min() for s in strokes)
@@ -219,6 +246,23 @@ def make_sets(folder, out, count):
         rng = random.Random(f"alone {use}")
         texts = [rng.choice(LONE) for _ in range(count // 2)]
         save(out, f"lone-{use}", [(text, as_on_a_screen(by_letters(text), rng)) for text in texts])
+
+        rng = random.Random(f"apart {use}")
+        samples = []
+        for i in range(count // 2):
+            printer, words = rng.choice(printers), characters_apart(rng, i)
+            ink = [printed.write_word(printer, word, rng)[0] for word in words]
+            samples.append((" ".join(words), as_on_a_screen(in_a_row(ink, rng, rng.choice((1.7, 3, 5))), rng, 0.01)))
+        save(out, f"apart-{use}", samples)
+        for code, language in languages.items():
+            for way in ("print", "joined"):
+                samples = []
+                for _ in range(count // 2):
+                    person, printer = rng.choice(writers), rng.choice(printers)
+                    words = with_a_hyphen(language, rng)
+                    write = lambda word: (printed.write_word(printer, word, rng) if way == "print" else joined.write_cursive([person], [printer], word, rng))[0]
+                    samples.append((" ".join(words), as_on_a_screen(in_a_row([write(word) for word in words], rng), rng)))
+                save(out, f"hyphens-{way}-{code}-{use}", samples)
 
 
 def benchmark(folder, out):

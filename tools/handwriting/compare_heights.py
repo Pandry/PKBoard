@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare ways to tell how high a small letter is from the ink alone, for
-src/handwriting/gaps.rs: Usage: compare_heights.py FOLDER
+src/handwriting/line.rs: Usage: compare_heights.py FOLDER
 
 For each way: the middle of what it says of a letter that is 1 high, and how
 far apart the lowest and highest tenth of words are. Uses the training people.

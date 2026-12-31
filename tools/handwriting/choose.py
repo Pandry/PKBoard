@@ -3,7 +3,7 @@
 
 Usage: choose.py SETS WORK FILE:NAME=VALUE,VALUE... [--sets SET...] [--model model.bin]
 
-For example, `choose.py data/sets /tmp/work gaps.rs:EVEN=0.9,1.1,1.3`. Each
+For example, `choose.py data/sets /tmp/work phrase.rs:READILY=1.0,2.0,3.0`. Each
 combination of the values is built from a copy of the program in WORK, and
 measured with the tuning sets only: the others are for the figures to report.
 """
@@ -19,7 +19,7 @@ import shutil
 import measure
 from samples import load
 
-USUAL = ["phrase-*-tune", "marked-*-tune", "print-*-tune", "joined-*-tune", "real-tune", "letters-tune", "numbers-tune"]
+USUAL = ["phrase-*-tune", "marked-*-tune", "apart-tune", "hyphens-*-tune", "print-*-tune", "joined-*-tune", "real-tune", "letters-tune", "numbers-tune"]
 
 
 def copy(work):

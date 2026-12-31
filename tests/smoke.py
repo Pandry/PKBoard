@@ -893,11 +893,12 @@ INK = Path(__file__).with_name("ink.txt")
 UNCLEAR = Path(__file__).with_name("unclear.txt")
 
 
-def write(t, word, touch=False, left=None, pause=None, during=lambda: None, ink=INK):
+def write(t, word, touch=False, left=None, pause=None, during=lambda: None, ink=INK, slope=0, size=1):
     """Write a word of tests/ink.txt, or another such file, on the handwriting
-    pane. `left` is where it starts, in pixels right of the middle. `during` is
-    called in the middle of each stroke. A pen stays near. Then wait until it is
-    typed, or for `pause` seconds."""
+    pane. `left` is where it starts, in pixels right of the middle, on a line
+    that goes down by `slope` for each pixel, `size` times as large. `during` is called in the middle
+    of each stroke. A pen stays near. Then wait until it is typed, or for
+    `pause` seconds."""
     lines = [line for line in ink.read_text().splitlines() if not line.startswith("#")]
     start = lines.index(f"word {word}") + 1
     strokes = []
@@ -909,7 +910,8 @@ def write(t, word, touch=False, left=None, pause=None, during=lambda: None, ink=
     if left is None:
         left = -max(x for stroke in strokes for x, _ in stroke) // 2
     for stroke in strokes:
-        path = [(middle_x + (left + x) * 256, middle_y + (y - 65) * 256) for x, y in stroke]
+        places = [(left + x * size, (y - 65) * size) for x, y in stroke]
+        path = [(middle_x + int(x) * 256, middle_y + int(y + slope * x) * 256) for x, y in places]
         if touch == "pen":
             t.pen_move(*path[0])
             t.pen_down(*path[0])
@@ -4553,6 +4555,15 @@ def run_checks(binary, data):
             t.until(lambda: len(t.events) > 1)
             check(f"What was written over it is next, {source}", t.events[1:], [("text", "the ")])
 
+    # Nobody writes on a level line without one to write on.
+    with app(config=by_hand) as t:
+        t.focus("")
+        t.click("handwriting")
+        write(t, "hello", left=-282, pause=0, slope=0.3, size=0.5)
+        write(t, "the", left=-68, pause=0, slope=0.3, size=0.5)
+        write(t, "world", left=69, slope=0.3, size=0.5)
+        check("A sloping line is read", t.events, [("text", "hello the world ")])
+
     # The words are read in the background. What is pressed meanwhile comes
     # after them.
     with app(config=by_hand) as t:
@@ -4688,7 +4699,8 @@ def run_checks(binary, data):
         write(t, "hello")
         t.report("oh hello ")
         t.events.clear()
-        t.click(1)
+        # The second is the same word with a full stop.
+        t.click(2)
         picked = next(e[1] for e in t.events if e[0] == "text")
         t.report("oh " + picked)
         write(t, "world")
@@ -4742,7 +4754,7 @@ def run_checks(binary, data):
                 t.report("say oh ")
             if title == "is picked over":
                 t.events.clear()
-                t.click(1)
+                t.click(2)
                 t.report("say oh " + next(e[1] for e in t.events if e[0] == "text"))
             write(t, "world")
             if title == "stays":
@@ -5061,11 +5073,11 @@ def run_checks(binary, data):
         t.run(0.6)
         check("The pane goes with the layout", "write" in t.hits(), False)
 
-    # The sample is a little nearer to "cosa". Having typed "casa" after "gut"
+    # The sample is a little nearer to "casa". Having typed "cosa" after "gut"
     # once is enough to read that there, but nowhere else.
-    similar = {"de_DE.aff": "SET UTF-8\nSFX A Y 1\nSFX A 0 a .\n", "de_DE.dic": "4\ncosa\ngut\nnun\ncas/A\n"}
+    similar = {"de_DE.aff": "SET UTF-8\nSFX A Y 1\nSFX A 0 a .\n", "de_DE.dic": "4\ncasa\ngut\nnun\ncos/A\n"}
     read = []
-    for typed, before in [("", "gut "), ("gut casa ", "gut "), ("gut casa ", "nun ")]:
+    for typed, before in [("", "gut "), ("gut cosa ", "gut "), ("gut cosa ", "nun ")]:
         with app(config=by_hand, layout="de", dictionaries=similar) as t:
             t.focus()
             t.run(0.5)
@@ -5073,7 +5085,7 @@ def run_checks(binary, data):
             t.click("handwriting")
             write(t, "casa", ink=UNCLEAR)
             read.append(t.events[-1][1])
-    check("Learned words and the word before help", read, ["cosa ", "casa ", "cosa "])
+    check("Learned words and the word before help", read, ["casa ", "cosa ", "casa "])
 
     with app(config=by_hand, env={"PKBOARD_GREETER": "1"}) as t:
         t.focus()

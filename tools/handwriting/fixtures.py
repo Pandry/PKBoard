@@ -22,6 +22,7 @@ import numpy as np
 
 import joined
 import printed
+from lines import row
 from picture import render
 from samples import load
 
@@ -29,6 +30,8 @@ HERE = pathlib.Path(__file__).parent
 WORDS = ["hello", "world", "grazie", "perché", "è", "l'acqua", "Roma", "1984", "casa", "quando", "minimum", "the"]
 # With punctuation, and a seed.
 MARKED = [("world,", 2), ("(casa)", 1), ("hello.", 1), ("?", 1)]
+# Characters with spaces between them, a dash, and a hyphen.
+APART = [("1 2 3 4 5", 1), ("-", 1), ("half-open", 7), ("well-known", 7)]
 # Words that somebody joined up.
 CURSIVE = [("rinus", "excellent"), ("koos", "keyboard")]
 
@@ -65,12 +68,16 @@ def ink(folder):
     people = printed.read_ink(folder / "data/uji/ujipenchars2.txt")
     for i, (word, seed) in enumerate(MARKED):
         show_sized(word, printed.write_word(people[writers[i]], word, random.Random(seed))[0])
+    for i, (text, seed) in enumerate(APART):
+        rng = random.Random(seed)
+        words = [printed.write_word(people[writers[i]], word, rng)[0] for word in text.split(" ")]
+        show_sized(text, row(words, rng, space=3))
 
 
 def unclear(folder):
     people = printed.read_ink(folder / "data/uji/ujipenchars2.txt")
     print("# As tests/ink.txt, but not clear at all. Used by tests/smoke.py.")
-    show_sized("casa", printed.write_word(people["UPV_W42"], "casa", random.Random(1))[0])
+    show_sized("casa", printed.write_word(people["UPV_W42"], "casa", random.Random(38))[0])
 
 
 def pictures(path, words):

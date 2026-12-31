@@ -23,22 +23,29 @@ import numpy as np
 
 import joined
 import printed
-from alphabet import CLASSES, Texts, around
+from alphabet import CLASSES, Texts, apart, around
+from lines import spaced
 from network import export, network
 from picture import CHANNELS, HEIGHT, render
 from screen import as_on_a_screen
 
 HERE = pathlib.Path(__file__).parent
 WORDS = [HERE.parents[1] / "data" / name for name in ("words.txt", "words.it.txt")]
-# How often a training word is put together from separate letters, is one that
-# somebody wrote as a whole, or is put together from pieces of those.
-PRINTED, WHOLE, JOINED = 0.4, 0.2, 0.4
+# How often a line is put together from separate letters. The words of others
+# are put together from pieces of joined-up ones, or as somebody wrote them:
+# how many of them is `--whole`.
+PRINTED = 0.35
+# How often a line has one word, two, and so on.
+WORDS_IN_A_LINE = (35, 20, 20, 15, 10)
+# How often a line has single characters instead, and a word is a dash.
+APART, DASH = 0.07, 0.03
 
 
 class Maker:
     """Makes training words by the people who are for that."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, most_words=5, whole=0.3):
+        self.most_words, self.whole = most_words, whole
         splits = json.loads((HERE / "splits.json").read_text())
         people = printed.read_ink(folder / "data/uji/ujipenchars2.txt")
         self.printed = [people[name] for name in splits["uji"]["train"]]
@@ -48,14 +55,29 @@ class Maker:
         self.texts = Texts(WORDS)
 
     def one(self, rng):
-        """A picture, and the classes of what it says."""
-        kind = rng.random()
-        if kind < PRINTED:
-            strokes, classes = printed.write_word(rng.choice(self.printed), self.texts.pick(rng), rng)
-        else:
-            text = None if kind < PRINTED + WHOLE else self.texts.pick(rng)
-            strokes, classes = joined.write_cursive(self.joined, self.printed, text, rng, around(rng))
-        return render(as_on_a_screen(strokes, rng)), [CLASSES.index(c) + 1 for c in classes]
+        """A picture of a line, and the classes of what it says."""
+        count = rng.choices(range(1, self.most_words + 1), WORDS_IN_A_LINE[: self.most_words])[0]
+        prints, person = rng.random() < PRINTED, rng.choice(self.joined)
+        printer = rng.choice(self.printed)
+        # They need spaces that are wider than what is between letters.
+        texts, least = [None] * count, 0.5
+        if self.most_words > 1 and rng.random() < APART:
+            prints, texts, least = True, apart(rng), 1.0
+        words, line = [], []
+        for text in texts:
+            if text is None and count > 1 and rng.random() < DASH:
+                text = "-"
+            if prints or text:
+                strokes, classes = printed.write_word(printer, text or self.texts.pick(rng), rng)
+            else:
+                text = None if rng.random() < self.whole else self.texts.pick(rng)
+                strokes, classes = joined.write_cursive([person], self.printed, text, rng, around(rng))
+            words.append(strokes)
+            line += [" "] * bool(line) + classes
+        # The program has straightened a line, but not a word, whose slope
+        # can't be told.
+        strokes = as_on_a_screen(spaced(words, rng, least), rng, 0.04 if len(words) == 1 else 0.01)
+        return render(strokes), [CLASSES.index(c) + 1 for c in line]
 
     def batches(self, rng, size):
         while True:
@@ -93,6 +115,21 @@ def settings(args):
     }
 
 
+def with_new_classes(kept, fresh):
+    """Weights of a network that knew fewer classes: the new ones are last,
+    and start out unlikely."""
+    import torch
+
+    for name in ("out.weight", "out.bias"):
+        old, new = kept[name], fresh[name].clone()
+        if len(old) < len(new):
+            new[:] = 0
+            new[len(old) :] = -5 if name == "out.bias" else 0
+            new[: len(old)] = old
+            kept[name] = new
+    return kept
+
+
 def train(args):
     import torch
     from torch import nn
@@ -106,7 +143,7 @@ def train(args):
     torch.manual_seed(args.seed)
     net = network()
     if args.start:
-        net.load_state_dict(torch.load(args.start))
+        net.load_state_dict(with_new_classes(torch.load(args.start), net.state_dict()))
     optimizer = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=0.02)
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.rate, args.steps, pct_start=0.15)
     done, recent = 0, None
@@ -116,7 +153,7 @@ def train(args):
         torch.set_rng_state(kept["random"])
         done, recent = kept["step"], kept["recent"]
     print(sum(p.numel() for p in net.parameters()), "parameters", file=log)
-    maker = Maker(args.folder)
+    maker = Maker(args.folder, args.most_words, args.whole)
 
     class Words(torch.utils.data.IterableDataset):
         def __iter__(self):
@@ -161,5 +198,7 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--start", type=pathlib.Path, help="weights to begin with")
+    parser.add_argument("--most-words", type=int, default=5, choices=range(1, 6), help="in a line")
+    parser.add_argument("--whole", type=float, default=0.3, help="share of the joined-up words that are as somebody wrote them")
     parser.add_argument("--rate", type=float, default=4e-3, help="the highest rate of learning")
     sys.exit(train(parser.parse_args()))

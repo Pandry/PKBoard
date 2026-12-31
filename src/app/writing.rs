@@ -287,8 +287,8 @@ impl App {
         let read = move || {
             wait_for_test();
             let before: Vec<&str> = before.iter().map(String::as_str).collect();
-            let line = phrase::Line { strokes: &strokes, letter };
-            let phrase = vocabulary.handwritten(&reader, line, &typed, &before, SUGGESTION_SLOTS);
+            let sample = phrase::Sample { strokes: &strokes, letter };
+            let phrase = vocabulary.handwritten(&reader, sample, &typed, &before, SUGGESTION_SLOTS);
             drop(vocabulary);
             let _ = tx.send(Msg::Written { id, phrase, capital });
         };

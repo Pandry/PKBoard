@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{Stroke, gaps::Line};
+use super::{Stroke, line::Line};
 
 /// Points closer than this to the last one add nothing.
 const STEP: f32 = 1.5;

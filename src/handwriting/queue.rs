@@ -13,7 +13,7 @@ use crate::layout::Key;
 #[derive(Debug, PartialEq)]
 pub enum Later {
     /// `capital`: Shift was on for the first word. `letter`: see
-    /// `phrase::Line`.
+    /// `phrase::Sample`.
     Words { strokes: Vec<Stroke>, letter: Option<f32>, capital: bool },
     /// `right`: clicked with the right button.
     Key { key: Key, right: bool },

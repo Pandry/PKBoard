@@ -18,9 +18,9 @@ def bend(strokes, rng):
     return out
 
 
-def as_on_a_screen(strokes, rng):
-    """The strokes slanted, sized, and as steady as a finger is."""
-    slant, turn = rng.gauss(0, 0.25), rng.gauss(0, 0.04)
+def as_on_a_screen(strokes, rng, turned=0.04):
+    """The strokes slanted, turned a little, sized, and as steady as a finger is."""
+    slant, turn = rng.gauss(0, 0.25), rng.gauss(0, turned)
     size, tall = rng.uniform(40, 130), rng.uniform(0.85, 1.2)
     # A slow device reports fewer points.
     every = rng.choice((1, 1, 2, 3))

@@ -367,17 +367,16 @@ impl Predictor {
         ranked.into_iter().map(|(i, score)| (self.words[i].form.to_string(), score)).collect()
     }
 
-    /// The words that handwriting could mean, each with its score, for
-    /// `Reading::choose`. `shift` is added to how likely each is.
-    pub fn handwritten(&self, reading: &handwriting::Reading, previous: Option<Before>, shift: f32, limit: usize) -> Vec<(String, f32)> {
+    /// The words to look for in handwriting after `previous`. `shift` is added
+    /// to how likely each is.
+    pub fn handwriting(&self, previous: Option<Before>, shift: f32) -> handwriting::Dictionary<'_> {
         let likelihood = self.likelihood(previous);
-        let used = |i| likelihood(i) + shift;
-        let words = self.words.iter().enumerate().map(|(i, word)| handwriting::Candidate { word: &word.form, used: used(i) });
-        let joining: Vec<&str> = self.joining.iter().map(String::as_str).collect();
-        reading.words(words, &joining, limit)
+        let words = self.words.iter().enumerate();
+        let words = words.map(|(i, word)| handwriting::Candidate { word: &word.form, used: likelihood(i) + shift });
+        handwriting::Dictionary::new(words, self.joining.iter().map(String::as_str).collect())
     }
 
-    /// How likely each of `words` is after `previous`, as in `handwritten`.
+    /// How likely each of `words` is after `previous`, as in `handwriting`.
     /// None for those that aren't in the dictionary.
     pub fn used_after(&self, previous: Option<Before>, words: &[(String, f32)]) -> Vec<Option<f32>> {
         let likelihood = self.likelihood(previous);

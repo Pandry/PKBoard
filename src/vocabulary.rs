@@ -10,12 +10,12 @@
 //! learned in each of them: guessing whose it was could be wrong.
 
 use crate::corrections::{self, Corrections, Guess};
-use crate::handwriting::{self, Reader, Reading, marks, phrase};
+use crate::handwriting::{self, Dictionary, Reader, Reading, marks, phrase};
 use crate::language::Language;
 use crate::phrases::Phrases;
 use crate::predict::{Before, Completion, Predictor, START, keep_slots};
 use crate::{sentences, swipe};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The most a previous word can count against a language, as a logarithm
 /// (e^3 = 20 times less likely): people do mix them.
@@ -175,8 +175,15 @@ impl Vocabulary {
     /// The words that these strokes mean, and up to `limit` others that they
     /// could. `typed` is what is before them without a space (see `swipe`).
     /// Unlike a swipe, they may be something that no dictionary has.
-    pub fn handwritten(&self, reader: &Reader, line: phrase::Line, typed: &str, before: &[&str], limit: usize) -> Option<phrase::Phrase> {
-        phrase::read(reader, line, &Handwritten { vocabulary: self, typed, before }, limit)
+    pub fn handwritten(
+        &self,
+        reader: &Reader,
+        sample: phrase::Sample,
+        typed: &str,
+        before: &[&str],
+        limit: usize,
+    ) -> Option<phrase::Phrase> {
+        phrase::read(reader, sample, &Handwritten::new(self, typed, before), limit)
     }
 
     /// How much the word `previous` counts against each language: nothing for
@@ -279,26 +286,39 @@ fn followed_by_written<'a>(before: Vec<&'a str>, marked: &'a str) -> Vec<&'a str
 
 /// The words to look for in handwriting after `typed` and the finished words
 /// `before` it.
-#[derive(Clone, Copy)]
 struct Handwritten<'a> {
     vocabulary: &'a Vocabulary,
     typed: &'a str,
     before: &'a [&'a str],
+    /// The dictionaries for the first word, and for the others: preparing them
+    /// takes longer than finding a word.
+    first: OnceLock<Vec<Dictionary<'a>>>,
+    others: OnceLock<Vec<Dictionary<'a>>>,
 }
 
-impl phrase::Words for Handwritten<'_> {
-    fn find(&self, reading: &Reading, first: bool) -> Vec<(String, f32)> {
-        let (typed, before) = if first { (self.typed, self.before) } else { ("", &[][..]) };
+impl<'a> Handwritten<'a> {
+    fn new(vocabulary: &'a Vocabulary, typed: &'a str, before: &'a [&'a str]) -> Handwritten<'a> {
+        Handwritten { vocabulary, typed, before, first: OnceLock::new(), others: OnceLock::new() }
+    }
+
+    fn dictionaries(&self, typed: &str, before: &[&str]) -> Vec<Dictionary<'a>> {
         let after_two = self.vocabulary.typed_after(before);
         let previous = follows(before, &after_two);
         let joins = self.vocabulary.joins(typed);
-        let mut all = Vec::new();
-        for ((_, words), context) in self.vocabulary.parts.iter().zip(self.vocabulary.context(before.last().copied())) {
-            if !joins || words.joins(typed) {
-                all.extend(words.handwritten(reading, previous, context - words.total(), CANDIDATES));
-            }
-        }
-        let mut found = reading.choose(all, CANDIDATES);
+        let parts = self.vocabulary.parts.iter().zip(self.vocabulary.context(before.last().copied()));
+        let fitting = parts.filter(|((_, words), _)| !joins || words.joins(typed));
+        fitting.map(|((_, words), context)| words.handwriting(previous, context - words.total())).collect()
+    }
+}
+
+impl phrase::Words for Handwritten<'_> {
+    fn find(&self, reading: &Reading, first: bool, least: f32, work: &mut usize) -> Vec<(String, f32)> {
+        let dictionaries = if first {
+            self.first.get_or_init(|| self.dictionaries(self.typed, self.before))
+        } else {
+            self.others.get_or_init(|| self.dictionaries("", &[]))
+        };
+        let mut found = reading.choose(reading.words(dictionaries, least, CANDIDATES, work), CANDIDATES);
         // Which punctuation is there says nothing of the word.
         let mut bare: Vec<(String, f32)> = found.iter().map(|(word, score)| (marks::bare(word).to_string(), *score)).collect();
         self.vocabulary.correct(Guess::Writing, &mut bare);
@@ -421,8 +441,8 @@ mod tests {
         let words = both();
         for (word, strokes) in crate::handwriting::tests::samples(include_str!("../tests/ink.txt")) {
             for previous in [None, Some("the"), Some("che")] {
-                let found = words.handwritten(&reader, phrase::Line::alone(&strokes), "", previous.as_slice(), 5).unwrap();
-                assert_eq!(found.words, [word.as_str()], "after {previous:?}");
+                let found = words.handwritten(&reader, phrase::Sample::alone(&strokes), "", previous.as_slice(), 5).unwrap();
+                assert_eq!(found.words.join(" "), word, "after {previous:?}");
                 // Each once, though both languages may have it.
                 assert!(found.others.iter().enumerate().all(|(i, other)| other.text != word && !found.others[..i].contains(other)));
             }
@@ -432,7 +452,7 @@ mod tests {
     #[test]
     fn written_words_count_after_each_other_in_any_language() {
         let words = both();
-        let listen = Handwritten { vocabulary: &words, typed: "", before: &[] };
+        let listen = Handwritten::new(&words, "", &[]);
         let scored = |list: &[&str]| list.iter().map(|word| (word.to_string(), 0.0)).collect::<Vec<_>>();
         let after = |previous: &str, list: &[&str]| phrase::Words::after(&listen, &[previous], &scored(list));
         for (previous, next, other) in [("thank", "you", "yon"), ("per", "favore", "favola")] {
@@ -448,7 +468,7 @@ mod tests {
         assert!(scores[0] > scores[1] + 0.5, "{scores:?}");
         assert_eq!(after("etc.", &["I", "me"]), [0.0; 2]);
         let second = |written: &[&str]| phrase::Words::after(&listen, written, &scored(&["am"]));
-        assert_eq!(second(&["so.", "I"]), phrase::Words::after(&Handwritten { before: &[START], ..listen }, &["I"], &scored(&["am"])));
+        assert_eq!(second(&["so.", "I"]), phrase::Words::after(&Handwritten::new(&words, "", &[START]), &["I"], &scored(&["am"])));
         // One language's word makes the other's less likely.
         let scores = after("adesso", &["andiamo", "because"]);
         assert!(scores[0] > scores[1], "{scores:?}");
@@ -464,7 +484,7 @@ mod tests {
         let ink = crate::handwriting::tests::samples(include_str!("../tests/ink.txt"));
         let (_, strokes) = ink.iter().find(|(word, _)| word == "minimum").unwrap();
         let words = made_up("written", &[("en", "the 890000\nmininum 1000\n", &[]), ("it", "a 60\nminimum 40\n", &[])]);
-        let found = words.handwritten(&Reader::new().unwrap(), phrase::Line::alone(strokes), "", &[], 5).unwrap();
+        let found = words.handwritten(&Reader::new().unwrap(), phrase::Sample::alone(strokes), "", &[], 5).unwrap();
         assert_eq!(found.words, ["minimum"]);
         assert!(found.others.contains(&phrase::Other { at: 0..1, text: "mininum".into() }), "{:?}", found.others);
     }
@@ -472,7 +492,7 @@ mod tests {
     /// The first sample of `ink`, read with these words.
     fn reading_of(ink: &str, words: &Vocabulary) -> String {
         let ink = crate::handwriting::tests::samples(ink);
-        words.handwritten(&Reader::new().unwrap(), phrase::Line::alone(&ink[0].1), "", &[], 5).unwrap().words.join(" ")
+        words.handwritten(&Reader::new().unwrap(), phrase::Sample::alone(&ink[0].1), "", &[], 5).unwrap().words.join(" ")
     }
 
     /// "casa", which could be "cosa" as well.
@@ -509,7 +529,7 @@ mod tests {
         let (right, low) = points().fold((f32::MIN, f32::MIN), |(x, y), p| (x.max(p.0), y.max(p.1)));
         strokes.push(vec![(right + 24.0, low - 6.0), (right + 25.0, low + 2.0), (right + 20.0, low + 16.0)]);
         let read = |words: &Vocabulary| {
-            words.handwritten(&Reader::new().unwrap(), phrase::Line::alone(&strokes), "", &[], 5).unwrap().words.join(" ")
+            words.handwritten(&Reader::new().unwrap(), phrase::Sample::alone(&strokes), "", &[], 5).unwrap().words.join(" ")
         };
         let first = read(&words);
         let bare = first.trim_end_matches(',').to_string();
@@ -525,7 +545,7 @@ mod tests {
         let mut words = both();
         let ink = crate::handwriting::tests::samples(UNCLEAR);
         let read = |words: &Vocabulary, before: &[&str]| {
-            words.handwritten(&Reader::new().unwrap(), phrase::Line::alone(&ink[0].1), "", before, 5).unwrap().words.join(" ")
+            words.handwritten(&Reader::new().unwrap(), phrase::Sample::alone(&ink[0].1), "", before, 5).unwrap().words.join(" ")
         };
         let unlearned = read(&words, &["quando", "dove"]);
         for _ in 0..20 {
@@ -535,9 +555,7 @@ mod tests {
         assert_eq!(read(&words, &["sempre", "dove"]), unlearned);
         // The first of the written words may follow one that was typed.
         let scored = [(other.to_string(), 0.0)];
-        let after = |before: &[&str], written: &[&str]| {
-            phrase::Words::after(&Handwritten { vocabulary: &words, typed: "", before }, written, &scored)[0]
-        };
+        let after = |before: &[&str], written: &[&str]| phrase::Words::after(&Handwritten::new(&words, "", before), written, &scored)[0];
         assert!(after(&["quando"], &["dove"]) > after(&["sempre"], &["dove"]));
         assert!(after(&[], &["quando", "dove"]) > after(&[], &["sempre", "dove"]));
     }
@@ -566,7 +584,7 @@ mod tests {
         let words = vocabulary(&languages.split(' ').collect::<Vec<_>>(), Path::new("/nonexistent"));
         for (_, strokes) in crate::handwriting::tests::samples(&ink) {
             let begun = std::time::Instant::now();
-            let found = words.handwritten(&reader, phrase::Line::alone(&strokes), "", &[], 4);
+            let found = words.handwritten(&reader, phrase::Sample::alone(&strokes), "", &[], 4);
             let took = begun.elapsed().as_secs_f32() * 1000.0;
             let phrase = found.unwrap_or(phrase::Phrase { words: Vec::new(), others: Vec::new() });
             let others: String =

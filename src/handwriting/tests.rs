@@ -16,9 +16,9 @@ pub fn samples(text: &str) -> Vec<(String, Vec<Stroke>)> {
 }
 
 /// A word list of data/, sorted, and what joins words in it.
-type Dictionary = (Vec<(String, f32)>, Vec<String>);
+type WordList = (Vec<(String, f32)>, Vec<String>);
 
-fn dictionary(text: &str) -> Dictionary {
+fn dictionary(text: &str) -> WordList {
     let (mut words, mut joining) = (Vec::new(), Vec::new());
     for (word, count) in text.lines().filter_map(|line| line.split_once(' ')) {
         match word.strip_suffix('*') {
@@ -32,13 +32,17 @@ fn dictionary(text: &str) -> Dictionary {
     (words, joining)
 }
 
-fn read(reader: &Reader, strokes: &[Stroke], dictionaries: &[Dictionary]) -> Vec<String> {
+fn read(reader: &Reader, strokes: &[Stroke], dictionaries: &[WordList]) -> Vec<String> {
     let reading = reader.read(strokes).unwrap();
-    let found = dictionaries.iter().flat_map(|(words, joining)| {
-        let joining: Vec<&str> = joining.iter().map(String::as_str).collect();
-        reading.words(words.iter().map(|(word, used)| Candidate { word, used: *used }), &joining, 5)
+    let prepared = dictionaries.iter().map(|(words, joining)| {
+        let joining = joining.iter().map(String::as_str).collect();
+        Dictionary::new(words.iter().map(|(word, used)| Candidate { word, used: *used }), joining)
     });
-    reading.choose(found.collect(), 5).into_iter().map(|(word, _)| word).collect()
+    reading
+        .choose(reading.words(&prepared.collect::<Vec<_>>(), f32::MIN, 5, &mut { usize::MAX }), 5)
+        .into_iter()
+        .map(|(word, _)| word)
+        .collect()
 }
 
 #[test]
@@ -48,7 +52,8 @@ fn words_by_people_it_never_saw_are_read() {
     let dictionaries = [include_str!("../../data/words.txt"), include_str!("../../data/words.it.txt")].map(dictionary);
     let ink = samples(include_str!("../../tests/ink.txt"));
     assert!(ink.len() >= 10);
-    for (word, strokes) in ink {
+    // Several at once are for `phrase`, and a dash is no word.
+    for (word, strokes) in ink.into_iter().filter(|(word, _)| !word.contains([' ', '-'])) {
         assert_eq!(read(&reader, &strokes, &dictionaries).first(), Some(&word));
     }
 }
@@ -61,7 +66,7 @@ fn what_was_written_can_always_be_picked() {
     let written = reading.literal();
     let similar = ["minima", "mininum", "minimun"].map(|word| Candidate { word, used: -10.0 });
     assert!(similar.iter().all(|other| other.word != written));
-    let found = reading.choose(reading.words(similar.into_iter(), &[], 3), 3);
+    let found = reading.choose(reading.words(&[Dictionary::new(similar.into_iter(), Vec::new())], f32::MIN, 3, &mut { usize::MAX }), 3);
     assert!(found.len() == 3 && found[2].0 == written, "{found:?}");
 }
 

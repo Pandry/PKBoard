@@ -1,7 +1,7 @@
 //! Punctuation around a word: which there is, and what it does to the words.
 
 /// Added to all of the below: how willingly any is read.
-pub const ANY: f32 = 1.0;
+pub const ANY: f32 = 1.5;
 /// What may stand right before a word, and how likely that is next to none,
 /// as a logarithm.
 pub const BEFORE: [(&str, f32); 2] = [("(", -4.0), ("\"", -4.0)];
@@ -24,6 +24,9 @@ pub const AFTER: [(&str, f32); 16] = [
     ("?\"", -7.0),
     ("!\"", -7.0),
 ];
+
+/// The most signs there are after a word.
+pub const LONGEST: usize = 3;
 
 fn opening(c: char) -> bool {
     matches!(c, '(' | '"')

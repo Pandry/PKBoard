@@ -4,8 +4,9 @@
 use std::time::{Duration, Instant};
 
 use super::Stroke;
-use super::gaps::{Extent, Line};
-use super::phrase;
+use super::alone;
+use super::line::{Extent, Line};
+use super::straight::Straightener;
 
 /// Later than this after a word was taken, nobody goes back to it.
 const SOON: Duration = Duration::from_secs(2);
@@ -21,6 +22,8 @@ const BAR: f32 = 0.8;
 
 /// Where the last words were written.
 pub struct Written {
+    /// The line is that of the straightened ink, as it is read.
+    straightener: Straightener,
     line: Line,
     left: f32,
     right: f32,
@@ -31,16 +34,18 @@ pub struct Written {
 impl Written {
     /// `None` without any ink.
     fn new(strokes: &[Stroke], taken: Instant) -> Option<Written> {
-        let line = Line::of(strokes);
+        let straightener = Straightener::of(strokes);
+        let strokes: Vec<Stroke> = strokes.iter().map(|stroke| straightener.straight(stroke)).collect();
+        let line = Line::of(&strokes);
         let extents = || strokes.iter().filter(|stroke| !stroke.is_empty()).map(|stroke| line.extent(stroke));
         let (left, right) = extents().map(|extent| (extent.left, extent.right)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
-        Some(Written { line, left, right, taken })
+        Some(Written { straightener, line, left, right, taken })
     }
 
     /// After `strokes` too, which came after these words. A sign or a letter on
     /// its own doesn't show where the line is, or how high letters are.
     pub fn and_then(last: Option<Written>, strokes: &[Stroke], taken: Instant) -> Option<Written> {
-        if phrase::is_small(strokes, last.as_ref().map(Written::letter)) {
+        if alone::is_small(strokes, last.as_ref().map(Written::letter)) {
             return last.map(|last| Written { taken, ..last });
         }
         Written::new(strokes, taken)
@@ -55,7 +60,7 @@ impl Written {
     /// type: they belong to these words, or are where a hand touched.
     pub fn is_late(&self, strokes: &[Stroke], begun: Instant) -> bool {
         let of_it = |stroke: &Stroke| {
-            let at = self.line.extent(stroke);
+            let at = self.line.extent(&self.straightener.straight(stroke));
             let (wide, middle) = (at.right - at.left, (at.top + at.bottom) / 2.0);
             let dot = wide.max(at.height()) < DOT;
             let bar = at.height() < BAR.min(wide);
@@ -109,13 +114,32 @@ mod tests {
     }
 
     #[test]
+    fn a_curved_or_sloping_line_is_followed() {
+        // Low in the middle: a full stop at the end is higher than the letters
+        // there, and a dot over the middle is lower than the ends.
+        follows(|x| 60.0 - (x - 300.0).powi(2) / 1500.0);
+        follows(|x| 0.25 * x);
+        follows(|x| -0.25 * x);
+    }
+
+    fn follows(below: impl Fn(f32) -> f32) {
+        let corners = [(0.0, 100.0), (0.0, 60.0), (20.0, 60.0), (20.0, 100.0)];
+        let line: Vec<Stroke> =
+            (0..16).map(|i| i as f32 * 40.0).map(|at| corners.map(|(x, y)| (at + x, y + below(at + x))).to_vec()).collect();
+        let now = Instant::now();
+        let is_late = |x: f32, y: f32| Written::new(&line, now).unwrap().is_late(&[vec![(x, y + below(x)), (x + 1.0, y + below(x))]], now);
+        assert!(is_late(310.0, 40.0) && is_late(615.0, 40.0));
+        assert!(!is_late(645.0, 98.0));
+    }
+
+    #[test]
     fn a_sign_on_its_own_is_no_line_to_go_by() {
         let now = Instant::now();
         let after = |strokes: &[Stroke]| Written::and_then(Written::new(&word(), now), strokes, now).unwrap();
         let letter = Written::new(&word(), now).unwrap().letter();
         assert_eq!(after(&[vec![(160.0, 95.0), (156.0, 115.0)]]).letter(), letter);
         let larger: Vec<Stroke> = word().iter().map(|stroke| stroke.iter().map(|p| (p.0 * 2.0, p.1 * 2.0)).collect()).collect();
-        assert_eq!(after(&larger).letter(), 2.0 * letter);
+        assert!((after(&larger).letter() / letter - 2.0).abs() < 0.05);
         assert!(Written::and_then(None, &word(), now).is_some());
         assert!(Written::and_then(None, &[vec![(160.0, 100.0)]], now).is_none());
     }

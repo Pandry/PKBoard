@@ -7,8 +7,14 @@ import math
 import numpy as np
 
 HEIGHT = 40
-MAX_WIDTH = 480
+MAX_WIDTH = 1600
 CHANNELS = 5
+
+
+def is_dash(stroke):
+    """Whether a stroke is flat, and goes one way only."""
+    wide, tall = np.ptp(stroke, 0)
+    return tall < 0.3 * wide and np.hypot(*np.diff(stroke, axis=0).T).sum() < 1.3 * wide
 
 
 def render(strokes):
@@ -26,7 +32,10 @@ def render(strokes):
     spread = math.sqrt((d * (y - mean) ** 2).sum() / total)
     wide, tall = high - low
     scale = min(6.0 / max(spread, 1e-3), (HEIGHT - 3) / max(tall, 1e-3), (MAX_WIDTH - 6) / max(wide, 1e-3))
-    if (tall < 0.3 * wide and total < 1.3 * wide) or spread < 1e-3:
+    # All dashes: no letter shows the size.
+    if all(map(is_dash, strokes)):
+        scale = min(scale, 30 / max(np.ptp(s[:, 0]) for s in strokes))
+    elif spread < 1e-3:
         scale = min(scale, 30 / max(wide, tall, 1e-3))
     # The ink's weight in the middle, unless its ends would stick out.
     top = min(max(HEIGHT / 2 - mean * scale, HEIGHT - 2 - high[1] * scale), 1 - low[1] * scale)

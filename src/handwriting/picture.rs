@@ -1,4 +1,4 @@
-//! The picture of a word that the network reads: where the pen went, and in
+//! The picture of a line of words that the network reads: where the pen went, and in
 //! which direction. Must match `render` in tools/handwriting/picture.py.
 
 use super::network::Grid;
@@ -8,15 +8,28 @@ pub type Stroke = Vec<(f32, f32)>;
 /// Where the ink is, and how much of it goes right, left, down and up.
 pub const CHANNELS: usize = 5;
 const HEIGHT: usize = 40;
-const MAX_WIDTH: usize = 480;
+const MAX_WIDTH: usize = 1600;
 /// The spread of the ink above and below its middle, in the picture.
 const SPREAD: f32 = 6.0;
-/// The picture's largest size for something flat, such as "-": hardly any
-/// longer than it is wide, unlike a row of small letters.
+/// The picture's largest size for a dash: no letter shows how large it is.
 const FLAT: f32 = 30.0;
 
 fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
     (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// How wide and high ink is, if there is any.
+pub fn size<'a>(mut points: impl Iterator<Item = &'a (f32, f32)>) -> Option<(f32, f32)> {
+    let &(x, y) = points.next()?;
+    let (left, right, top, bottom) =
+        points.fold((x, x, y, y), |(left, right, top, bottom), &(x, y)| (left.min(x), right.max(x), top.min(y), bottom.max(y)));
+    Some((right - left, bottom - top))
+}
+
+/// Whether a stroke is flat, and goes one way only, unlike a row of letters.
+pub fn is_dash(stroke: &Stroke) -> bool {
+    let length = || stroke.windows(2).map(|l| distance(l[0], l[1])).sum::<f32>();
+    size(stroke.iter()).is_some_and(|(wide, tall)| tall < 0.3 * wide && length() < 1.3 * wide)
 }
 
 /// How strokes are scaled and moved into the picture, and its width.
@@ -44,7 +57,10 @@ fn fit(strokes: &[Stroke]) -> Option<Fit> {
     let mean = if length > 1e-3 { lines().map(|(d, y)| d * y).sum::<f32>() / total } else { (low.1 + high.1) / 2.0 };
     let spread = (lines().map(|(d, y)| d * (y - mean).powi(2)).sum::<f32>() / total).sqrt();
     let mut scale = (SPREAD / spread.max(1e-3)).min((HEIGHT - 3) as f32 / tall.max(1e-3)).min((MAX_WIDTH - 6) as f32 / wide.max(1e-3));
-    if (tall < 0.3 * wide && total < 1.3 * wide) || spread < 1e-3 {
+    let written = || strokes.iter().filter(|stroke| !stroke.is_empty());
+    if written().all(is_dash) {
+        scale = scale.min(FLAT / written().filter_map(|stroke| Some(size(stroke.iter())?.0)).fold(1e-3, f32::max));
+    } else if spread < 1e-3 {
         scale = scale.min(FLAT / wide.max(tall).max(1e-3));
     }
     // The ink's weight in the middle, unless its ends would stick out.
@@ -150,6 +166,16 @@ mod tests {
                 assert!(same(&columns, &expected("columns ", lines.next())), "{word}, columns of {channel}");
             }
         }
+    }
+
+    #[test]
+    fn only_dashes_are_drawn_small() {
+        let dash = |x: f32| vec![(x, 0.0), (x + 30.0, 1.0)];
+        let digit = |x: f32| vec![(x, -5.0), (x + 1.0, 0.0), (x + 1.0, 5.0)];
+        let width = |ink: &[Stroke]| draw(ink).unwrap().width;
+        assert!(width(&[dash(0.0)]) < 50 && width(&[dash(0.0), dash(100.0)]) < 150);
+        // With something tall it is as large as in a word.
+        assert!(width(&[digit(0.0), dash(20.0), digit(100.0)]) > 200);
     }
 
     #[test]

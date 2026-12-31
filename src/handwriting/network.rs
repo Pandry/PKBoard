@@ -1,6 +1,8 @@
 //! Running the small convolutional network that tools/handwriting/train.py
 //! trains. Its shape is fixed here and there; its numbers are in the model.
 
+use super::threads::in_parallel;
+
 /// Numbers in `channels` layers of `height` x `width`.
 pub struct Grid {
     pub channels: usize,
@@ -22,6 +24,16 @@ impl Grid {
     pub fn row_mut(&mut self, channel: usize, y: usize) -> &mut [f32] {
         let start = (channel * self.height + y) * self.width;
         &mut self.data[start..start + self.width]
+    }
+
+    fn columns(&self, columns: std::ops::Range<usize>) -> Grid {
+        let mut out = Grid::new(self.channels, self.height, columns.len());
+        for channel in 0..self.channels {
+            for y in 0..self.height {
+                out.row_mut(channel, y).copy_from_slice(&self.row(channel, y)[columns.clone()]);
+            }
+        }
+        out
     }
 
     fn relu(mut self) -> Grid {
@@ -105,6 +117,11 @@ fn add(out: &mut [f32], input: &[f32], weight: f32, ahead: usize, behind: usize)
     }
 }
 
+/// How wide a part of the picture one thread reads...
+const AT_ONCE: usize = 120;
+/// ...and how much more to both sides, as far as the network looks.
+const AROUND: usize = 72;
+
 /// Layers that look at the picture, each making it less high.
 const PICTURE: usize = 4;
 
@@ -130,8 +147,25 @@ impl Network {
     }
 
     /// For each half of the picture's width, how likely each class is: rows
-    /// are the classes, as logarithms up to a constant.
-    pub fn run(&self, picture: Grid) -> Grid {
+    /// are the classes, as logarithms up to a constant. Wide pictures are read
+    /// in parts, all at once.
+    pub fn run(&self, picture: &Grid) -> Grid {
+        let starts: Vec<usize> = (0..picture.width).step_by(AT_ONCE).collect();
+        let parts = in_parallel(&starts, |start| {
+            let (left, right) = (start.saturating_sub(AROUND), (start + AT_ONCE + AROUND).min(picture.width));
+            (*start, left, self.run_part(picture.columns(left..right)))
+        });
+        let mut out = Grid::new(self.last.outputs, 1, picture.width / 2);
+        for (start, left, part) in parts {
+            for class in 0..out.channels {
+                let from = part.row(class, 0).iter().skip((start - left) / 2).take(AT_ONCE / 2);
+                out.row_mut(class, 0).iter_mut().skip(start / 2).zip(from).for_each(|(out, from)| *out = *from);
+            }
+        }
+        out
+    }
+
+    fn run_part(&self, picture: Grid) -> Grid {
         let mut x = picture;
         for (i, layer) in self.picture.iter().enumerate() {
             let lowest = i + 1 == PICTURE;
@@ -163,11 +197,22 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_picture_reads_the_same_in_parts() {
+        let network = Network::load(super::super::MODEL, 5, super::super::symbols::CLASSES).unwrap();
+        let mut picture = Grid::new(5, 40, 2 * AT_ONCE + 52);
+        picture.data.iter_mut().enumerate().for_each(|(i, ink)| *ink = (i * i % 97) as f32 / 97.0);
+        let whole = network.run_part(picture.columns(0..picture.width));
+        let parts = network.run(&picture);
+        assert_eq!((parts.width, parts.channels), (whole.width, whole.channels));
+        assert!(whole.data.iter().zip(&parts.data).all(|(a, b)| (a - b).abs() < 0.01));
+    }
+
+    #[test]
     fn damaged_models_are_refused() {
         let model = super::super::MODEL;
-        assert!(Network::load(model, 5, super::super::decode::CLASSES).is_some());
+        assert!(Network::load(model, 5, super::super::symbols::CLASSES).is_some());
         for bytes in [&[][..], &model[..7], &model[..model.len() / 2], &model[1..], &[255; 64]] {
-            assert!(Network::load(bytes, 5, super::super::decode::CLASSES).is_none());
+            assert!(Network::load(bytes, 5, super::super::symbols::CLASSES).is_none());
         }
     }
 }

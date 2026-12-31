@@ -134,7 +134,7 @@ def judge(name, samples, readings, languages):
         wanted, words = same(text).split(" "), [same(word) for word in words]
         picked = [words[:start] + same(other).split(" ") + words[end:] for start, end, other in others]
         wrote, read, others_read = marks(wanted, words)
-        if name.startswith(("phrase", "marked", "stray")):
+        if name.startswith(("phrase", "marked", "stray", "use", "apart", "hyphens")):
             words_right = right([bare(word) for word in words], [bare(word) for word in wanted]) / len(wanted)
             figures = {"words": words_right, "spaces": len(words) == len(wanted), "phrases": words == wanted, "phrases, one pick": words == wanted or wanted in picked}
             out.append(("all", figures | {"marks": (read, wrote), "marks nobody wrote": (others_read, len(wanted))}))

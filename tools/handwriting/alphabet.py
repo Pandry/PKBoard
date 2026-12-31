@@ -5,7 +5,8 @@
 LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'-áéíóúñ"
 # These are not in words, but in sentences and equations.
 SYMBOLS = ".,:;!?()%+=/<>\"€$@"
-CLASSES = LETTERS + SYMBOLS
+# Last, the space between two words.
+CLASSES = LETTERS + SYMBOLS + " "
 ACCENTED = {"á": "á", "é": "é", "í": "í", "ó": "ó", "ú": "ú", "ü": "ú", "ñ": "ñ"}
 ACUTE = {"à": "á", "è": "é", "ì": "í", "ò": "ó", "ù": "ú"}
 
@@ -76,6 +77,22 @@ def sentence(words, rng):
     return out
 
 
+def apart(rng):
+    """Single characters with spaces between them: counted, listed or added up."""
+    kind, count = rng.random(), rng.randint(2, 6)
+    number = lambda: str(rng.randrange(10 ** rng.choice((1, 1, 1, 2, 3))))
+    if kind < 0.35:
+        out = [number()]
+        for _ in range(rng.randint(1, 3)):
+            out += [rng.choice("+-x/"), number()]
+        return out + (["=", number()] if rng.random() < 0.6 else [])
+    letters = rng.choice(("0123456789", "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+    first = rng.randrange(len(letters))
+    some = [letters[(first + i) % len(letters)] if kind < 0.6 else rng.choice(letters) for i in range(count)]
+    mark = rng.choice(("", "", "", ",", ",", ".", ")"))
+    return [one + mark for one in some[:-1]] + some[-1:]
+
+
 class Texts:
     """What to write for training: mostly words, some of it nonsense so that
     names can be read too."""
@@ -95,9 +112,14 @@ class Texts:
             some = "abcdefghijklmnopqrstuvwxyz" * 3 + "áéíóúñàèìòù'-"
             before, after = around(rng)
             return before + cased("".join(rng.choice(some) for _ in range(rng.randint(1, 8))), rng) + after
+        if kind < 0.3:
+            return rng.choice((f"{rng.randrange(24)}:{rng.randrange(60):02}", f"{rng.randrange(101)}%"))
         words, weights = rng.choice(self.lists)
         word = rng.choices(words, weights)[0][0][:16]
-        if kind < 0.34:
+        if kind < 0.35:
+            # The lists have none.
+            word = word[:8] + "-" + rng.choices(words, weights)[0][0][:8]
+        elif kind < 0.41:
             word = rng.choice(["l'", "un'", "dell'", "c'", "all'", "dall'", "nell'", "d'"]) + word[:12]
         before, after = around(rng)
         return before + cased(word, rng) + after
