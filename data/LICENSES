@@ -19,9 +19,9 @@ next.bin, next.it.bin
     (https://github.com/common-voice/common-voice).
     CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
 
-The network that reads handwriting, in the program
-  Trained on two collections, which were changed for that: cut up, put
-  together into other words, bent and slanted.
+The network that reads handwriting, in the program, and handwriting-others.bin
+  Trained on two collections, and lines from them, which were changed for that:
+  cut up, put together into other words, bent and slanted.
   - UJI Pen Characters (Version 2) by F. Prat, M. Castro, D. Llorens,
     A. Marzal and J. Vilar (https://doi.org/10.24432/C5FG8S).
   - PluColl, the UNIPEN/NICI/HP data collection of Summer/Autumn 1994, by

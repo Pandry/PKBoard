@@ -5243,6 +5243,199 @@ def run_checks(binary, data):
         write(t, "hello")
         check("It's back after that", t.events, [("text", "hello ")])
 
+    # The practice that teaches it a handwriting. What is written here never
+    # looks like the line that is asked for, so it is asked about.
+    ink_file = INK.read_text().split("word ", 1)[1].split("word ")
+    earlier = "# PKBoard handwriting practice 1\n" + "".join("word " + ink for ink in ink_file)
+    many = len(ink_file) + 1
+    practice, learned = "handwriting-practice.txt", "handwriting-learned.bin"
+
+    def lines(t, name=practice):
+        """The lines in the practice file, or None without one."""
+        file = t.out / name
+        return [line[5:] for line in file.read_text().splitlines() if line.startswith("word ")] if file.exists() else None
+
+    def practise(t, touch=False):
+        """Start it, and write a line that has to be kept to count."""
+        t.command("--practise")
+        t.until(lambda: t.shown() and "next" in t.hits())
+        write(t, "hello", touch=touch, pause=0)
+        before = lines(t)
+        t.click("next", touch=touch)
+        t.run(0.6)
+        asked = lines(t) == before
+        t.click("next", touch=touch)
+        t.until(lambda: lines(t) != before)
+        return asked
+
+    for touch in (False, True, "pen"):
+        with app(config=by_hand + "start_visible = false\n", kwin=True, screen=(1280, 800), hidden=True) as t:
+            t.until(lambda: t.bus.tray)
+            asked = practise(t, touch)
+            mode = (t.out / practice).stat().st_mode & 0o777
+            kind = source_of(touch)
+            check(f"A line that looks wrong is asked about, then kept, {kind}", (asked, lines(t), mode), (True, ["the quick brown fox jumps"], 0o600))
+            off = {"esc", "clipboard", "write", "undo", "stop", "skip", "again"} & set(t.hits())
+            check(f"Nothing there types anything, {kind}", (off, t.events), ({"write", "undo", "stop", "skip", "again"}, []))
+            t.click("skip", touch=touch)
+            write(t, "hello", touch=touch, pause=0)
+            t.click("stop", touch=touch)
+            t.until(lambda: not t.shown())
+            check(f"It closes as it opened, {kind}", (t.shown(), lines(t), t.events), (False, ["the quick brown fox jumps"], []))
+            check(f"It says when it will learn, {kind}", [title for title, _ in t.bus.notices], ["Your practice is saved"])
+
+    with app(config=by_hand, kwin=True, screen=(1280, 800), files={practice: earlier}) as t:
+        t.focus()
+        practise(t)
+        t.click("stop")
+        t.until(lambda: (t.out / learned).exists() and (t.out / learned).stat().st_size, 60)
+        check("It learns once there is enough", (len(lines(t)), (t.out / learned).stat().st_mode & 0o777), (many, 0o600))
+        done = lambda: (t.out / learned).read_bytes()[24:25] == b"\xff"
+        t.until(done, 120)
+        t.run(0.3)
+        check("The pane says what came of it", (done(), "stop" in t.hits(), t.bus.notices), (True, True, []))
+        t.click("stop")
+        t.run(0.2)
+        check("Then the letters are back", ("a" in t.hits(), t.shown()), (True, True))
+        t.click("handwriting")
+        write(t, "hello")
+        check("It still reads", t.events[-1:], [("text", "hello ")])
+        t.command("--forget")
+        t.run(0.3)
+        check("Forgetting words leaves the practice", len(lines(t)), many)
+        t.command("--delete-practice")
+        t.run(0.3)
+        check("Its own command deletes it", sorted(file.name for file in t.out.glob("handwriting-*")), [])
+        write(t, "hello")
+        check("It reads as at first", t.events[-1:], [("text", "hello ")])
+    # What a restart interrupted, or a new network needs again.
+    for use in ("true", "false"):
+        with app(config=by_hand + f"handwriting_learned = {use}\n", files={practice: earlier}) as t:
+            t.focus()
+            t.click("handwriting")
+            t.until(lambda: (t.out / learned).exists(), 10 if use == "true" else 1)
+            check(f"What is left to learn is learned, handwriting_learned = {use}", (t.out / learned).exists(), use == "true")
+            write(t, "hello")
+            check(f"Writing doesn't wait for that, handwriting_learned = {use}", t.events[-1:], [("text", "hello ")])
+    with tempfile.TemporaryDirectory(prefix="pk-hold-") as folder:
+        gate = Path(folder) / "hold"
+        with app(config=by_hand, kwin=True, screen=(1280, 800), files={practice: earlier}, env={"PKBOARD_READ_HOLD": str(gate)}) as t:
+            t.focus()
+            practise(t)
+            gate.touch()
+            t.click("stop")
+            t.command("--delete-practice")
+            t.run(0.2)
+            gone = "next" not in t.hits()
+            gate.unlink()
+            t.run(1.0)
+            check("Deleting stops learning too", (gone, sorted(file.name for file in t.out.glob("handwriting-*")), t.bus.notices), (True, [], []))
+    with app(config=by_hand, files={practice: earlier}) as t:
+        t.command("--quit")
+        check("It ends", t.exited(), 0)
+        t.command("--delete-practice")
+        check("Deleting works without the keyboard", lines(t), None)
+
+    # Where it stops, and that no line is lost or goes where it shouldn't.
+    for title, change in [
+        ("a password", lambda t: becomes(t, 8)),
+        ("the lock screen", lambda t: t.lock()),
+        ("the letters", lambda t: t.click("handwriting")),
+        ("a hidden keyboard", lambda t: t.command("--hide")),
+        ("handwriting turned off", turned_off),
+    ]:
+        with app(config=by_hand, kwin=True, panel=True, screen=(1280, 800)) as t:
+            t.focus()
+            practise(t)
+            write(t, "the", pause=0)
+            change(t)
+            t.run(1.2)
+            check(f"The practice ends with {title}", ("next" in t.hits() and t.shown(), len(lines(t)), t.events), (False, 1, []))
+    for title, change in [
+        ("another field", refocus),
+        ("a field that goes", lambda t: t.send("zwp_input_method_v1", 1, t.ctx)),
+        ("a reload", lambda t: t.command("--reload")),
+        ("a mode change", lambda t: ((t.home / ".config/pkboard/config").write_text(by_hand + "mode = docked\n"), t.command("--reload"))),
+    ]:
+        with app(config=by_hand, kwin=True, panel=True, screen=(1280, 800)) as t:
+            t.focus()
+            practise(t)
+            change(t)
+            t.run(1.2)
+            write(t, "hello", pause=0)
+            t.click("next")
+            t.run(0.6)
+            t.click("next")
+            t.until(lambda: len(lines(t)) == 2)
+            check(f"The practice goes on after {title}", ("next" in t.hits(), len(lines(t)), t.events), (True, 2, []))
+    for title, config, purpose, env in [
+        ("in a password field", by_hand, 8, {}),
+        ("while handwriting is off", "", 0, {}),
+        ("on the login screen", by_hand, 0, {"PKBOARD_GREETER": "1"}),
+    ]:
+        with app(config=config, kwin=True, screen=(1280, 800), env=env) as t:
+            t.focus(purpose=purpose)
+            t.command("--practise")
+            t.run(0.5)
+            check(f"No practice {title}", ("next" in t.hits(), len(t.bus.notices)), (False, 0 if env else 1))
+    # Taking ink back, and a resize in the middle of a line.
+    with wide(by_hand) as t:
+        t.focus()
+        t.command("--practise")
+        t.until(lambda: "next" in t.hits())
+        for key in ("undo", "again"):
+            draw(t, [(-100, 65), (60, 85)])
+            t.click(key)
+            t.click("next")
+            t.run(0.6)
+            check(f"No line is left after {key}", (lines(t), t.events), (None, []))
+        write(t, "hello", pause=0)
+        drag, let_go = grab(t, "mouse", "resize")
+        for i in range(1, 6):
+            drag(-10 * i, -10 * i)
+        let_go()
+        t.click("next")
+        t.run(0.6)
+        t.click("next")
+        t.run(0.6)
+        check("A resize drops the line, which would be of two sizes", (lines(t), t.events), (None, []))
+        write(t, "hello", pause=0)
+        t.click("next")
+        t.run(0.6)
+        t.click("next")
+        t.until(lambda: lines(t))
+        check("The practice goes on after a resize", (len(lines(t) or []), "next" in t.hits(), t.events), (1, True, []))
+    # More ink than fits is not taken, and what is there stays.
+    with app(config=by_hand, kwin=True, screen=(1280, 800)) as t:
+        t.command("--practise")
+        t.until(lambda: "next" in t.hits())
+        x, y = t.pos("write")
+        for _ in range(9):
+            t.point(x, y)
+            t.send("wl_pointer", 3, 30, 30, 272, 1)
+            for i in range(1000):
+                t.point(x + (i % 100) * 512, y + (i % 7) * 1024)
+            release(t)
+            t.run(0.1)
+        t.click("next")
+        t.run(1.0)
+        t.click("next")
+        t.until(lambda: lines(t))
+        points = len((t.out / practice).read_text().split()) if lines(t) else 0
+        check("A line that is full keeps its ink", (len(lines(t) or []), points >= 8000), (1, True))
+
+    # A folder in the way is as good as a full disk.
+    with app(config=by_hand, kwin=True, screen=(1280, 800), files={"handwriting-practice.tmp": None}) as t:
+        t.focus()
+        t.command("--practise")
+        t.until(lambda: "next" in t.hits())
+        write(t, "hello", pause=0)
+        t.click("next")
+        t.run(0.6)
+        t.click("next")
+        t.until(lambda: t.bus.notices)
+        check("It says so if it can't save", ([title for title, _ in t.bus.notices], "a" in t.hits()), (["PKBoard couldn't save your practice"], True))
+
     # Every language in use at once, on a split that was moved, with the globe.
     place = "split = true\nsplit_inset = 300\nsplit_lift = 200\n"
     for title, config in [("whole", ""), ("split", place)]:
@@ -6065,6 +6258,139 @@ sys.exit(56 if net == "breaks" else 0)
             learned = t.save()
             check(f"Nothing is learned from speech, {source}", [name for name in ["learned.txt", "learned_next.txt", "learned_phrases.txt"] if learned.get(name)], [])
             check(f"Its helpers are gone, {source}", t.zombies(), 0)
+
+    # The rows change while a key is down: what it does later must not look for
+    # it in the new ones.
+    def tapped_meanwhile(key):
+        def tap(t):
+            """With another finger."""
+            t.send("wl_touch", 0, 53, 54, t.ids["wl_surface"], 3, *t.pos(key))
+            t.send("wl_touch", 3)
+            t.send("wl_touch", 1, 54, 71, 3)
+            t.send("wl_touch", 3)
+
+        return tap
+
+    def reloads(config):
+        def reload(t):
+            (t.home / ".config/pkboard/config").write_text(by_hand + config)
+            t.command("--reload")
+
+        return reload
+
+    rows_change = [
+        ("the practice opens", lambda t: t.command("--practise"), SOURCES),
+        ("the field becomes a password", lambda t: becomes(t, 8), SOURCES),
+        ("the field becomes a number", lambda t: becomes(t, 2), SOURCES),
+        ("the settings change", reloads("function_row = false\nmode = docked\n"), SOURCES),
+        ("another finger opens the number pad", tapped_meanwhile("numpad"), [True]),
+        ("another finger opens the emoji", tapped_meanwhile("emoji"), [True]),
+        ("another finger opens the writing area", tapped_meanwhile("handwriting"), [True]),
+    ]
+    for shape in ("", "split = true\n"):
+        for title, change, sources in rows_change:
+            with app(config=by_hand + shape, kwin=True, screen=(1280, 800)) as t:
+                went = []
+                for touch in sources:
+                    for key in ("space", "shift", "bk"):
+                        reloads(shape)(t)
+                        t.focus("some words ")
+                        t.until(lambda: key in t.hits() and "next" not in t.hits())
+                        hold(t, key, touch)
+                        change(t)
+                        # For a long press, and for some repeats.
+                        t.run(0.9)
+                        t.events.clear()
+                        opened = "next" in t.hits()
+                        t.run(0.2)
+                        if opened and t.events:
+                            went.append((key, touch, t.events[:]))
+                        release(t, touch)
+                        if opened:
+                            if t.events:
+                                went.append((key, touch, t.events[:]))
+                            t.click("stop")
+                        if t.process.poll() is not None:
+                            went.append((key, touch, "crashed"))
+                        for pane in ("numpad", "abc", "handwriting"):
+                            if "a" not in t.hits() and pane in t.hits():
+                                t.click(pane)
+                check(f"A key is held while {title}{', split' if shape else ''}", went, [])
+
+    for touch in SOURCES:
+        with app(config=by_hand, kwin=True, screen=(1280, 800)) as t:
+            t.focus()
+            t.command("--practise")
+            t.until(lambda: "next" in t.hits())
+            hold(t, "write", touch)
+            reloads("handwriting = false\n")(t)
+            t.run(0.9)
+            release(t, touch)
+            t.events.clear()
+            t.click("a")
+            check(f"The practice closes under a held {source_of(touch)}", t.events, [("text", "a")])
+
+    # The practice of a handwriting and the microphone keep out of each other's way.
+    with spoken("handwriting = true\n", screen=(1280, 800)) as t:
+        listen(t)
+        t.until(lambda: t.pieces)
+        speak(t, "soon secret", "later secret")
+        strip_says(t, "secret")
+        t.command("--practise")
+        t.until(lambda: "next" in t.hits())
+        speak(t, "final More secrets.")
+        quiet = silent(t)
+        t.run(0.5)
+        check("Practising ends listening, and nothing that was said comes out", (quiet, t.events, lines(t)), (True, [], None))
+        check("... nor are there waves or a message behind it", (list(t.pieces), strip(t), "voice" in t.hits()), ([], None, False))
+        started = len(lines_of(t, "recorders"))
+        t.command("--voice")
+        t.run(0.5)
+        t.click("stop")
+        t.until(lambda: "voice" in t.hits())
+        check("Closing it at once doesn't blame the text field", strip(t), None)
+        t.command("--practise")
+        t.until(lambda: "next" in t.hits())
+        t.command("--voice")
+        t.run(0.5)
+        check("--voice does nothing in the practice", ("next" in t.hits(), len(lines_of(t, "recorders")), strip(t)), (True, started, None))
+        write(t, "hello", pause=0)
+        t.click("next")
+        t.run(0.6)
+        t.click("next")
+        t.until(lambda: lines(t))
+        check("The practice itself goes on", (lines(t), t.events), (["the quick brown fox jumps"], []))
+        t.click("stop")
+        t.until(lambda: "voice" in t.hits())
+        t.click("voice")
+        check("Afterwards the microphone listens again", strip_says(t, "Speak now"), "Speak now")
+        speak(t, "final Hello.")
+        t.until(lambda: t.events)
+        check("... and types", t.events, [("text", "hello. ")])
+    with spoken("handwriting = true\n", prepare=speaker("slow", there=False)) as t:
+        t.focus("oh ")
+        t.command("--practise")
+        t.until(lambda: "next" in t.hits() and lines_of(t, "downloads"))
+        during = (strip(t), "prompt" in t.hits())
+        (t.home / "net").write_text("")
+        t.until(lambda: (t.out / "voice/scripted/scripted.txt").exists())
+        t.run(0.3)
+        check("A download goes on behind the practice, without a word", (during, strip(t), "next" in t.hits()), ((None, True), None, True))
+        t.click("stop")
+        check("... and says that it is done afterwards", strip_says(t, ready), ready)
+    with spoken("handwriting = true\n", layouts=2, screen=(1280, 800)) as t:
+        t.focus("oh ")
+        t.command("--practise")
+        t.until(lambda: "next" in t.hits())
+        t.bus.lock(True)
+        t.until(lambda: "next" not in t.hits())
+        t.command("--practise")
+        t.run(0.5)
+        check("No practice on a locked screen that KWin shows no keyboard on", "next" in t.hits(), False)
+        t.bus.lock(False)
+        t.run(0.3)
+        t.command("--practise")
+        check("It opens again after that", t.until(lambda: "next" in t.hits()) or "next" in t.hits(), True)
 
     def emoji(home):
         speaker()(home)

@@ -1,0 +1,93 @@
+# What the keyboard asks somebody to write, to learn their handwriting: a
+# language, then a line. "-" is for everybody. The first ones matter most, as
+# few people write them all. They are short enough to be written in one go and
+# shown on the smallest keyboard, and together have each letter in many places,
+# all capitals, and the signs: src/handwriting/prompts.rs checks that.
+en the quick brown fox jumps
+en Where have you been?
+en just a few more minutes
+en We should go, right?
+en the lazy dog is asleep
+en Happy birthday, Kate!
+en London, Paris, Rome
+en extra cheese and pizza
+en Xavier asked: "why?"
+en Dear Mr. Young,
+en it's not enough for me
+en Can you hear it now?
+en six big juicy steaks
+en Very good question!
+en Nina, Adam and Olivia
+en open the kitchen window
+en old maps; new roads
+en Zoe makes amazing jam
+en Emma, Frank and Ian
+en call me back tonight
+en I think this works well
+en nothing else to buy
+en Under the bridge
+en please bring your book
+en Lunch with John today
+en Friday morning at nine
+en a walk by the river
+en Queen Victoria's dress
+en we could always try again
+en Thanks for everything
+en half of the garden
+en my brother knows him
+en See you on Sunday
+en Greg came home late
+en this chapter is boring
+en eight yellow flowers
+en back-up of the files
+en Bob isn't here yet
+it che cosa vuoi fare
+it Quanto costa questo?
+it gli amici della scuola
+it perché non vieni più?
+it Buongiorno a tutti!
+it la mia famiglia è qui
+it Un bicchiere d'acqua
+it può essere così
+it Grazie mille, a presto
+it oggi fa molto freddo
+it Roma, Napoli e Venezia
+it mezzo chilo di zucchine
+it Marco, Olga e Teresa
+it Scusa, sono in ritardo
+it domani c'è sciopero
+it Jacopo ha detto: "no"
+it una bella passeggiata
+it un kiwi e uno yogurt
+it un paio di jeans
+it Dove abiti adesso?
+it Lunedì alle nove
+it Aspetta un attimo
+it Ho comprato il pane
+it Elena è già partita
+it tutto bene, grazie
+it Francesca e Paola
+it il treno delle quattro
+it Zia Carla cucina bene
+it ti chiamo più tardi
+it un libro sul tavolo
+it sotto il ponte vecchio
+it Ieri pioveva sempre
+it la gita di sabato
+it Kiwi, uva e fragole
+it figli, zii; cugini
+it Werner abita a Yverdon
+it quella casa bianca
+it Xenia e Heidi
+- 3x + 5 = 20
+- 12:30
+- 47 - 19 = 28
+- €15,90
+- (a + b) / 2
+- anna@example.com
+- 60%
+- 8 x 4 = 32
+- 0,75 < 1
+- $9.99 > $7
+- y = 2x - 1
+- 1 2 3 4 5 6 7 8 9 0

@@ -7,7 +7,7 @@ use crate::handwriting::ink::{PEN_KEEPS, Tip};
 use crate::handwriting::late::Written;
 use crate::handwriting::queue::{Later, Queue};
 use crate::handwriting::threads::in_background;
-use crate::handwriting::{Reader, Stroke, phrase, phrase::Phrase};
+use crate::handwriting::{Reader, Stroke, learning, phrase, phrase::Phrase};
 
 /// The words being written, and those being read.
 #[derive(Default)]
@@ -19,8 +19,8 @@ pub(super) struct Writing {
     last: Option<Written>,
     /// Runs while the pen is up: the words are finished when it ends.
     pause: Option<RegistrationToken>,
-    /// Loaded when the pane first opens.
-    reader: Option<Arc<Reader>>,
+    /// Loaded when the pane first opens, and again when it has learned.
+    pub(super) reader: Option<Arc<Reader>>,
     pub(super) queue: Queue,
     /// A finger was ignored, as the pen has the area: say so.
     refused: bool,
@@ -33,7 +33,7 @@ pub(super) struct Writing {
 
 /// For tests/smoke.py: words aren't read as long as the file that this names
 /// is there, so that it can do things in the meantime.
-fn wait_for_test() {
+pub(super) fn wait_for_test() {
     if let Some(file) = std::env::var_os("PKBOARD_READ_HOLD") {
         while std::path::Path::new(&file).exists() {
             std::thread::sleep(Duration::from_millis(5));
@@ -44,7 +44,7 @@ fn wait_for_test() {
 impl App {
     /// Whether the pane to write on is open.
     pub(super) fn writing_pane(&self) -> bool {
-        self.pane_active.as_deref() == Some(handwriting::PANE)
+        self.pane_active.as_deref().is_some_and(handwriting::is_pane)
     }
 
     /// Not where a word must not be guessed, or its suggestions shown, nor for
@@ -60,20 +60,35 @@ impl App {
             self.typing.set_symbols(false);
             self.typing.clear_mods();
         } else {
-            if self.writing.reader.is_none() {
-                self.writing.reader = Reader::new().map(Arc::new);
-            }
-            self.writing.ink = Ink::default();
-            self.writing.last = None;
-            self.writing.refused = false;
-            self.writing.resting.clear();
-            self.pane_lock = false;
-            self.pane_name = handwriting::PANE.to_string();
-            let key = Key { code: 0, width: 1.0, kind: Kind::Pane(handwriting::PANE.to_string()) };
-            let out = self.typing.key(&key, false, self.keymap.as_mut());
-            self.send(out);
+            self.load_reader();
+            self.learn_what_is_left();
+            self.open_pane_to_write(handwriting::PANE);
+            return;
         }
         self.sync_layout();
+    }
+
+    pub(super) fn open_pane_to_write(&mut self, pane: &str) {
+        self.writing.ink = Ink::default();
+        self.writing.last = None;
+        self.writing.refused = false;
+        self.writing.resting.clear();
+        self.pane_lock = false;
+        self.pane_name = pane.to_string();
+        let key = Key { code: 0, width: 1.0, kind: Kind::Pane(pane.to_string()) };
+        let out = self.typing.key(&key, false, self.keymap.as_mut());
+        self.send(out);
+        self.sync_layout();
+    }
+
+    /// The network that learned from the user, unless that is switched off or
+    /// there is none. Nobody practises on the login screen.
+    fn load_reader(&mut self) {
+        if self.writing.reader.is_none() {
+            let learned = self.config.handwriting_learned && !crate::config::greeter();
+            let reader = if learned { learning::reader(&crate::config::data_dir()) } else { Reader::new() };
+            self.writing.reader = reader.map(Arc::new);
+        }
     }
 
     /// Something went down on the area to write on.
@@ -92,6 +107,9 @@ impl App {
             return;
         }
         self.writing.refused = false;
+        if !self.practice_takes_ink(tip == Tip::Eraser) {
+            return;
+        }
         if self.writing.ink.is_full() && tip != Tip::Eraser {
             self.finish_handwriting();
         }
@@ -141,6 +159,7 @@ impl App {
     /// and those of the line before if this was the start of a new one.
     pub(super) fn end_stroke(&mut self) {
         if self.writing.ink.lift()
+            && !self.practising()
             && let Some(line) = self.writing.ink.take_finished_line()
         {
             self.type_handwriting(line);
@@ -160,6 +179,9 @@ impl App {
     /// the press does, for now at least.
     pub(super) fn press_ends_writing(&mut self, target: Target, right: bool) -> bool {
         let key = if let Target::Key(r, i) = target { Some(self.rows[r][i].clone()) } else { None };
+        if self.practising() {
+            return self.press_in_practice(key.as_ref().map(|key| &key.kind), target);
+        }
         let done = match press::effect(target, key.as_ref()) {
             _ if self.writing.ink.is_empty() => false,
             press::Effect::None => false,
@@ -196,7 +218,8 @@ impl App {
     /// Finish the words, if there are any, unless the pen comes back soon.
     fn wait_for_pen(&mut self) {
         self.cancel_ink_pause();
-        if self.writing.ink.is_empty() {
+        // The practice has a key for that.
+        if self.writing.ink.is_empty() || self.practising() {
             return;
         }
         let timer = Timer::from_duration(Duration::from_millis(self.config.handwriting_pause_ms));
@@ -224,14 +247,20 @@ impl App {
     /// Forget also the words being read, and the keys pressed after them: they
     /// were for a field that is gone.
     pub(super) fn drop_writing(&mut self) {
-        self.drop_ink();
+        // The practice is for no field.
+        if !self.practising() {
+            self.drop_ink();
+        }
         self.writing.last = None;
         self.writing.queue.clear();
     }
 
-    /// Type the words written so far.
+    /// Type the words written so far. Those of the practice go nowhere.
     pub(super) fn finish_handwriting(&mut self) {
         self.cancel_ink_pause();
+        if self.practising() {
+            self.drop_ink();
+        }
         if self.writing.ink.is_empty() {
             return;
         }
@@ -277,6 +306,7 @@ impl App {
         if !self.handwriting_allowed() {
             return;
         }
+        self.load_reader();
         let Some(reader) = self.writing.reader.clone() else { return };
         let (_, before) = self.before_guess();
         let (typed, before) = (self.typing.word().to_string(), before.into_iter().map(str::to_string).collect::<Vec<_>>());
@@ -324,7 +354,7 @@ impl App {
         self.renderer.fill_round_rect(pixmap, x, y, w, h, radius, p.key);
         let line = y + h * 0.7;
         self.renderer.line(pixmap, (x + 12.0 * f, line), (x + w - 12.0 * f, line), 1.0 * f, p.text_dim);
-        if self.writing.ink.is_empty() && !self.writing.queue.is_busy() {
+        if self.writing.ink.is_empty() && !self.writing.queue.is_busy() && (self.writing.refused || !self.practising()) {
             let hint = if self.writing.refused {
                 "Only the pen writes now. Fingers can again once it has been away for 10 seconds."
             } else if self.pen_keeps_area().is_some() {
@@ -335,7 +365,7 @@ impl App {
             self.renderer.text_centered(pixmap, hint, x + w / 2.0, y + h / 2.0, w, font_px * 0.72, p.text_dim);
         }
         // Those being read are on their way out.
-        self.paint_strokes(pixmap, (x, y, w, h), f, p.text_dim, self.writing.queue.strokes());
+        self.paint_strokes(pixmap, (x, y, w, h), f, p.text_dim, self.writing.queue.strokes().chain(self.practice_strokes()));
         self.paint_strokes(pixmap, (x, y, w, h), f, p.text, self.writing.ink.strokes().iter());
     }
 

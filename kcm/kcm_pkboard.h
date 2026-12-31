@@ -78,6 +78,7 @@ public:
     Q_INVOKABLE void set(const QString &key, const QVariant &value);
     // Clear the learned words and pairs.
     Q_INVOKABLE void forgetLearned();
+    Q_INVOKABLE void deletePractice();
     // See how much room they take now: a download may be going on. The answer
     // comes later.
     Q_INVOKABLE void refreshVoiceFiles();
@@ -109,6 +110,7 @@ Q_SIGNALS:
     void voiceFilesFailedChanged();
 
 private:
+    void forget(const QString &command, const QStringList &patterns);
     // Every key in the config file, including ones this page doesn't set.
     QMap<QString, QString> readConfig() const;
     // Take the keyboard's answer to `--themes`; empty if there was none.

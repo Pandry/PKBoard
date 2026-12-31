@@ -60,6 +60,20 @@ pub enum Msg {
     Quit,
     /// Clear learned words and pairs, in memory and on disk.
     ForgetLearned,
+    /// Open the practice that teaches PKBoard the user's handwriting.
+    Practise,
+    /// Delete that practice, and what was learned from it.
+    DeletePractice,
+    /// How unlikely it is that a line of it says what was asked for.
+    PracticeChecked {
+        check: u32,
+        unlikely: f32,
+    },
+    /// Learning from it has ended. `None`: there was nothing to learn.
+    HandwritingLearned {
+        id: u32,
+        outcome: Option<handwriting::learning::Outcome>,
+    },
     /// The screen was locked (true) or unlocked (false).
     ScreenLocked(bool),
     /// The desktop switched between dark (true) and light (false).
@@ -116,7 +130,7 @@ pub enum Msg {
     },
 }
 
-const USAGE: &str = "Usage: pkboard [--toggle | --show | --hide | --reload | --forget | --tutorial | --voice | --quit | --login-screen-status | --themes | --themes-folder | --voice-engines | --voice-files | --delete-voice-files | --version]\n\
+const USAGE: &str = "Usage: pkboard [--toggle | --show | --hide | --reload | --forget | --practise | --delete-practice | --tutorial | --voice | --quit | --login-screen-status | --themes | --themes-folder | --voice-engines | --voice-files | --delete-voice-files | --version]\n\
 With no option, starts the keyboard (or shows it if already running).";
 
 /// PKBoard only runs under KDE: a manual launch anywhere else is a
@@ -142,6 +156,8 @@ fn main() {
         Some("--quit") => Some("quit"),
         Some("--reload") => Some("reload"),
         Some("--forget") => Some("forget"),
+        Some("--practise") => Some("practise"),
+        Some("--delete-practice") => Some("delete-practice"),
         Some("--tutorial") => Some("tutorial"),
         Some("--voice") => Some("voice"),
         // Internal: KWin spawns us with this (or PKBOARD_GREETER=1) as the
@@ -258,6 +274,13 @@ fn main() {
             _ if command == "forget" => {
                 if let Err(err) = upgrade::in_data_dirs(predict::forget_files) {
                     eprintln!("pkboard: could not forget learned words: {err}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            _ if command == "delete-practice" => {
+                if let Err(err) = handwriting::learning::forget(&config::data_dir(), None) {
+                    eprintln!("pkboard: could not delete the handwriting practice: {err}");
                     std::process::exit(1);
                 }
                 return;

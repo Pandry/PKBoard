@@ -1072,7 +1072,14 @@ impl Typing {
         }
         match &key.kind {
             // Spacer cells pad a grid; they type nothing. Nor does the globe.
-            Kind::Resize | Kind::Blank | Kind::Header(_) | Kind::Write | Kind::UndoStroke | Kind::Language => return out,
+            Kind::Resize
+            | Kind::Blank
+            | Kind::Header(_)
+            | Kind::Write
+            | Kind::UndoStroke
+            | Kind::Prompt
+            | Kind::Practice(_)
+            | Kind::Language => return out,
             // A media row action: the app runs it, the field sees nothing.
             Kind::Action(action) => {
                 out.push(Output::Action(action.clone()));
@@ -1116,7 +1123,7 @@ impl Typing {
             // A pane key jumps to another pane — it stays on the layer.
             Kind::Pane(name) => {
                 self.set_symbols(true);
-                self.writing = name == handwriting::PANE;
+                self.writing = handwriting::is_pane(name);
                 if self.writing {
                     // Shift is for the word to come.
                     let others = self.mods.active().into_iter().filter(|m| !layout::is_shift(*m));

@@ -136,6 +136,8 @@ pub fn listen(tx: Sender<Msg>) -> bool {
                 "quit" => Msg::Quit,
                 "reload" => Msg::Reload,
                 "forget" => Msg::ForgetLearned,
+                "practise" => Msg::Practise,
+                "delete-practice" => Msg::DeletePractice,
                 "tutorial" => Msg::Tutorial,
                 "voice" => Msg::TapVoice,
                 _ => continue,

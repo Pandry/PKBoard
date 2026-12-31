@@ -1,0 +1,8 @@
+# The pane that asks for lines to write, to learn your handwriting
+# (pkboard --practise). `prompt` shows the line, and `next` says "Keep" when
+# there is something to ask about it.
+
+weight 1.2 prompt:15
+weight 2.8 write:15
+
+stop:2.5 skip:2.5 undo:1.75 again:2.5 next:5 resize:0.75

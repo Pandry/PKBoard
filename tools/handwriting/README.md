@@ -14,6 +14,9 @@ It needs Linux, Python 3.11 with `venv` (or `uv`), what the keyboard itself need
 build, and 1 GB of disk. It makes a Python environment with the exact versions
 of `requirements.txt`, downloads, trains, writes the sets to measure with, and
 measures. Nothing goes into the repository: its last lines say what to copy.
+`others.py FOLDER` then makes `data/handwriting-others.bin` again, the same bit for
+bit. A new network needs no more than that for the practice: the program sees that
+the network changed, and learns from the lines somebody wrote once more.
 
 | Step | Script | What it does |
 | --- | --- | --- |
@@ -26,8 +29,9 @@ measures. Nothing goes into the repository: its last lines say what to copy.
 of joined-up words, `lines.py` puts words in a row, `screen.py` varies them,
 `picture.py` draws them, `alphabet.py` says what is written, and `network.py` has
 the network and writes its file. `splits.json` says who is for what. `choose.py`
-tries values for the constants in `src/handwriting/`, `personal.py` how much a
-network gains from one person's words, `compare_heights.py` ways to measure
+tries values for the constants in `src/handwriting/`, `personal.py` how much the
+program gains from one person's practice, `others.py` writes
+`data/handwriting-others.bin`, `compare_heights.py` ways to measure
 letters, `baselines.py` how much people's lines slope and bend, `real_use.py`
 what sloping, bent, leaning, small or hurried writing costs, and `fixtures.py`
 writes the files in `tests/`.
@@ -150,10 +154,6 @@ taken; for the network that reads whole lines 1, 1.5 and 2. That one invents
 fewer signs, so it has 1.5: about as many in phrases without any punctuation as
 1 gave before. This and the numbers in `phrase.rs` were chosen with the network
 of the third run, and kept for the last one.
-
-The last layer has 17 thousand of the weights, and what goes into it can be
-worked out once for each sample: so it can be trained on one person's writing
-in seconds.
 
 Training words are made while it trains: 35% from separate letters, and the
 others joined up. At the end half of those are PluColl's as they were written,
@@ -312,20 +312,85 @@ slowest of 1200 joined-up ones took 0.9 s. When gaps were measured, those took
 took 1.3 s; without `WORK` some took 7 s. A slow laptop will need longer. The
 program reads in the background, so only the words come later.
 
-**One person's words**, `personal.py`: the last layer trained on 10, 25 or 50
-words of a person, measured on that person's other 160 words. Its settings were
-chosen with the 6 people for that, these are the other 6. This was the network
-before it learned punctuation:
+### One person's writing
 
-| In the dictionary, first | Before | 10 | 25 | 50 |
+`personal.py` has each of the 6 people to measure with practise as the program
+asks: lines of three words, and every fourth a number or an equation. The program
+learns from the first 20 or 50, and then reads other things they wrote. In brackets,
+where the average gain would lie in 95 of 100 other draws of people and samples.
+
+| Right, on average | Before | 20 lines | 50 lines | Gain with 50 |
 | --- | --- | --- | --- | --- |
-| Average | 90.0% | 90.6% | 90.8% | 91.6% |
-| Most changed for the worse | | -1.9 | -2.4 | -0.5 |
-| Who got worse, of 6 | | 1 | 2 | 1 |
-| **Not in it, first**: average | 24.4% | 27.4% | 27.4% | 29.2% |
+| Words in the dictionary | 92.4% | 94.6% | 96.1% | +3.8 (1.6 to 6.8) |
+| The same, or one tap away | 97.4% | 98.4% | 98.9% | +1.5 (0.1 to 3.2) |
+| Words not in it, such as names | 30.7% | 38.0% | 46.0% | +15.4 (10.1 to 20.9) |
+| Two to four of their words in a row | 76.0% | 79.0% | 82.0% | +6.0 (4.3 to 7.6) |
+| Phrases put together from pieces, English | 88.6% | 88.7% | 88.0% | -0.6 (-2.8 to 1.7) |
+| The same, Italian | 85.7% | 86.5% | 85.9% | +0.2 (-2.5 to 3.0) |
+| Numbers and equations | 79.6% | 82.5% | 86.6% | +7.0 (1.1 to 13.5) |
+| Printed phrases with punctuation | 83.9% | 84.9% | 85.6% | +1.7 (-0.1 to 4.1) |
 
-Of the 6 to choose with, the one read worst gained most: 10 points with 50
-words.
+The rows of words count how many words are right. There are two kinds, and they
+disagree:
+
+- **Their words in a row** are whole words as they wrote them, with the joins they
+  make, but any words, one after the other by chance, a quarter of them not in the dictionary.
+  All 6 gained, by 3 to 8 points.
+- **Phrases put together from pieces** are words that go together, but each is made of
+  pieces of several words, joined in ways the person never wrote. Those are what the
+  practice can't teach. On average nothing changed, and one person lost
+  6 points, in both languages.
+
+Nobody wrote a real sentence, so what the gain is there isn't known.
+
+The 6 people to choose settings with gained more: 10.0 points (5.9 to 14.9) for their
+words in a row, 3 for phrases from pieces, 7.5 for words in the dictionary. What
+follows was found with them.
+
+- **Which weights**: a fifth of the lines is set aside. The right letters must be
+  likelier there, no more of them wrong, and other people's lines hardly less likely.
+  If all that was learned doesn't pass, 75% of the way from the old weights is
+  tried, then 50%. Taking whichever does best on so few lines was no better: 10.7
+  points for words in a row, against 11.3. With 50 lines everybody's passed in full
+  among these 6.
+- **Other people's lines** (`others.py`): 300 to learn with, not 120, so that less is
+  forgotten. With 50 lines, phrases from pieces gained about 1 point more, and nobody's
+  learning was refused any more.
+- **How many lines it takes**: with 10, numbers and equations got 3 points worse, with
+  15 one, and from 20 on they no longer got worse on average. Words got better with any. Setting a third aside
+  instead of a fifth was no better with 20.
+- **Somebody else's practice** makes it worse: 3 points for words, 4 for phrases.
+  Hence the switch in the settings. The lines set aside can't notice: they are that
+  other person's too.
+- **Lines that say something else**, 1 in 10: lines far less likely than that person's
+  others are left out. The gain is then 9.0 points for words in a row, not 10.0.
+  Without that, words got worse than before the practice.
+- **Time** for 50 lines, on the computer above: 11 seconds, 36 with only 4 of its
+  cores, and 62 with 2. It uses half of them, at the lowest priority, and 90 to 200 MB
+  of memory.
+
+The people to measure with were read twice: here, with the finished program, and once
+with an earlier version, which had 120 lines by others, took all of what was learned or
+nothing, and began with 10 lines. Nothing was chosen by them. That earlier version, on
+fewer samples:
+
+| Earlier version | Before | 10 lines | 25 | 50 |
+| --- | --- | --- | --- | --- |
+| Words in the dictionary | 92.4% | 93.7% | 94.4% | 95.9% |
+| The same, or one tap away | 97.4% | 98.0% | 98.0% | 99.2% |
+| Words not in it, such as names | 30.7% | 35.8% | 40.1% | 45.6% |
+| Phrases from pieces, English | 88.1% | 88.0% | 86.7% | 88.5% |
+| The same, Italian | 83.8% | 85.7% | 82.4% | 85.1% |
+| Numbers and equations | 80.6% | 81.1% | 82.8% | 85.3% |
+| Printed phrases with punctuation | 81.7% | 82.4% | 82.8% | 83.1% |
+
+With that version a second network, trained on fewer people, read 22 others: words in
+the dictionary went from 90.6% to 95.8% with 50 lines, at worst 0.3 points down. It
+never learned to find spaces, so it says nothing about rows of words.
+
+What this doesn't show: these are few people, on old tablets, and none of them wrote
+sentences. Capitals, digits and signs are another person's, as nobody wrote both. There
+is no Italian school cursive among them. Nobody has practised on a real screen yet.
 
 ## What was tried
 

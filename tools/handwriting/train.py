@@ -54,8 +54,8 @@ class Maker:
         self.joined = [people[name] for name in some["train"]]
         self.texts = Texts(WORDS)
 
-    def one(self, rng):
-        """A picture of a line, and the classes of what it says."""
+    def ink(self, rng):
+        """The strokes of a line, and the characters of what it says."""
         count = rng.choices(range(1, self.most_words + 1), WORDS_IN_A_LINE[: self.most_words])[0]
         prints, person = rng.random() < PRINTED, rng.choice(self.joined)
         printer = rng.choice(self.printed)
@@ -76,7 +76,11 @@ class Maker:
             line += [" "] * bool(line) + classes
         # The program has straightened a line, but not a word, whose slope
         # can't be told.
-        strokes = as_on_a_screen(spaced(words, rng, least), rng, 0.04 if len(words) == 1 else 0.01)
+        return as_on_a_screen(spaced(words, rng, least), rng, 0.04 if len(words) == 1 else 0.01), line
+
+    def one(self, rng):
+        """A picture of a line, and the classes of what it says."""
+        strokes, line = self.ink(rng)
         return render(strokes), [CLASSES.index(c) + 1 for c in line]
 
     def batches(self, rng, size):

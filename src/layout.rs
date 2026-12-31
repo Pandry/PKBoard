@@ -3,6 +3,8 @@
 //! The ISO key left of Z appears when the layout needs it (`< > |` on German,
 //! French), and right Alt when the layout uses it as AltGr.
 
+use crate::handwriting::practice::Step;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     /// Types a character (label comes from the system keymap).
@@ -33,6 +35,10 @@ pub enum Kind {
     Write,
     /// Takes back the last pen stroke there.
     UndoStroke,
+    /// Shows what to write, to learn a handwriting.
+    Prompt,
+    /// A key of that practice.
+    Practice(Step),
     /// Does something other than type: a media-row entry that's a
     /// command, a URL, an app — or a key wearing a custom icon.
     Action(Action),
@@ -1085,6 +1091,11 @@ fn named_key(name: &str, width: f32) -> Option<Key> {
         "blank" => (0, Kind::Blank),
         "write" => (0, Kind::Write),
         "undo" => (0, Kind::UndoStroke),
+        "prompt" => (0, Kind::Prompt),
+        "stop" => (0, Kind::Practice(Step::Stop)),
+        "skip" => (0, Kind::Practice(Step::Skip)),
+        "again" => (0, Kind::Practice(Step::Again)),
+        "next" => (0, Kind::Practice(Step::Next)),
         _ => return None,
     };
     Some(Key { code, width, kind })
@@ -1212,6 +1223,7 @@ pub fn load(name: &str) -> Option<Layout> {
         "numpad" => include_str!("../layouts/numpad.txt"),
         "numpad-symbols" => include_str!("../layouts/numpad-symbols.txt"),
         "handwriting" => include_str!("../layouts/handwriting.txt"),
+        "practice" => include_str!("../layouts/practice.txt"),
         "email" => include_str!("../layouts/email.txt"),
         "url" => include_str!("../layouts/url.txt"),
         "emoji-smileys" => include_str!("../layouts/emoji-smileys.txt"),

@@ -82,6 +82,7 @@ QVariantMap defaultSettings()
         {QStringLiteral("pen_typing"), true},
         {QStringLiteral("handwriting"), false},
         {QStringLiteral("handwriting_pause_ms"), 900},
+        {QStringLiteral("handwriting_learned"), true},
         {QStringLiteral("voice"), false},
         {QStringLiteral("voice_engine"), QStringLiteral("tinyasr")},
         {QStringLiteral("voice_silence_s"), 10},
@@ -633,18 +634,28 @@ void PKBoardModule::sendCommand(const QString &command)
 
 void PKBoardModule::forgetLearned()
 {
+    // Every language's: learned.txt, learned.it.txt, learned_next.txt...
+    forget(QStringLiteral("--forget"), {QStringLiteral("learned.*txt"), QStringLiteral("learned_next.*txt"), QStringLiteral("learned_phrases.*txt"), QStringLiteral("learned_swipes.*txt"), QStringLiteral("learned_writing.*txt")});
+}
+
+void PKBoardModule::deletePractice()
+{
+    forget(QStringLiteral("--delete-practice"), {QStringLiteral("handwriting-practice.*"), QStringLiteral("handwriting-learned.*")});
+}
+
+void PKBoardModule::forget(const QString &command, const QStringList &patterns)
+{
     // It asks a running keyboard, or clears the files itself. The socket
     // can outlive the keyboard, so running() can't decide this.
     if (QFile::exists(binPath())) {
-        sendCommand(QStringLiteral("--forget"));
+        sendCommand(command);
         return;
     }
     const QString base = qEnvironmentVariable("XDG_DATA_HOME").startsWith(QLatin1Char('/'))
         ? qEnvironmentVariable("XDG_DATA_HOME")
         : QDir::homePath() + QStringLiteral("/.local/share");
-    // Every language's: learned.txt, learned.it.txt, learned_next.txt...
     QDir dir(base + QStringLiteral("/pkboard"));
-    const QStringList files = dir.entryList({QStringLiteral("learned.*txt"), QStringLiteral("learned_next.*txt"), QStringLiteral("learned_phrases.*txt"), QStringLiteral("learned_swipes.*txt"), QStringLiteral("learned_writing.*txt")}, QDir::Files | QDir::Hidden);
+    const QStringList files = dir.entryList(patterns, QDir::Files | QDir::Hidden);
     for (const QString &file : files) {
         dir.remove(file);
     }

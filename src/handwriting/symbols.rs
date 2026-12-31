@@ -65,6 +65,11 @@ pub fn plain(text: &str) -> String {
         .collect()
 }
 
+/// The network's classes for `text`, without what it has none for.
+pub fn classes(text: &str) -> Vec<usize> {
+    plain(text).chars().filter_map(|c| LETTERS.chars().position(|letter| letter == c)).map(|class| class + 1).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,5 +83,6 @@ mod tests {
         assert_eq!(symbol('È'), symbol('é'));
         assert_eq!(symbol('ç'), symbol('c'));
         assert_eq!(symbol('ж'), None);
+        assert_eq!(classes("aB è\u{16a0}1"), [1, 28, SPACE_CLASS, 66, 54]);
     }
 }

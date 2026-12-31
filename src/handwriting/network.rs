@@ -1,9 +1,11 @@
 //! Running the small convolutional network that tools/handwriting/train.py
 //! trains. Its shape is fixed here and there; its numbers are in the model.
 
-use super::threads::in_parallel;
+use super::threads::{cores, in_parallel_on};
+use super::wide::{gather, widely};
 
 /// Numbers in `channels` layers of `height` x `width`.
+#[derive(Clone)]
 pub struct Grid {
     pub channels: usize,
     pub height: usize,
@@ -36,13 +38,24 @@ impl Grid {
         out
     }
 
-    fn relu(mut self) -> Grid {
+    /// With `more` empty columns on both sides.
+    pub fn wider(&self, more: usize) -> Grid {
+        let mut out = Grid::new(self.channels, self.height, self.width + 2 * more);
+        for channel in 0..self.channels {
+            for y in 0..self.height {
+                out.row_mut(channel, y)[more..more + self.width].copy_from_slice(self.row(channel, y));
+            }
+        }
+        out
+    }
+
+    pub fn relu(mut self) -> Grid {
         self.data.iter_mut().for_each(|v| *v = v.max(0.0));
         self
     }
 
     /// The largest number of every 2 rows and `across` columns.
-    fn shrink(&self, across: usize) -> Grid {
+    pub fn shrink(&self, across: usize) -> Grid {
         let mut out = Grid::new(self.channels, self.height / 2, self.width / across);
         for channel in 0..out.channels {
             for y in 0..out.height {
@@ -57,13 +70,14 @@ impl Grid {
     }
 }
 
-struct Convolution {
-    outputs: usize,
-    inputs: usize,
-    height: usize,
-    width: usize,
-    bias: Vec<f32>,
-    weights: Vec<f32>,
+#[derive(Clone)]
+pub struct Convolution {
+    pub outputs: usize,
+    pub inputs: usize,
+    pub height: usize,
+    pub width: usize,
+    pub bias: Vec<f32>,
+    pub weights: Vec<f32>,
 }
 
 impl Convolution {
@@ -80,13 +94,29 @@ impl Convolution {
         Some(Convolution { outputs, inputs, height, width, bias, weights })
     }
 
+    /// The same way.
+    fn save(&self, out: &mut Vec<u8>) {
+        [self.outputs, self.inputs, self.height, self.width].iter().for_each(|n| out.extend((*n as u16).to_le_bytes()));
+        let each = self.inputs * self.height * self.width;
+        let scale = |weights: &[f32]| weights.iter().fold(1e-8f32, |most, w| most.max(w.abs())) / 127.0;
+        let scales: Vec<f32> = self.weights.chunks(each).map(scale).collect();
+        scales.iter().chain(&self.bias).for_each(|n| out.extend(n.to_le_bytes()));
+        out.extend(self.weights.iter().enumerate().map(|(i, w)| (w / scales[i / each]).round() as i8 as u8));
+    }
+
     /// The width stays the same; the height does if `pad`, and otherwise
     /// only whole kernels fit. `spread` is the distance between the columns
     /// a kernel looks at.
-    fn run(&self, input: &Grid, pad: bool, spread: usize) -> Grid {
+    pub fn run(&self, input: &Grid, pad: bool, spread: usize) -> Grid {
+        widely(|| self.run_here(input, pad, spread))
+    }
+
+    #[inline(always)]
+    pub fn run_here(&self, input: &Grid, pad: bool, spread: usize) -> Grid {
         let above = if pad { self.height / 2 } else { 0 };
         let height = (input.height + 2 * above + 1).saturating_sub(self.height);
         let mut out = Grid::new(self.outputs, height, input.width);
+        let input = input.wider(self.width / 2 * spread);
         let mut weights = self.weights.chunks_exact(self.width);
         for o in 0..self.outputs {
             for y in 0..height {
@@ -97,23 +127,12 @@ impl Convolution {
                     let Some(kernel) = weights.next() else { return out };
                     for y in 0..height {
                         let Some(from) = (y + ky).checked_sub(above).filter(|from| *from < input.height) else { continue };
-                        for (kx, &weight) in kernel.iter().enumerate() {
-                            add(out.row_mut(o, y), input.row(i, from), weight, kx * spread, self.width / 2 * spread);
-                        }
+                        gather(out.row_mut(o, y), input.row(i, from), kernel, spread);
                     }
                 }
             }
         }
         out
-    }
-}
-
-/// `out[x] += weight * input[x + ahead - behind]`, where there is such a one.
-fn add(out: &mut [f32], input: &[f32], weight: f32, ahead: usize, behind: usize) {
-    let out = out.get_mut(behind.saturating_sub(ahead)..).unwrap_or_default();
-    let input = input.get(ahead.saturating_sub(behind)..).unwrap_or_default();
-    for (out, input) in out.iter_mut().zip(input) {
-        *out += weight * input;
     }
 }
 
@@ -123,13 +142,16 @@ const AT_ONCE: usize = 120;
 const AROUND: usize = 72;
 
 /// Layers that look at the picture, each making it less high.
-const PICTURE: usize = 4;
+pub const PICTURE: usize = 4;
+/// How many columns become one after each of them but the last.
+pub const ACROSS: [usize; PICTURE - 1] = [2, 1, 1];
 
+#[derive(Clone)]
 pub struct Network {
-    picture: Vec<Convolution>,
+    pub picture: Vec<Convolution>,
     /// Those that then look along the line, further and further.
-    line: Vec<Convolution>,
-    last: Convolution,
+    pub line: Vec<Convolution>,
+    pub last: Convolution,
 }
 
 impl Network {
@@ -146,12 +168,42 @@ impl Network {
         (fits && same && layers.first()?.inputs == inputs && last.outputs == classes).then_some(Network { picture: layers, line, last })
     }
 
+    /// What `load` reads: a little less exact, as a weight has 8 bits there.
+    pub fn save(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.layers().for_each(|layer| layer.save(&mut out));
+        out
+    }
+
+    pub fn layers(&self) -> impl Iterator<Item = &Convolution> {
+        self.picture.iter().chain(&self.line).chain([&self.last])
+    }
+
+    pub fn layers_mut(&mut self) -> impl Iterator<Item = &mut Convolution> {
+        self.picture.iter_mut().chain(&mut self.line).chain([&mut self.last])
+    }
+
+    /// Go so much of the way back to `other`, a network of the same shape: 0 is
+    /// not at all.
+    pub fn go_back(&mut self, other: &Network, part: f32) {
+        let mix = |numbers: &mut [f32], others: &[f32]| numbers.iter_mut().zip(others).for_each(|(a, b)| *a += part * (b - *a));
+        for (layer, other) in self.layers_mut().zip(other.layers()) {
+            mix(&mut layer.weights, &other.weights);
+            mix(&mut layer.bias, &other.bias);
+        }
+    }
+
     /// For each half of the picture's width, how likely each class is: rows
     /// are the classes, as logarithms up to a constant. Wide pictures are read
     /// in parts, all at once.
     pub fn run(&self, picture: &Grid) -> Grid {
+        self.run_on(cores(), picture)
+    }
+
+    /// The same, with no more than `threads` threads.
+    pub fn run_on(&self, threads: usize, picture: &Grid) -> Grid {
         let starts: Vec<usize> = (0..picture.width).step_by(AT_ONCE).collect();
-        let parts = in_parallel(&starts, |start| {
+        let parts = in_parallel_on(threads, &starts, |start| {
             let (left, right) = (start.saturating_sub(AROUND), (start + AT_ONCE + AROUND).min(picture.width));
             (*start, left, self.run_part(picture.columns(left..right)))
         });
@@ -171,7 +223,7 @@ impl Network {
             let lowest = i + 1 == PICTURE;
             x = layer.run(&x, !lowest, 1).relu();
             if !lowest {
-                x = x.shrink(if i == 0 { 2 } else { 1 });
+                x = x.shrink(ACROSS[i]);
             }
         }
         // Now one row high.
@@ -194,6 +246,42 @@ mod tests {
         let layer = Convolution { outputs: 1, inputs: 1, height: 1, width: 3, bias: vec![0.5], weights: vec![1.0, 10.0, 100.0] };
         assert_eq!(layer.run(&input, true, 1).data, [100.5, 10.5, 1.5, 200.5, 20.5]);
         assert_eq!(layer.run(&input, true, 4).data, [200.5, 10.5, 0.5, 0.5, 20.5]);
+    }
+
+    #[test]
+    fn with_or_without_avx2_the_numbers_are_the_same() {
+        let network = Network::load(super::super::MODEL, 5, super::super::symbols::CLASSES).unwrap();
+        let mut picture = Grid::new(5, 40, 53);
+        picture.data.iter_mut().enumerate().for_each(|(i, ink)| *ink = (i * i % 97) as f32 / 97.0);
+        let layer = &network.picture[0];
+        assert_eq!(layer.run(&picture, true, 1).data, layer.run_here(&picture, true, 1).data);
+        let mut line = Grid::new(network.line[3].inputs, 1, 53);
+        line.data.iter_mut().enumerate().for_each(|(i, v)| *v = (i * i % 89) as f32 / 89.0);
+        assert_eq!(network.line[3].run(&line, true, 8).data, network.line[3].run_here(&line, true, 8).data);
+    }
+
+    #[test]
+    fn a_saved_model_is_the_same_again() {
+        let load = |bytes: &[u8]| Network::load(bytes, 5, super::super::symbols::CLASSES).unwrap();
+        let network = load(super::super::MODEL);
+        let saved = network.save();
+        assert_eq!(saved.len(), super::super::MODEL.len());
+        for (before, after) in network.layers().zip(load(&saved).layers()) {
+            assert_eq!(before.bias, after.bias);
+            let most = before.weights.iter().fold(0.0f32, |most, w| most.max(w.abs()));
+            assert!(before.weights.iter().zip(&after.weights).all(|(a, b)| (a - b).abs() <= most / 127.0));
+        }
+    }
+
+    #[test]
+    fn a_network_goes_back_to_another() {
+        let before = Network::load(super::super::MODEL, 5, super::super::symbols::CLASSES).unwrap();
+        let mut after = before.clone();
+        after.layers_mut().for_each(|layer| layer.weights.iter_mut().chain(&mut layer.bias).for_each(|number| *number += 1.0));
+        after.go_back(&before, 0.25);
+        for (a, b) in after.layers().zip(before.layers()) {
+            assert!(a.weights.iter().chain(&a.bias).zip(b.weights.iter().chain(&b.bias)).all(|(a, b)| (a - b - 0.75).abs() < 1e-3));
+        }
     }
 
     #[test]

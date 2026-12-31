@@ -30,7 +30,7 @@ Item {
     Kirigami.PromptDialog {
         id: forgetDialog
         title: i18n("Forget learned words")
-        subtitle: i18n("Clear the words PKBoard learned from your typing, which ones follow which, and which swipes you corrected? Suggestions and swipes go back to the built-in dictionary. The words you added yourself stay: hold one in the strip to remove it.")
+        subtitle: i18n("Clear the words PKBoard learned from your typing, which ones follow which, and which swipes you corrected? Suggestions and swipes go back to the built-in dictionary. The words you added yourself stay: hold one in the strip to remove it. So does your handwriting practice, which is on the Gestures tab.")
         standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
         onAccepted: kcm.forgetLearned()
     }

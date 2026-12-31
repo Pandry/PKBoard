@@ -53,9 +53,9 @@ pub(super) struct Speech {
 
 impl App {
     /// Never where a password may be asked for, nor for someone who hasn't
-    /// logged in.
+    /// logged in. In the practice nothing is typed.
     pub(super) fn voice_allowed(&self) -> bool {
-        self.config.voice && !self.typing.is_password() && !self.session_locked && !self.locked() && !crate::config::greeter()
+        self.config.voice && !self.typing.is_password() && !self.nobody_is_here() && !self.practising()
     }
 
     /// The languages to listen for, that of the active layout first: a short
@@ -357,6 +357,15 @@ impl App {
         self.speech.link = None;
         self.speech.waiting.clear();
         self.speech.dictation.cancel(Instant::now());
+    }
+
+    /// The same without a message about it: the user chose something else.
+    pub(super) fn drop_speech_quietly(&mut self) {
+        let was_active = self.speech.dictation.is_active();
+        self.drop_speech();
+        if was_active {
+            self.speech.dictation.dismiss();
+        }
     }
 
     /// Stop listening, and type what was said.

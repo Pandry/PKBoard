@@ -3,6 +3,7 @@
 //! uinput otherwise.
 
 mod pen_input;
+mod practising;
 mod voice;
 mod waves;
 mod wide_drag;
@@ -72,6 +73,7 @@ use wide_drag::{Board, WideDrag};
 use crate::config::{Config, ModifierTap, data_dir};
 use crate::discretion::Discretion;
 use crate::feedback::Feedback;
+use crate::handwriting::practice::{self, Step};
 use crate::handwriting::{self, ink::Ink, press};
 use crate::icons::Icons;
 use crate::keymap::SystemKeymap;
@@ -304,6 +306,9 @@ struct Hold {
     token: RegistrationToken,
     row: usize,
     index: usize,
+    /// The key that is there, if it is one in the rows. The rows may be others
+    /// by the time this fires or ends.
+    key: Option<Key>,
     kind: HoldKind,
 }
 
@@ -542,6 +547,7 @@ pub struct App {
     swipe: Option<Swipe>,
     /// The words being written by hand.
     writing: writing::Writing,
+    practising: practising::Practising,
     /// What is being said.
     speech: voice::Speech,
     /// The layout switcher the move grip's hold opened.
@@ -1175,6 +1181,7 @@ pub fn run(mode: Mode) -> End {
         popup: None,
         swipe: None,
         writing: writing::Writing::default(),
+        practising: practising::Practising::default(),
         speech: voice::Speech::default(),
         mode_menu: None,
         language_menu: None,
@@ -1433,6 +1440,10 @@ impl App {
                 }
                 self.update_suggestions();
             }
+            Msg::Practise => self.start_practice(),
+            Msg::DeletePractice => self.delete_practice(),
+            Msg::PracticeChecked { check, unlikely } => self.practice_checked(check, unlikely),
+            Msg::HandwritingLearned { id, outcome } => self.handwriting_learned(id, outcome),
             Msg::SystemDark(dark) => {
                 self.system_dark = dark;
                 self.dirty = true;
@@ -1552,6 +1563,10 @@ impl App {
                 self.config.pen_typing = saved.pen_typing;
                 self.config.handwriting = saved.handwriting;
                 self.config.handwriting_pause_ms = saved.handwriting_pause_ms;
+                if self.config.handwriting_learned != saved.handwriting_learned {
+                    self.config.handwriting_learned = saved.handwriting_learned;
+                    self.writing.reader = None;
+                }
                 self.config.voice = saved.voice;
                 self.config.voice_engine = saved.voice_engine;
                 self.config.voice_silence_s = saved.voice_silence_s;
@@ -1597,7 +1612,7 @@ impl App {
                 }
                 self.panes.clear();
                 // The emoji and handwriting panes aren't presets: leave them up.
-                if self.pane_name != "emoji" && self.pane_name != handwriting::PANE {
+                if self.pane_name != "emoji" && !handwriting::is_pane(&self.pane_name) {
                     self.pane_name = self.preset_pane();
                 }
                 self.refresh_rows();
@@ -1914,11 +1929,25 @@ impl App {
     /// must not end up in the lock screen's password field. That is so even if
     /// the keyboard can't show there.
     fn drop_input_underway(&mut self) {
+        self.cancel_presses();
+        self.drop_writing();
+        self.drop_speech();
+        if self.practising() {
+            self.close_practice();
+        }
+    }
+
+    /// End every press, with nothing coming of it.
+    fn cancel_presses(&mut self) {
         self.touch_cancel();
         self.pen_cancel();
         self.pointer_cancel();
-        self.drop_writing();
-        self.drop_speech();
+    }
+
+    /// The session is locked, wherever this keyboard shows, or nobody has
+    /// logged in yet.
+    fn nobody_is_here(&self) -> bool {
+        self.session_locked || self.locked() || crate::config::greeter()
     }
 
     /// The screen locked: hide the floating keyboard and offer the keyboard
@@ -2955,13 +2984,6 @@ impl App {
         (out, typed)
     }
 
-    /// The text the key typed, for an alternates popup to take back.
-    fn perform_key(&mut self, row: usize, index: usize, right_click: bool) -> Option<String> {
-        let (out, typed) = self.compute_key(row, index, right_click);
-        self.send(out);
-        typed
-    }
-
     /// The literal text a `Text` key types, so callers can hand it to
     /// `alternates` without holding a borrow on the rows.
     fn text_of(key: &Key) -> Option<String> {
@@ -3243,7 +3265,7 @@ impl App {
     /// or the pane the focused field's kind asks for, when adaptive
     /// layouts are on.
     fn sync_layout(&mut self) {
-        if self.pane_name == handwriting::PANE && !self.handwriting_allowed() {
+        if handwriting::is_pane(&self.pane_name) && !self.handwriting_allowed() {
             self.pane_name = self.preset_pane();
             self.typing.set_symbols(false);
             self.drop_writing();
@@ -3267,6 +3289,9 @@ impl App {
         self.end_drag();
         self.pane_active = want;
         self.drop_ink();
+        if self.pane_active.as_deref() != Some(practice::PANE) {
+            self.end_practice();
+        }
         self.mount_layout();
     }
 
@@ -3288,8 +3313,8 @@ impl App {
                     // Row 0 is always the function-row slot — empty when
                     // it's off, since `targets` skips index 0 either way.
                     // The numpad family ignores the media/F row
-                    // ("number intent").
-                    if self.config.function_row && !name.starts_with("numpad") {
+                    // ("number intent"), and nothing is typed in the practice.
+                    if self.config.function_row && !name.starts_with("numpad") && name != practice::PANE {
                         rows.rows.insert(0, self.alpha.rows[0].clone());
                         rows.weights.insert(0, layout::ROW_WEIGHTS[0]);
                     } else {
@@ -3470,8 +3495,7 @@ impl App {
 
     /// A character's long press fired: open the alternates strip above it,
     /// holding the press's output back for a pick or a late tap.
-    fn open_alternates(&mut self, row: usize, index: usize, pending: PendingPress) {
-        let key = &self.rows[row][index];
+    fn open_alternates(&mut self, row: usize, index: usize, key: &Key, pending: PendingPress) {
         let (code, text, dbg) = (key.code, Self::text_of(key), Self::log_code(key));
         let (mut items, _) = self.alternates(code, text);
         if items.is_empty() {
@@ -3565,7 +3589,8 @@ impl App {
                 app.open_word_menu(slot);
                 return TimeoutAction::Drop;
             }
-            let code = app.rows[row][index].code;
+            let Some(key) = app.hold.as_ref().and_then(|hold| hold.key.clone()) else { return TimeoutAction::Drop };
+            let code = key.code;
             // A tap-cycling modifier's hold is for two-thumb chords — no
             // long-press action (double-tap is caps now); the release still
             // taps. Leave the hold for it.
@@ -3575,13 +3600,13 @@ impl App {
             // A deferred tap with no alternates opens no popup — the hold
             // stays so the release still decides where the finger ended.
             if matches!(app.hold.as_ref().map(|hold| &hold.kind), Some(HoldKind::Popup(_)))
-                && app.alternates(code, Self::text_of(&app.rows[row][index])).0.is_empty()
+                && app.alternates(code, Self::text_of(&key)).0.is_empty()
             {
                 return TimeoutAction::Drop;
             }
             let hold = app.hold.take();
             match hold.map(|hold| hold.kind) {
-                Some(HoldKind::Popup(pending)) => app.open_alternates(row, index, pending),
+                Some(HoldKind::Popup(pending)) => app.open_alternates(row, index, &key, pending),
                 Some(HoldKind::Language) => app.open_language_menu(),
                 Some(HoldKind::Cursor) => {
                     let step = app.hits.iter().find(|(_, t)| *t == Target::Key(row, index)).map(|hit| hit.0.h * 0.6).unwrap_or(24.0) as f64;
@@ -3594,7 +3619,7 @@ impl App {
                     });
                 }
                 _ => {
-                    dlog(format!("hold timer: non-popup hold fired on {}", Self::log_code(&app.rows[row][index])));
+                    dlog(format!("hold timer: non-popup hold fired on {}", Self::log_code(&key)));
                     if app.finger.is_some() || app.pen.pressing() {
                         app.touch_cycle = Some((code, app.typing.mods().latch(code)));
                     }
@@ -3606,7 +3631,8 @@ impl App {
             TimeoutAction::Drop
         });
         if let Ok(token) = token {
-            self.hold = Some(Hold { token, row, index, kind });
+            let key = self.rows.get(row).and_then(|keys| keys.get(index)).cloned();
+            self.hold = Some(Hold { token, row, index, key, kind });
         }
     }
 
@@ -3630,16 +3656,18 @@ impl App {
 
     fn start_repeat(&mut self, row: usize, index: usize) {
         self.stop_repeat();
-        let code = self.rows[row][index].code;
+        // The key, not its place: another pane may have another key there, or none.
+        let Some(key) = self.rows.get(row).and_then(|keys| keys.get(index)).cloned() else { return };
+        let code = key.code;
         let delay = Duration::from_millis(self.config.key_repeat_delay.max(50));
         let interval = Duration::from_millis(self.config.key_repeat_interval.max(10));
         let timer = Timer::from_duration(delay);
         self.repeat = self
             .loop_handle
             .insert_source(timer, move |_, _, app: &mut App| {
-                let key = app.rows[row][index].clone();
                 if !app.key_waits_for_speech(&key) {
-                    app.perform_key(row, index, false);
+                    let (out, _) = app.compute(&key, false);
+                    app.send(out);
                 }
                 TimeoutAction::ToDuration(interval)
             })
@@ -3802,8 +3830,10 @@ impl App {
     fn strip_target_off(&self, target: Target) -> bool {
         match target {
             Target::Move | Target::Hide | Target::Resize | Target::Numpad => self.locked(),
-            Target::Settings | Target::Clipboard => self.locked() || crate::config::greeter(),
+            Target::Settings => self.locked() || crate::config::greeter(),
+            Target::Clipboard => self.locked() || crate::config::greeter() || self.practising(),
             Target::Handwriting => !self.handwriting_allowed(),
+            Target::Esc | Target::Suggestion(_) => self.practising(),
             Target::Voice => !self.voice_allowed(),
             _ => false,
         }
@@ -4064,6 +4094,8 @@ impl App {
             Kind::Resize => "resize".into(),
             Kind::Write => "write".into(),
             Kind::UndoStroke => "undo".into(),
+            Kind::Prompt => "prompt".into(),
+            Kind::Practice(step) => format!("{step:?}").to_lowercase(),
             _ => match key.code {
                 c if layout::is_shift(c) => "shift",
                 c if layout::is_ctrl(c) => "ctrl",
@@ -4485,11 +4517,28 @@ impl App {
                     let key = self.rows[r][i].clone();
                     match &key.kind {
                         Kind::Resize | Kind::Blank | Kind::Header(_) => continue,
+                        Kind::UndoStroke if !self.shows_undo() => continue,
+                        Kind::Write if !self.shows_writing_area() => continue,
                         Kind::Write => {
                             self.paint_writing(pixmap, (x, y, w, h), f, font_px, &p);
                             continue;
                         }
                         Kind::UndoStroke => (p.key_special, "↶".to_string()),
+                        Kind::Prompt => {
+                            self.paint_prompt(pixmap, (x, y, w, h), font_px);
+                            continue;
+                        }
+                        Kind::Practice(step) => {
+                            small = true;
+                            let main = *step == Step::Next;
+                            // Its label is only readable on that colour.
+                            keep_fill = main;
+                            text_color = if main { p.on_accent } else { p.text };
+                            match self.step_label(*step) {
+                                "" => continue,
+                                label => (if main { p.accent } else { p.key_special }, label.to_string()),
+                            }
+                        }
                         // A pane key types its own label — it is the glyph.
                         Kind::Text(text) => {
                             small = text.chars().count() > 1;
@@ -5505,6 +5554,10 @@ impl App {
                     self.feedback.tick();
                     return;
                 }
+                if let Kind::Practice(step) = kind {
+                    self.press_step(step);
+                    return;
+                }
                 // The "?123"/"ABC" key flips the layer on press, like Esc;
                 // a pane key jumps to its named pane.
                 if matches!(kind, Kind::Symbols | Kind::Pane(_)) {
@@ -5581,25 +5634,26 @@ impl App {
                     self.start_repeat_code(nav, vec![]);
                     return;
                 }
-                // Check before perform_key consumes one-shot modifiers.
+                // Check before compute consumes one-shot modifiers.
                 // A held Ctrl+C must not turn into a stream of plain c's.
                 let repeat = !right && !self.typing.mods().has_one_shot() && layout::REPEAT_KEYS.contains(&self.rows[r][i].code);
                 // With arrow_hold_nav, arrows defer like characters: their hold
                 // opens the nav popup (Home on ←) instead of repeating.
                 let nav = !right && self.config.arrow_hold_nav && layout::nav_key(self.rows[r][i].code).is_some();
                 self.arm_backspace_swipe(self.rows[r][i].code);
-                // compute_key's sync_layout can rebuild rows, so the code
+                // compute's sync_layout can rebuild rows, so the key
                 // is read first; the preview names `typed` because the
                 // one-shot Shift that produced it is already spent.
-                let code = self.rows[r][i].code;
-                let (out, typed) = self.compute_key(r, i, right);
+                let key = self.rows[r][i].clone();
+                let code = key.code;
+                let (out, typed) = self.compute(&key, right);
                 self.press_typed = typed.as_ref().filter(|t| !t.is_empty()).map(|t| (code, t.clone()));
                 // Any key that types text holds its output until the
                 // release: on the key commits, a hold opens the popup —
                 // or keeps waiting when there are no alternates — and a
                 // slide off escapes. The field never takes a letter back.
                 let deferred = !right && (typed.as_deref().is_some_and(|t| !t.is_empty()) || nav);
-                dlog(format!("press {}: deferred={deferred}", Self::log_code(&self.rows[r][i])));
+                dlog(format!("press {}: deferred={deferred}", Self::log_code(&key)));
                 if deferred {
                     // Tick for the press itself; the commit stays quiet.
                     self.feedback.tick();
@@ -6192,11 +6246,14 @@ impl App {
                     kde::next_layout();
                 }
                 HoldKind::Language if on_key => self.open_language_menu(),
-                _ if on_key && self.key_waits_for_speech(&self.rows[hold.row][hold.index].clone()) => {}
                 _ if on_key => {
-                    let (out, _) = self.compute_key(hold.row, hold.index, false);
-                    // A hidden space already clicked when it was pressed.
-                    if self.press_hidden { self.send_quiet(out) } else { self.send(out) }
+                    if let Some(key) = hold.key
+                        && !self.key_waits_for_speech(&key)
+                    {
+                        let (out, _) = self.compute(&key, false);
+                        // A hidden space already clicked when it was pressed.
+                        if self.press_hidden { self.send_quiet(out) } else { self.send(out) }
+                    }
                 }
                 _ => {}
             }
@@ -6352,7 +6409,7 @@ impl App {
         let Some(finger) = self.finger.take() else { return };
         let mut held = None;
         if let Some(Target::Key(r, i)) = self.pressed
-            && let Key { code, kind: Kind::Modifier(_), .. } = &self.rows[r][i]
+            && let Some(Key { code, kind: Kind::Modifier(_), .. }) = self.rows.get(r).and_then(|keys| keys.get(i))
         {
             let code = *code;
             let mods = self.typing.mods();

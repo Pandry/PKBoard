@@ -82,3 +82,11 @@ fn any_scribble_is_harmless() {
     }
     assert!(reader.read(&[]).is_none());
 }
+
+/// An empty folder of its own for a test, to be removed at its end.
+pub fn folder(name: &str) -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join(format!("pkboard-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}

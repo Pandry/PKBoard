@@ -154,6 +154,8 @@ class KdeBus:
         self.names += [self.KWIN, self.WATCHER] if kwin else []
         # The connection whose icon is in the tray, and its answers.
         self.tray, self.answers = None, queue.Queue()
+        # What it told the user: (title, text).
+        self.notices = []
         # The names of the signals it sent.
         self.signals = []
         self.connections, self.sending = [], threading.Lock()
@@ -262,6 +264,13 @@ class KdeBus:
                 missing = "NameHasNoOwner"
                 if body in map(string, self.names):
                     reply = ("s", string(OWNER))
+        elif method == "Notify":
+            _, at = unmarshal("s", body)
+            _, at = unmarshal("u", body, at)
+            _, at = unmarshal("s", body, at)
+            title, at = unmarshal("s", body, at)
+            self.notices.append((title, unmarshal("s", body, at)[0]))
+            reply = ("u", struct.pack("<I", 1))
         elif ours:
             self.calls.append(method)
             if method == "getLayout":

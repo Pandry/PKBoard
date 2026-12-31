@@ -36,7 +36,16 @@ pub fn waits(target: Target, key: Option<Key>) -> Option<Key> {
     let at_once = |kind: &Kind| {
         matches!(
             kind,
-            Kind::Write | Kind::UndoStroke | Kind::Symbols | Kind::Pane(_) | Kind::Language | Kind::Resize | Kind::Blank | Kind::Header(_)
+            Kind::Write
+                | Kind::UndoStroke
+                | Kind::Prompt
+                | Kind::Practice(_)
+                | Kind::Symbols
+                | Kind::Pane(_)
+                | Kind::Language
+                | Kind::Resize
+                | Kind::Blank
+                | Kind::Header(_)
         )
     };
     if target == Target::Esc { Some(ESC) } else { key.filter(|key| !at_once(&key.kind)) }

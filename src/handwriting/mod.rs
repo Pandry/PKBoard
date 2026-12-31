@@ -9,27 +9,42 @@
 //! belongs to the words before, and `queue` keeps what is typed in order while
 //! they are read. There is no Wayland code here, so it can be tested directly.
 //!
+//! It also learns a person's handwriting. They write lines for that
+//! (`practice`, `prompts`, `samples`), and `learning` makes a network of their
+//! own from them (`gradient`, `teach`, `others`), if it is better (`verdict`),
+//! and keeps it (`learned`). `wide` has the inner loops of all this.
+//!
 //! The network was trained by tools/handwriting/train.py on print and on
 //! cursive. How well it reads each is in tools/handwriting/README.md.
 
 mod alone;
 mod decode;
 mod dictionary;
+mod gradient;
 pub mod ink;
 mod join;
 pub mod late;
+mod learned;
+pub mod learning;
 mod line;
 pub mod marks;
 mod network;
+mod others;
 pub mod phrase;
 mod picture;
 mod pieces;
+pub mod practice;
 pub mod press;
+pub mod prompts;
 pub mod queue;
+pub mod samples;
 mod spelled;
 mod straight;
 mod symbols;
+mod teach;
 pub mod threads;
+mod verdict;
+mod wide;
 
 pub use decode::Reading;
 pub use dictionary::{Candidate, Dictionary, USE};
@@ -37,6 +52,11 @@ pub use picture::Stroke;
 
 /// The pane to write on: its layout file's name.
 pub const PANE: &str = "handwriting";
+
+/// Whether a pane is one to write on.
+pub fn is_pane(name: &str) -> bool {
+    name == PANE || name == practice::PANE
+}
 
 /// The trained network, built into the program: 1.1 MB.
 static MODEL: &[u8] = include_bytes!("../../data/handwriting.bin");

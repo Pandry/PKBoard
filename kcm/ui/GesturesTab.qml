@@ -7,10 +7,25 @@
 import QtQuick
 import QtQuick.Layouts
 
+import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
 
-ColumnLayout {
-    spacing: 0
+Item {
+    implicitWidth: column.implicitWidth
+    implicitHeight: column.implicitHeight
+
+    Kirigami.PromptDialog {
+        id: deleteDialog
+        title: i18n("Delete my handwriting practice")
+        subtitle: i18n("Delete the lines you wrote, and what PKBoard learned from them? It reads your writing as it did at first.")
+        standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
+        onAccepted: kcm.deletePractice()
+    }
+
+    ColumnLayout {
+        id: column
+        width: parent.width
+        spacing: 0
 
     FormCard.FormHeader {
         title: i18n("Gestures")
@@ -42,6 +57,26 @@ ColumnLayout {
             stepSize: 100
             value: kcm.settings.handwriting_pause_ms ?? 900
             onValueModified: kcm.set("handwriting_pause_ms", value)
+        }
+        FormCard.FormButtonDelegate {
+            text: i18n("Teach it my handwriting…")
+            description: i18n("Asks you to write about 50 lines, now or in several goes. It learns nothing before you have written 20. They stay on this computer.")
+            icon.name: "draw-freehand"
+            visible: kcm.settings.handwriting === true
+            enabled: kcm.running
+            onClicked: kcm.sendCommand("--practise")
+        }
+        FormCard.FormCheckDelegate {
+            text: i18n("Use what it learned from my handwriting")
+            description: i18n("Turn it off while somebody else writes here")
+            visible: kcm.settings.handwriting === true
+            checked: kcm.settings.handwriting_learned === true
+            onToggled: kcm.set("handwriting_learned", checked)
+        }
+        FormCard.FormButtonDelegate {
+            text: i18n("Delete my handwriting practice…")
+            icon.name: "edit-clear-history"
+            onClicked: deleteDialog.open()
         }
         FormCard.FormCheckDelegate {
             text: i18n("Slide on the spacebar to move the cursor")
@@ -103,5 +138,6 @@ ColumnLayout {
                     ? i18n("No audio player found (pw-play, paplay or aplay) — key sounds can't play on this system.")
                     : i18n("No vibration hardware or feedbackd service found — vibration has no effect on this system."))
         }
+    }
     }
 }

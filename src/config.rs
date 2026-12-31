@@ -150,6 +150,8 @@ pub struct Config {
     /// How long the pen is up before what was written is typed: long enough to
     /// go back and dot an "i", or to think of the next word.
     pub handwriting_pause_ms: u64,
+    /// Read it with what the practice taught, if that is better.
+    pub handwriting_learned: bool,
     /// The strip has a key to speak what to type. Downloads what that needs.
     pub voice: bool,
     /// What recognises the speech (see `voice::engines`).
@@ -229,6 +231,7 @@ impl Default for Config {
             pen_typing: true,
             handwriting: false,
             handwriting_pause_ms: 900,
+            handwriting_learned: true,
             voice: false,
             voice_engine: "tinyasr".into(),
             voice_silence_s: 10,
@@ -376,6 +379,7 @@ impl Config {
                 "swipe_typing" => config.swipe_typing = value == "true",
                 "pen_typing" => config.pen_typing = value == "true",
                 "handwriting" => config.handwriting = value == "true",
+                "handwriting_learned" => config.handwriting_learned = value == "true",
                 "voice" => config.voice = value == "true",
                 "voice_engine" => config.voice_engine = value.to_string(),
                 "voice_silence_s" => config.voice_silence_s = value.parse().unwrap_or(config.voice_silence_s).clamp(3, 60),
@@ -412,7 +416,7 @@ impl Config {
         let _ = fs::create_dir_all(config_dir());
         let text = format!(
             "x = {}\ny = {}\nwidth = {}\ndock_width = {}\ndock_x = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nlearning = {}\nlanguages = {}\nhide_password_keys = {}\nfunction_row = {}\nauto_show = {}\nauto_show_tablet_only = {}\nswitched_on = {}\ntheme = {}\naccent = {}\nstart_visible = {}\nmodifier_tap = {}\nhold_alternates = {}\nsymbol_hints = {}\nsymbols_enabled = {}\nkey_preview = {}\narrow_hold_nav = {}\nsymbols_preset = {}\nauto_caps = {}\ndouble_space_period = {}\npunct_hold = {}
-altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nswipe_typing = {}\npen_typing = {}\nhandwriting = {}\nhandwriting_pause_ms = {}\nvoice = {}\nvoice_engine = {}\nvoice_silence_s = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nsplit_inset = {}\nsplit_lift = {}\nmode = {}\ndock_layout = {}\n",
+altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval = {}\nbackspace_swipe = {}\nswipe_typing = {}\npen_typing = {}\nhandwriting = {}\nhandwriting_pause_ms = {}\nhandwriting_learned = {}\nvoice = {}\nvoice_engine = {}\nvoice_silence_s = {}\nkey_sound = {}\nkey_sound_volume = {}\nkey_vibrate = {}\nkey_vibrate_ms = {}\ntap_modifiers = {}\ncaps_double_tap_ms = {}\nswipe_deadzone = {}\nbackspace_swipe_distance = {}\nspacebar_accel = {}\nspacebar_accel_level = {}\nfunction_row_mode = {}\nfunction_row_keys = {}\nadaptive_layouts = {}\nsplit = {}\nsplit_gap = {}\nsplit_inset = {}\nsplit_lift = {}\nmode = {}\ndock_layout = {}\n",
             self.x,
             self.y,
             self.width,
@@ -450,6 +454,7 @@ altcodes = {}\nspacebar_cursor = {}\nkey_repeat_delay = {}\nkey_repeat_interval 
             self.pen_typing,
             self.handwriting,
             self.handwriting_pause_ms,
+            self.handwriting_learned,
             self.voice,
             self.voice_engine,
             self.voice_silence_s,
