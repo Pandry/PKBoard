@@ -9,6 +9,7 @@ use wayland_protocols::wp::input_method::zv1::client::zwp_input_method_context_v
 use crate::keymap::{self, SystemKeymap};
 use crate::keys::Keys;
 use crate::layout;
+use crate::sentences;
 use crate::typing::Output;
 
 // zwp_text_input_v1 content purpose / hints
@@ -714,11 +715,11 @@ impl Focus {
     fn begins_sentence(&self, finished: &[&str], typing: &str) -> bool {
         let words = finished.iter().chain(Some(&typing).filter(|word| !word.is_empty())).copied().collect::<Vec<_>>().join(" ");
         if words.is_empty() {
-            return self.expected_before().is_some_and(|text| starts_sentence(&text));
+            return self.expected_before().is_some_and(|text| sentences::starts_after(&text));
         }
         let Some(text) = self.with_unanswered() else { return false };
         let text = if typing.is_empty() { text.strip_suffix(' ').unwrap_or(&text) } else { &text };
-        text.strip_suffix(words.as_str()).is_some_and(starts_sentence)
+        text.strip_suffix(words.as_str()).is_some_and(sentences::starts_after)
     }
 
     /// See `Sink::before_word`.
@@ -736,29 +737,6 @@ impl Focus {
     fn before_cursor(&self) -> Option<&str> {
         self.text.as_deref().and_then(|t| t.get(..self.cursor))
     }
-}
-
-/// Whether a sentence starts after `before`: it is empty, ends in a newline,
-/// or ends in a sentence mark and a space.
-pub fn starts_sentence(before: &str) -> bool {
-    let marked = |text: &str| text.ends_with(['.', '!', '?']) && !ends_in_abbreviation(text);
-    before.is_empty() || before.ends_with('\n') || before.strip_suffix(' ').is_some_and(marked)
-}
-
-/// What is written with a dot in the middle of a sentence, in English and
-/// Italian. Not those that are words too, such as "no.", or that end a
-/// sentence as often, such as "p.m.". One list for all languages: sentences
-/// mix them.
-const ABBREVIATIONS: [&str; 22] = [
-    "approx.", "cf.", "dr.", "e.g.", "etc.", "i.e.", "mr.", "mrs.", "ms.", "prof.", "vs.", // English
-    "avv.", "dott.", "ecc.", "egr.", "es.", "ing.", "p.es.", "pag.", "sig.", "spett.", "tel.",
-];
-
-/// Whether the dot at the end of `text` belongs to its last word.
-pub fn ends_in_abbreviation(text: &str) -> bool {
-    let word = text.rsplit(|c: char| c.is_whitespace() || c == '\'').next().unwrap_or("");
-    // "(e.g.", "l'ing."
-    ABBREVIATIONS.contains(&word.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase().as_str())
 }
 
 /// Whether a field shows `words` (a word, or the word before it and the
@@ -819,7 +797,7 @@ impl Sink {
     /// field hasn't shown its text.
     pub fn at_sentence_start(&self) -> bool {
         let Some(text) = &self.focus.text else { return false };
-        starts_sentence(text.get(..self.focus.cursor.min(text.len())).unwrap_or(""))
+        sentences::starts_after(text.get(..self.focus.cursor.min(text.len())).unwrap_or(""))
     }
 
     /// Whether `words`, the last ones typed, are the first of a sentence: the
@@ -1045,18 +1023,6 @@ mod tests {
         assert!(ends_with_words("I'm don't ", &["don't"]));
         assert!(ends_with_words("café ", &["café"]));
         assert!(!ends_with_words("", &[""]));
-    }
-
-    #[test]
-    fn a_sentence_starts_after_a_mark_but_not_an_abbreviation() {
-        for before in ["", "so.\n", "So it is. ", "Is it? ", "No! ", "an ex. ", "nodr. ", "etc.\n", "etc? "] {
-            assert!(super::starts_sentence(before), "{before:?}");
-        }
-        for before in
-            ["so", "so.", "so, ", "e.g. ", "(E.g. ", "apples, etc. ", "Ask Dr. ", "ask\nmr. ", "pane, ecc. ", "Il Sig. ", "l'ing. "]
-        {
-            assert!(!super::starts_sentence(before), "{before:?}");
-        }
     }
 
     #[test]

@@ -261,14 +261,26 @@ def write_accent(accent, letter, rng):
     return line + (middle, top - 0.15 - high - rng.uniform(0, 0.4))
 
 
-def write_cursive(people, printed, text, rng):
+def write_after(strokes, x, ink, rng):
+    """Add `ink` to `strokes`, starting at `x`; where the next starts."""
+    left = min(s[:, 0].min() for s in ink)
+    strokes += [s + (x - left, 0) for s in ink]
+    return max(s[:, 0].max() for s in strokes) + max(0.0, rng.gauss(0.25, 0.15))
+
+
+def write_cursive(people, printed, text, rng, around=("", "")):
     """`text` joined up by one of `people`, with what they didn't write, such
-    as capitals, from one of `printed`; or one of the words they did write."""
+    as capitals, from one of `printed`; or one of the words they did write,
+    with `around` before and after it."""
     person = rng.choice(people)
     if text is None:
-        text, strokes = rng.choice(person.whole)
-        strokes, name = [s.copy() for s in strokes], text
-        return bend(strokes, rng), list(name.upper() if person.capitals else name)
+        text, word = rng.choice(person.whole)
+        name = text.upper() if person.capitals else text
+        letters, strokes, x = rng.choice(printed), [], 0.0
+        for part in (*around[0], None, *around[1]):
+            ink = [s.copy() for s in word] if part is None else letter_ink(letters, part, rng)[0]
+            x = write_after(strokes, x, ink, rng)
+        return bend(strokes, rng), [*around[0], *name, *around[1]]
     classes = [plain_class(c) for c in text]
     letters = rng.choice(printed)
     strokes, x = [], 0.0
@@ -279,7 +291,5 @@ def write_cursive(people, printed, text, rng):
         else:
             ink = [letter_ink(letters, c, rng)[0] for c in part]
         for some in ink:
-            left = min(s[:, 0].min() for s in some)
-            strokes += [s + (x - left, 0) for s in some]
-            x = max(s[:, 0].max() for s in strokes) + max(0.0, rng.gauss(0.25, 0.15))
+            x = write_after(strokes, x, some, rng)
     return bend(strokes, rng), classes

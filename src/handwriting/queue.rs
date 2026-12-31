@@ -12,8 +12,9 @@ use crate::layout::Key;
 /// Something to type in its turn.
 #[derive(Debug, PartialEq)]
 pub enum Later {
-    /// `capital`: Shift was on for the first word.
-    Words { strokes: Vec<Stroke>, capital: bool },
+    /// `capital`: Shift was on for the first word. `letter`: see
+    /// `phrase::Line`.
+    Words { strokes: Vec<Stroke>, letter: Option<f32>, capital: bool },
     /// `right`: clicked with the right button.
     Key { key: Key, right: bool },
 }
@@ -77,7 +78,7 @@ mod tests {
     use crate::layout::ESC;
 
     fn words(x: f32) -> Later {
-        Later::Words { strokes: vec![vec![(x, 0.0)]], capital: false }
+        Later::Words { strokes: vec![vec![(x, 0.0)]], letter: None, capital: false }
     }
 
     fn start(queue: &mut Queue) -> u32 {

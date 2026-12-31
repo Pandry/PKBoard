@@ -18,7 +18,7 @@ measures. Nothing goes into the repository: its last lines say what to copy.
 | Step | Script | What it does |
 | --- | --- | --- |
 | 1 | `fetch.py` | Downloads what `sources.json` lists, and refuses a file with another SHA-256 |
-| 2 | `train.py` | Makes training words as it goes, and trains. `--resume` goes on from `checkpoint.pt` |
+| 2 | `train.py` | Makes training words as it goes, and trains. `--resume` goes on from `checkpoint.pt`. Then 10,000 more steps, at a lower rate |
 | 3 | `samples.py` | Writes the sets to measure with |
 | 4 | `measure.py` | Has the program's own code read them |
 
@@ -30,9 +30,12 @@ constants in `src/handwriting/`, `personal.py` how much a network gains from one
 person's words, `compare_heights.py` ways to measure letters, and `fixtures.py`
 writes the files in `tests/`.
 
-The shipped file took 1 hour 45 minutes with the default settings (40,000 steps
-of 48 words, seed 1, 16 threads) on an AMD Ryzen AI Max+ 395 that others used
-too. From a fresh clone, fresh downloads and a fresh Python environment, the
+The shipped file is that of 40,000 steps with few signs next to words (as the
+scripts were in commit 03f6893: 1 hour 45 minutes, 48 words a step, seed 1, 16
+threads), and then 10,000 with 30% of the words in punctuation (`--start
+weights.pt --rate 1e-3 --seed 2 --threads 18 --workers 6`: 25 minutes), on an AMD Ryzen AI Max+ 395 that others used
+too. `rebuild.sh` has the punctuation in both; that whole run wasn't tried. From a
+fresh clone, fresh downloads and a fresh Python environment, the
 same settings gave the same weights there, bit for bit, for the first 10,000
 steps, which is as far as that was tried. That is not promised for another
 processor or another number of threads or workers, nor after `--resume`, which
@@ -103,6 +106,16 @@ there, or none. It has 1.1 million weights. The program finds the dictionary
 words that explain that best (`decode.rs`), and which gaps are spaces
 (`gaps.rs` and `phrase.rs`).
 
+Punctuation is read with the word it stands at, never by its place alone: the
+network sees where on the line it is. For each sign that may end a word
+(`marks.rs`), how likely the rest of the ink is that sign and nothing else is
+worked out once from the end, so each dictionary word is compared with and
+without it at no cost. What it takes to be read is `ANY` and the numbers there.
+`ANY` was tried at 0, 1, 1.5 and 3 with the sets to choose settings with: 3 reads
+9 more of 100 signs than 1 in joined-up phrases, but invents 4 more per 100
+words there. At 1.5 there were half as many again in phrases without any
+punctuation as at 1, which was taken.
+
 The last layer has 17 thousand of the weights, and what goes into it can be
 worked out once for each sample: so it can be trained on one person's writing
 in seconds.
@@ -126,23 +139,23 @@ one tap away in the strip. With one language in use; with both, all are up to ab
 | | Words | First | Offered | First network |
 | --- | --- | --- | --- | --- |
 | PluColl, English, joined up | 2413 | 91% | 96% | 20%, 33% |
-| PluColl, partly joined | 1080 | 88% | 94% | 26%, 39% |
-| PluColl, print | 1203 | 87% | 93% | 44%, 57% |
-| PluColl, the 21 words it was not trained on | 464 | 89% | 95% | 21%, 37% |
+| PluColl, partly joined | 1080 | 87% | 94% | 26%, 39% |
+| PluColl, print | 1203 | 86% | 92% | 44%, 57% |
+| PluColl, the 21 words it was not trained on | 464 | 88% | 95% | 21%, 37% |
 | ICROW, English, joined up | 1073 | 81% | 92% | 40%, 60% |
-| ICROW, English, partly joined | 681 | 76% | 90% | 36%, 57% |
-| ICROW, English, print | 274 | 86% | 96% | 60%, 83% |
-| ICROW, Italian, joined up | 376 | 91% | 98% | 31%, 56% |
-| ICROW, Italian, partly joined | 307 | 58% | 81% | 14%, 33% |
-| ICROW, Italian, print | 109 | 56% | 78% | 24%, 47% |
+| ICROW, English, partly joined | 681 | 76% | 91% | 36%, 57% |
+| ICROW, English, print | 274 | 84% | 97% | 60%, 83% |
+| ICROW, Italian, joined up | 376 | 90% | 99% | 31%, 56% |
+| ICROW, Italian, partly joined | 307 | 60% | 80% | 14%, 33% |
+| ICROW, Italian, print | 109 | 58% | 77% | 24%, 47% |
 
 ICROW is the harder test and the fairer one: other people, words and tablets.
 There are only four Italians in it, though. Joined up means that at most a fifth
 of the places between letters have the pen lifted.
 
 Words that are not in the dictionary, such as names, are read letter by letter:
-28% of PluColl's are right and 48% offered, 18% and 46% of ICROW's English ones,
-4% and 28% of its Italian ones.
+28% of PluColl's are right and 48% offered, 16% and 46% of ICROW's English ones,
+4% and 27% of its Italian ones.
 
 **Words put together** from the letters or pieces of people it was not trained
 on. These flatter: compare them with each other, not with real writing.
@@ -150,39 +163,70 @@ on. These flatter: compare them with each other, not with real writing.
 | | First | Offered | First network |
 | --- | --- | --- | --- |
 | Print, English | 95% | 99% | 91%, 96% |
-| Print, Italian | 97% | 100% | 92%, 96% |
-| Joined up, English | 78% | 89% | |
-| Joined up, Italian | 75% | 87% | |
-| Numbers | 94% | 95% | |
-| A letter on its own | 57% | 88% | |
+| Print, Italian | 97% | 99% | 92%, 96% |
+| Joined up, English | 77% | 88% | |
+| Joined up, Italian | 76% | 86% | |
+| Numbers | 96% | 96% | |
+| A letter on its own | 57% | 89% | |
 
 | Two to six words in a row | Words right | As many words as written | All right | After one tap |
 | --- | --- | --- | --- | --- |
-| Print, English | 96% | 95% | 89% | 94% |
-| Print, Italian | 96% | 97% | 88% | 93% |
-| Joined up, English | 74% | 73% | 46% | 56% |
-| Joined up, Italian | 77% | 79% | 49% | 58% |
-| With a number among them, English | 83% | 80% | 58% | 68% |
-| With a number among them, Italian | 87% | 86% | 63% | 72% |
+| Print, English | 96% | 96% | 89% | 94% |
+| Print, Italian | 96% | 97% | 87% | 94% |
+| Joined up, English | 73% | 74% | 45% | 54% |
+| Joined up, Italian | 77% | 80% | 48% | 59% |
+| With a number among them, English | 83% | 81% | 58% | 68% |
+| With a number among them, Italian | 87% | 87% | 65% | 74% |
 
-These rows were measured again, on the same samples, when the lists of next
-words in `data/` changed: joined-up phrases gained up to two and a half points, print
-stayed within half a point. The network and the other rows are as before.
-`samples.py` puts words in a row that the lists have in a row, so new samples
-differ from those in the archive, which were made from the old lists.
+`samples.py` puts words in a row that the lists of next words in `data/` have in
+a row, so new samples differ from those measured here, which are in the archive
+and were made from older lists.
 
 Half of those with a number are print, half joined up. The number itself is right
 in 83% to 91% of the print ones, 94% if it is alone.
 
-A letter on its own is often read in the wrong case, as nothing shows its size.
+| With punctuation, about 40 signs per 100 words | Signs right | Signs nobody wrote, per 100 words | Words right | All right | After one tap |
+| --- | --- | --- | --- | --- | --- |
+| Print, English | 79% | 2.8 | 95% | 58% | 78% |
+| Print, Italian | 82% | 3.1 | 95% | 60% | 80% |
+| Joined up, English | 56% | 7.8 | 73% | 19% | 36% |
+| Joined up, Italian | 59% | 8.2 | 73% | 20% | 35% |
 
-**Time** on that computer: a word takes about 30 ms, a phrase about 0.1 s and
-at most 0.4 s. With only 4 of its cores a phrase takes 0.1 to 0.2 s, and some
-up to 1.2 s. The program reads in the background, so only the words come later.
+A sign read as another one counts as one nobody wrote. In phrases without any, at
+most 0.2 are read per 100 words of print, and 1.1 (English) and 0.8 (Italian)
+joined up. In print by hand, PluColl's, it is 1.2 per 100 words that the
+dictionary has. Most signs missed in joined-up writing are in lines cut into the
+wrong words.
+
+| All right, with numbers | Print | Joined up |
+| --- | --- | --- |
+| One to three words and a number with a sign after it, "at 5." | 69% | 35% |
+| Prices, "$20" | 83% | 79% |
+| Sums of one digit, "3+5=8" | 84% | 82% |
+| Percentages | 82% | 83% |
+| Times, "12:30" | 68% | 74% |
+| Decimals, "3.50" | 70% | 58% |
+
+A single stroke on its own that is small next to the last words (`phrase.rs`) is
+a comma rather than an "l", and the strip always has a comma and a full stop for
+it. Of signs and letters on their own (`lone`), 62% are right and 83% offered. A
+letter is often read in the wrong case, or an "o" as a zero.
+
+A dot well below the line (`STRAY`) is taken for the hand. For two seconds after
+a word was typed, a dot over it, or a bar through it, is taken for one of its
+own that came late (`late.rs`). Tried with the last strokes of words and phrases
+to choose settings with, that is so for 87% of the real dots and bars, and
+wrongly for 2% of the full stops after joined-up phrases and 7% after print.
+
+**Time** on that computer: a word takes about 35 ms and a phrase 0.1 to 0.15 s,
+with 14 of its cores. With 4 of them a phrase takes about 0.2 s, but the slowest
+of 1200 joined-up ones took 2.4 s, and a slow laptop will need longer. The
+program reads in the background, so only the words come later.
 
 **One person's words**, `personal.py`: the last layer trained on 10, 25 or 50
 words of a person, measured on that person's other 160 words. Its settings were
-chosen with the 6 people for that, these are the other 6:
+chosen with the 6 people for that, these are the other 6. This was the network
+before it learned punctuation:
 
 | In the dictionary, first | Before | 10 | 25 | 50 |
 | --- | --- | --- | --- | --- |
@@ -216,10 +260,9 @@ words.
   cursive has other letter forms, and there is none in the training data.
 - Real capitals and accents inside joined-up words, and real sentences: the
   spaces measured here are made up, as no usable collection has any.
-- Punctuation and equations are trained, but the program doesn't look for them
-  yet. Taking the likeliest character everywhere gets 65% of the made-up
-  equations right, and 10% of their characters wrong: 4 is often taken for <,
-  for one. Knowing what an equation looks like should help.
+- Equations are read by their likeliest characters, and 58% of the made-up ones
+  are right: 4 is often taken for <, for one. Knowing what an equation looks
+  like should help.
 - Script fonts under free licences (Playwrite, Hershey) for more letter forms.
 - Fractions, roots and powers need another program: one that finds how signs are
   placed around each other, and data to train that with.

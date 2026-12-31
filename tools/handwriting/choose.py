@@ -19,7 +19,7 @@ import shutil
 import measure
 from samples import load
 
-USUAL = ["phrase-*-tune", "print-*-tune", "joined-*-tune", "real-tune", "letters-tune", "numbers-tune"]
+USUAL = ["phrase-*-tune", "marked-*-tune", "print-*-tune", "joined-*-tune", "real-tune", "letters-tune", "numbers-tune"]
 
 
 def copy(work):

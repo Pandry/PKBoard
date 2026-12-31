@@ -8,6 +8,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use super::gaps::{self, Piece};
+use super::marks;
+use super::threads::in_parallel;
 use super::{Reader, Reading, Stroke};
 
 /// Gaps wider than this are always between two words.
@@ -21,6 +23,15 @@ const PIECES: usize = 12;
 const SPANS: usize = 90;
 /// So many ways to read the words so far are kept to go on from.
 const WAYS: usize = 6;
+/// A dash with narrower gaps than this on both sides joins its words.
+const HYPHEN: f32 = 1.0;
+/// The network sees everything at one size, so it can't tell a full stop from
+/// a letter "o". If all there is is smaller than this, in pixels, it is one.
+const DOT: f32 = 10.0;
+/// A single stroke smaller than this may be a comma, in heights of a small
+/// letter, or in pixels if nothing was written yet to compare it with.
+const SMALL: f32 = 1.3;
+const SMALL_PIXELS: f32 = 80.0;
 
 /// The dictionaries to read with.
 pub trait Words: Sync {
@@ -71,8 +82,29 @@ struct Way {
     words: Vec<Chosen>,
 }
 
+/// What to read.
+#[derive(Clone, Copy)]
+pub struct Line<'a> {
+    pub strokes: &'a [Stroke],
+    /// How high small letters were in the last words, if there were any.
+    pub letter: Option<f32>,
+}
+
+impl<'a> Line<'a> {
+    /// The first words.
+    #[cfg(test)]
+    pub fn alone(strokes: &'a [Stroke]) -> Line<'a> {
+        Line { strokes, letter: None }
+    }
+}
+
 /// `None` if there is nothing to read. `limit` is for `others`.
-pub fn read(reader: &Reader, strokes: &[Stroke], words: &impl Words, limit: usize) -> Option<Phrase> {
+pub fn read(reader: &Reader, line: Line, words: &impl Words, limit: usize) -> Option<Phrase> {
+    let Line { strokes, letter } = line;
+    let (width, height) = size(strokes)?;
+    if width.max(height) < DOT {
+        return Some(Phrase { words: vec![".".into()], others: vec![Other { at: 0..1, text: ",".into() }] });
+    }
     let pieces = gaps::pieces(strokes);
     let spans = spans(&pieces);
     let read = |&(from, to): &(usize, usize)| {
@@ -84,7 +116,41 @@ pub fn read(reader: &Reader, strokes: &[Stroke], words: &impl Words, limit: usiz
     };
     let spans: Vec<Span> = in_parallel(&spans, read).into_iter().flatten().collect();
     let best = best_way(&pieces, &spans, words)?;
-    Some(phrase(&best, &pieces, &spans, words, limit))
+    let phrase = phrase(&best, &pieces, &spans, words, limit);
+    Some(if is_small(strokes, letter) { maybe_comma(phrase, width < height, limit) } else { phrase })
+}
+
+/// Whether it is a single stroke that may be a sign. `letter`: see `Line`.
+pub fn is_small(strokes: &[Stroke], letter: Option<f32>) -> bool {
+    let most = letter.map_or(SMALL_PIXELS, |letter| SMALL * letter);
+    strokes.len() == 1 && size(strokes).is_some_and(|(width, height)| width.max(height) < most)
+}
+
+/// What a small stroke on its own could be, `phrase` going by its shape: a
+/// comma rather than something tall and thin, and a sign in any case.
+fn maybe_comma(phrase: Phrase, upright: bool, limit: usize) -> Phrase {
+    let thin = |text: &str| text.chars().all(|c| "Iil1Jj/()'!".contains(c));
+    let read = phrase.words.join(" ");
+    let first = if upright && thin(&read) { "," } else { &read };
+    let single = phrase.others.iter().filter(|other| other.at == (0..phrase.words.len())).map(|other| other.text.as_str());
+    let mut others: Vec<&str> = Vec::new();
+    for text in [",", ".", &read].into_iter().chain(single) {
+        if text != first && !others.contains(&text) {
+            others.push(text);
+        }
+    }
+    others.truncate(limit);
+    let others = others.into_iter().map(|text| Other { at: 0..1, text: text.into() }).collect();
+    Phrase { words: vec![first.into()], others }
+}
+
+/// The width and height of it all.
+fn size(strokes: &[Stroke]) -> Option<(f32, f32)> {
+    let mut points = strokes.iter().flatten();
+    let &(x, y) = points.next()?;
+    let (left, right, top, bottom) =
+        points.fold((x, x, y, y), |(left, right, top, bottom), &(x, y)| (left.min(x), right.max(x), top.min(y), bottom.max(y)));
+    Some((right - left, bottom - top))
 }
 
 /// Every run of pieces that may be a word.
@@ -101,23 +167,6 @@ fn spans_up_to(most: usize, pieces: &[Piece]) -> Vec<(usize, usize)> {
         spans.extend((from + 1..=from + 1 + more).map(|to| (from, to)));
     }
     spans
-}
-
-/// Each takes some hundredths of a second, and there may be dozens.
-fn in_parallel<T: Sync, U: Send>(items: &[T], work: impl Fn(&T) -> U + Sync) -> Vec<U> {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(items.len());
-    if threads < 2 {
-        return items.iter().map(work).collect();
-    }
-    // In turns, as neighbours take about as long.
-    let turn = |first: usize| items.iter().skip(first).step_by(threads).map(&work).collect::<Vec<U>>();
-    let turn = &turn;
-    let mut turns: Vec<_> = std::thread::scope(|scope| {
-        let others: Vec<_> = (1..threads).map(|first| scope.spawn(move || turn(first))).collect();
-        let first = turn(0);
-        std::iter::once(first).chain(others.into_iter().filter_map(|other| other.join().ok())).map(Vec::into_iter).collect()
-    });
-    (0..items.len()).filter_map(|i| turns.get_mut(i % threads)?.next()).collect()
 }
 
 /// How likely it is that a word starts where `span` does, from the gap there.
@@ -208,7 +257,57 @@ fn phrase(way: &Way, pieces: &[Piece], spans: &[Span], words: &impl Words, limit
         others.swap(at, limit.saturating_sub(1));
     }
     others.truncate(limit);
-    Phrase { words: way.words.iter().map(|word| text(&[*word])).collect(), others }
+    let words: Vec<String> = way.words.iter().map(|word| text(&[*word])).collect();
+    let gap = |piece: usize| pieces.get(piece).map_or(f32::MAX, |piece| piece.gap);
+    let hyphen = |&(span, _): &Chosen| {
+        let span = &spans[span];
+        span.from > 0 && gap(span.from) < HYPHEN && gap(span.to) < HYPHEN
+    };
+    let hyphens: Vec<bool> = way.words.iter().zip(&words).map(|(chosen, word)| word == "-" && hyphen(chosen)).collect();
+    together(words, others, &hyphens)
+}
+
+/// Punctuation that was read on its own goes to its word, and so does what
+/// else that could be.
+fn together(words: Vec<String>, others: Vec<Other>, hyphens: &[bool]) -> Phrase {
+    // Whether there is a space before each.
+    let hyphen = |place: usize| hyphens.get(place).copied().unwrap_or(false);
+    let apart = |place: usize| !(place == 0 || hyphen(place) || hyphen(place - 1) || touch(&words[place - 1], &words[place]));
+    // Which of the final words each is in.
+    let mut last = 0;
+    let places: Vec<usize> = (0..words.len())
+        .map(|place| {
+            last += usize::from(place > 0 && apart(place));
+            last
+        })
+        .collect();
+    // The words of one final word that `takes` is true for, as one.
+    let joined = |of: usize, takes: &dyn Fn(usize) -> bool| -> String {
+        words
+            .iter()
+            .zip(&places)
+            .enumerate()
+            .filter(|(place, (_, at))| **at == of && takes(*place))
+            .map(|(_, (word, _))| word.as_str())
+            .collect()
+    };
+    let others = others
+        .into_iter()
+        .filter_map(|Other { at, text }| {
+            let (first, last) = (*places.get(at.start)?, *places.get(at.end.checked_sub(1)?)?);
+            let before = joined(first, &|place| place < at.start);
+            let after = joined(last, &|place| place >= at.end);
+            let space = if before.is_empty() || touch(&before, &text) || hyphen(at.start - 1) || hyphen(at.start) { "" } else { " " };
+            Some(Other { at: first..last + 1, text: format!("{before}{space}{text}{after}") })
+        })
+        .collect();
+    let count = words.len().min(places.last().map_or(0, |last| last + 1));
+    Phrase { words: (0..count).map(|of| joined(of, &|_| true)).collect(), others }
+}
+
+/// Whether there is no space between the two.
+fn touch(before: &str, after: &str) -> bool {
+    marks::only_closes(after) || marks::opens_next(before)
 }
 
 #[cfg(test)]
@@ -256,12 +355,12 @@ mod tests {
         let reader = Reader::new().unwrap();
         let known = Known(&["hello", "world", "the", "casa", "minimum"], &[]);
         for (words, gap) in [(&["hello", "world"][..], 2.0), (&["the", "minimum", "casa", "world"], 2.0), (&["casa"], 0.0)] {
-            assert_eq!(read(&reader, &written(words, gap), &known, 3).unwrap().words, words);
+            assert_eq!(read(&reader, Line::alone(&written(words, gap)), &known, 3).unwrap().words, words);
         }
         let ink = written(&["casa", "1984", "the"], 1.6);
-        assert_eq!(read(&reader, &ink, &known, 3).unwrap().words, ["casa", "1984", "the"]);
-        assert_eq!(read(&reader, &[], &known, 3), None);
-        assert_eq!(read(&reader, &[vec![]], &known, 3), None);
+        assert_eq!(read(&reader, Line::alone(&ink), &known, 3).unwrap().words, ["casa", "1984", "the"]);
+        assert_eq!(read(&reader, Line::alone(&[]), &known, 3), None);
+        assert_eq!(read(&reader, Line::alone(&[vec![]]), &known, 3), None);
     }
 
     #[test]
@@ -269,9 +368,56 @@ mod tests {
         let reader = Reader::new().unwrap();
         let ink = written(&["the", "casa"], 1.0);
         let apart = Known(&["the", "casa"], &[]);
-        assert_eq!(read(&reader, &ink, &apart, 3).unwrap().words, ["the", "casa"]);
+        assert_eq!(read(&reader, Line::alone(&ink), &apart, 3).unwrap().words, ["the", "casa"]);
         let together = Known(&["the", "casa", "thecasa"], &[]);
-        assert_eq!(read(&reader, &ink, &together, 3).unwrap().words, ["thecasa"]);
+        assert_eq!(read(&reader, Line::alone(&ink), &together, 3).unwrap().words, ["thecasa"]);
+    }
+
+    #[test]
+    fn a_dot_on_its_own_is_a_full_stop() {
+        let reader = Reader::new().unwrap();
+        for dot in [vec![(50.0, 90.0)], vec![(50.0, 90.0), (53.0, 92.0)]] {
+            assert_eq!(read(&reader, Line::alone(&[dot]), &Known(&["a", "i"], &[]), 3).unwrap().words, ["."]);
+        }
+    }
+
+    #[test]
+    fn a_small_stroke_on_its_own_may_be_a_comma() {
+        let reader = Reader::new().unwrap();
+        let known = Known(&["a", "i", "l", "I"], &[]);
+        // As the network sees it, an "l" and this are the same.
+        let stroke = |high: f32| vec![vec![(50.0 + high / 8.0, 90.0), (50.0 + high / 8.0, 90.0 + high / 2.0), (50.0, 90.0 + high)]];
+        let read = |high, letter| super::read(&reader, Line { strokes: &stroke(high), letter }, &known, 5).unwrap();
+        for (high, letter) in [(40.0, None), (90.0, Some(80.0))] {
+            let found = read(high, letter);
+            assert_eq!(found.words, [","]);
+            assert!(found.others.contains(&other(0..1, ".")), "{found:?}");
+        }
+        for (high, letter) in [(140.0, None), (90.0, Some(40.0))] {
+            assert_ne!(read(high, letter).words, [","]);
+        }
+        // A small letter stays, but a sign can be had.
+        let found = maybe_comma(Phrase { words: vec!["e".into()], others: vec![other(0..1, "è"), other(0..1, "c")] }, true, 4);
+        assert_eq!(found, Phrase { words: vec!["e".into()], others: [",", ".", "è", "c"].map(|text| other(0..1, text)).into() });
+        // A dash isn't upright.
+        assert_eq!(maybe_comma(Phrase { words: vec!["I".into()], others: vec![] }, false, 4).words, ["I"]);
+    }
+
+    #[test]
+    fn punctuation_goes_to_its_word() {
+        let join = |words: &str, others: &[Other], hyphens: &[bool]| {
+            let phrase = together(words.split(' ').map(str::to_string).collect(), others.to_vec(), hyphens);
+            (phrase.words.join(" "), phrase.others)
+        };
+        // A pick replaces the word with what is around it.
+        let others = [other(0..1, "Hallo"), other(2..3, "word"), other(1..2, "."), other(1..3, "now")];
+        let (words, others) = join("hello , world", &others, &[]);
+        assert_eq!(words, "hello, world");
+        assert_eq!(others, [other(0..1, "Hallo,"), other(1..2, "word"), other(0..1, "hello."), other(0..2, "hello now")]);
+        assert_eq!(join("so ( well ) ?", &[], &[]).0, "so (well)?");
+        assert_eq!(join("well - known", &[], &[false, true, false]).0, "well-known");
+        assert_eq!(join("well - known", &[], &[]).0, "well - known");
+        assert_eq!(join(". so", &[], &[]).0, ". so");
     }
 
     fn other(at: Range<usize>, text: &str) -> Other {
@@ -335,12 +481,5 @@ mod tests {
         // All of these would take too long, but every piece is in some.
         let found = spans(&many);
         assert!(found.len() <= SPANS && (0..25).all(|i| found.contains(&(i, i + 1))), "{found:?}");
-    }
-
-    #[test]
-    fn work_in_parallel_keeps_its_order() {
-        let items: Vec<usize> = (0..100).collect();
-        assert_eq!(in_parallel(&items, |i| i * 2), items.iter().map(|i| i * 2).collect::<Vec<_>>());
-        assert!(in_parallel(&[] as &[usize], |i| *i).is_empty());
     }
 }

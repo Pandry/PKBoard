@@ -14,6 +14,8 @@ same for real words: PluColl has "bangkok".
   words       for phrases: how many of their words are right
   spaces      for phrases: they are cut into as many words as were written
   phrases     all of the phrase is right, or is after one pick from the strip
+  marks       for sets with punctuation: how much of it is right, in place
+  marks nobody wrote, per 100 words
 """
 
 import argparse
@@ -91,6 +93,35 @@ def right(words, wanted):
     return row[-1]
 
 
+BEFORE, AFTER = '("', '.,:;!?)"'
+
+
+def bare(word):
+    return word.lstrip(BEFORE).rstrip(AFTER)
+
+
+def marks(wanted, words):
+    """How many marks were written, how many of those were read, and how many
+    others: each belongs to a place among the letters."""
+
+    def places(some):
+        out = collections.Counter()
+        for word in some:
+            inside = bare(word)
+            start = word.index(inside) if inside else 0
+            out.update((inside, mark, "before") for mark in word[:start])
+            out.update((inside, mark, "after") for mark in word[start + len(inside) :])
+        return out
+
+    # Next to a word that was read wrong, any place among as many words will do.
+    if len(wanted) == len(words):
+        read, wrote = (places([w[: len(w) - len(w.lstrip(BEFORE))] + str(i) + w[len(w.rstrip(AFTER)) :] for i, w in enumerate(some)]) for some in (words, wanted))
+    else:
+        read, wrote = places(words), places(wanted)
+    right = (read & wrote).total()
+    return wrote.total(), right, read.total() - right
+
+
 def judge(name, samples, readings, languages):
     """[(group, {figure: right})]"""
     known = set()
@@ -102,11 +133,13 @@ def judge(name, samples, readings, languages):
     for (text, strokes), (_, words, others) in zip(samples, readings, strict=True):
         wanted, words = same(text).split(" "), [same(word) for word in words]
         picked = [words[:start] + same(other).split(" ") + words[end:] for start, end, other in others]
-        if name.startswith("phrase"):
-            words_right = right(words, wanted) / len(wanted)
-            out.append(("all", {"words": words_right, "spaces": len(words) == len(wanted), "phrases": words == wanted, "phrases, one pick": words == wanted or wanted in picked}))
+        wrote, read, others_read = marks(wanted, words)
+        if name.startswith(("phrase", "marked", "stray")):
+            words_right = right([bare(word) for word in words], [bare(word) for word in wanted]) / len(wanted)
+            figures = {"words": words_right, "spaces": len(words) == len(wanted), "phrases": words == wanted, "phrases, one pick": words == wanted or wanted in picked}
+            out.append(("all", figures | {"marks": (read, wrote), "marks nobody wrote": (others_read, len(wanted))}))
         else:
-            figures = {"first": words == wanted, "offered": words == wanted or wanted in picked}
+            figures = {"first": words == wanted, "offered": words == wanted or wanted in picked, "marks nobody wrote": (others_read, len(wanted))}
             out.append(("all", figures))
             if whole:
                 group = "in the dictionary" if text.lower() in known else "not in it"
@@ -117,13 +150,20 @@ def judge(name, samples, readings, languages):
     return out
 
 
+def share(figure, some):
+    if isinstance(some[0], tuple):
+        right, of = map(sum, zip(*some))
+        return f"{100 * right / max(of, 1):.1f}% {figure}"
+    return f"{100 * sum(some) / len(some):.1f}% {figure}"
+
+
 def table(name, languages, samples, readings):
     groups = collections.defaultdict(list)
     for group, figures in judge(name, samples, readings, languages):
         groups[group].append(figures)
     times = sorted(took for took, *_ in readings)
     for group, all_figures in sorted(groups.items(), key=lambda g: (g[0] != "all", g[0])):
-        shares = ", ".join(f"{100 * sum(f[figure] for f in all_figures) / len(all_figures):.1f}% {figure}" for figure in all_figures[0])
+        shares = ", ".join(share(figure, [f[figure] for f in all_figures]) for figure in all_figures[0])
         took = f"  ({times[len(times) // 2]:.0f} ms, at most {times[-1]:.0f})" if group == "all" else ""
         yield f"{name:24} {languages:5} {group:28} {len(all_figures):5}: {shares}{took}"
 

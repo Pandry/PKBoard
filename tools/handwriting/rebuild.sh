@@ -11,9 +11,9 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 folder=${1:?which folder? See the top of this file}
-steps=40000 count=800 most=() run=full
+steps=40000 more=10000 count=800 most=() run=full
 if [ "${2:-}" = --quick ]; then
-    steps=300 count=100 most=(--most 50) run=quick
+    steps=300 more=100 count=100 most=(--most 50) run=quick
 fi
 mkdir -p "$folder"
 folder=$(cd "$folder" && pwd)
@@ -36,7 +36,11 @@ python="$folder/python/bin/python"
 resume=()
 if [ -e "$folder/$run/checkpoint.pt" ]; then resume=(--resume); fi
 "$python" "$here/train.py" "$folder" "$folder/$run" --steps "$steps" "${resume[@]}"
+# Then slowly once more: signs next to words are small, and learned late.
+resume=()
+if [ -e "$folder/$run-more/checkpoint.pt" ]; then resume=(--resume); fi
+"$python" "$here/train.py" "$folder" "$folder/$run-more" --start "$folder/$run/weights.pt" --steps "$more" --rate 1e-3 --seed 2 "${resume[@]}"
 "$python" "$here/samples.py" "$folder" --count "$count"
-"$python" "$here/measure.py" "$folder/sets" '*-test' --model "$folder/$run/model.bin" "${most[@]}" | tee "$folder/$run/figures.txt"
-sha256sum "$folder/$run/model.bin" "$here/../../data/handwriting.bin"
-echo "To use it: cp $folder/$run/model.bin $here/../../data/handwriting.bin, and run cargo test"
+"$python" "$here/measure.py" "$folder/sets" '*-test' --model "$folder/$run-more/model.bin" "${most[@]}" | tee "$folder/$run-more/figures.txt"
+sha256sum "$folder/$run-more/model.bin" "$here/../../data/handwriting.bin"
+echo "To use it: cp $folder/$run-more/model.bin $here/../../data/handwriting.bin, and run cargo test"

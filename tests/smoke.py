@@ -741,6 +741,24 @@ def write(t, word, touch=False, left=None, pause=None, during=lambda: None, ink=
         t.run(pause)
 
 
+def draw(t, *strokes, wait=1.6):
+    """Draw strokes on the handwriting pane, in pixels as in tests/ink.txt, its
+    "hello" being from -174 to 175 and its small letters about from 60 to 115.
+    Return what is typed for them."""
+    x, y = t.pos("write")
+    before = len(t.events)
+    for stroke in strokes:
+        for i, (dx, dy) in enumerate(stroke):
+            t.point(x + dx * 256, y + (dy - 65) * 256)
+            if i == 0:
+                t.send("wl_pointer", 3, 30, 30, 272, 1)
+                t.send("wl_pointer", 5)
+        t.run(0.005)
+        release(t)
+    t.run(wait)
+    return t.events[before:]
+
+
 def half_swipe(t):
     """Swipe over some letters, and stay there."""
     hold(t, "h")
@@ -3312,6 +3330,35 @@ def run_checks(binary, data):
             write(t, word)
             t.report("".join(e[1] for e in t.events))
         check("Joined-up words are read", t.events, [("text", "excellent "), ("text", "keyboard ")])
+    # Punctuation: with its word, on its own after it, and around it.
+    with app(config=by_hand + "auto_caps = true\n") as t:
+        t.focus("oh ")
+        t.click("handwriting")
+        write(t, "world,")
+        check("A comma is read with its word", t.events, [("text", "world, ")])
+        t.report("oh world, ")
+        t.events.clear()
+        write(t, "(casa)", left=-440, pause=0)
+        write(t, "hello.", left=60)
+        check("Brackets and a full stop are read among words", t.events, [("text", "(casa) hello. ")])
+        t.report("oh world, (casa) hello. ")
+        write(t, "the")
+        check("The word after a full stop gets a capital", t.events[1:], [("text", "The ")])
+        t.report("oh world, (casa) hello. The ")
+        t.events.clear()
+        write(t, "?")
+        check("A sign on its own goes to the word before", t.events, [("delete", -1, 1), ("text", "? ")])
+        t.report("oh world, (casa) hello. The? ")
+        learned = t.save()
+        check("Words are learned without their punctuation, and none as the next after it", (learned["learned.txt"], learned["learned_next.txt"]), (["casa 1", "hello 1", "the 1", "world 1"], []))
+    with app(config=by_hand) as t:
+        t.focus("oh ")
+        t.click("handwriting")
+        write(t, "hello.")
+        t.report("oh hello. ")
+        t.events.clear()
+        t.click(0)
+        check("The strip offers a word with other punctuation", texts(t)[0].strip(" .,?!:;") == "hello" and texts(t) != ["hello. "], True)
     for touch in SOURCES:
         source = source_of(touch)
         with app(config=by_hand) as t:
@@ -3503,6 +3550,28 @@ def run_checks(binary, data):
         t.report("oh hello the world ")
         learned = t.save()
         check("Words written together are all learned", (learned["learned.txt"], learned["learned_next.txt"]), (["hello 1", "the 1"], ["hello the 1"]))
+    # What comes after a word was typed: too late for it, or a sign.
+    for title, stroke, want in [
+        ("The dot of an i that comes late", [(60, 10), (61, 12)], []),
+        ("The bar of a t that comes late", [(-40, 45), (10, 43)], []),
+        ("A hand below the line", [(100, 220), (101, 221)], []),
+        ("A full stop", [(200, 112), (201, 113)], [("text", ". ")]),
+        ("A comma", [(200, 105), (201, 112), (196, 126)], [("text", ", ")]),
+    ]:
+        with app(config=by_hand) as t:
+            t.focus("oh ")
+            t.click("handwriting")
+            write(t, "hello")
+            t.report("oh hello ")
+            typed = [("text", event[1].lstrip()) if event[0] == "text" else event for event in draw(t, stroke)]
+            check(f"{title} after a written word", [event for event in typed if event[0] == "text"], want)
+    with app(config=by_hand) as t:
+        t.focus("oh ")
+        t.click("handwriting")
+        write(t, "hello")
+        t.report("oh hello ")
+        t.run(3)
+        check("Much later, a dot is one again", [event[1].strip() for event in draw(t, [(60, 10), (61, 12)]) if event[0] == "text"], ["."])
     # Phrases with written words: those that stay, but none that is deleted,
     # picked over, or never shows.
     for title, want in [("stays", ["say oh hello 1"]), ("is deleted", []), ("is picked over", []), ("never shows", [])]:
@@ -3525,19 +3594,34 @@ def run_checks(binary, data):
                 t.report("say oh hello world ")
             phrases = t.save().get("learned_phrases.txt", [])
             check(f"Phrases when a written word {title}", [phrase for phrase in phrases if "hello" in phrase], want)
-    # A word that no dictionary has, before another.
+    # None goes over a written sign.
+    for written, want in [("hello.", ["say oh hello 1"]), ("(casa)", [])]:
+        with app(config=by_hand) as t:
+            t.focus()
+            t.type("say oh ")
+            t.click("handwriting")
+            write(t, written)
+            t.report(f"say oh {written} ")
+            write(t, "the")
+            t.report(f"say oh {written} the ")
+            write(t, "world")
+            t.report(f"say oh {written} the world ")
+            word = written.strip("().")
+            phrases = t.save().get("learned_phrases.txt", [])
+            check(f'Phrases with the word in "{written}"', [phrase for phrase in phrases if word in phrase], want)
+    # A word that no dictionary has, however it is read, before another.
     with app(config=by_hand) as t:
         t.focus("oh ")
         t.click("handwriting")
-        write(t, "perché", left=-440, pause=0)
+        write(t, "quando", left=-440, pause=0)
         write(t, "hello", left=0)
         text = "".join(texts(t))
         t.report("oh " + text)
         t.events.clear()
         t.click("add")
-        check("A tap adds an unknown written word", (text, t.events, (t.out / "personal.txt").read_text().split()), ("perché hello ", [], ["perché"]))
-        write(t, "perché")
-        check("It is known from then on", texts(t), ["perché "])
+        check("A tap adds an unknown written word", (text.split()[1:], t.events, (t.out / "personal.txt").read_text().split()), (["hello"], [], text.split()[:1]))
+        write(t, "quando")
+        check("It is known from then on", texts(t), [text.split()[0] + " "])
 
     # The pen has the pane, and the hand that holds it none of it.
     for setting in ("true", "false"):

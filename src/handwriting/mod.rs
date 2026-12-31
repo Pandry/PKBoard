@@ -14,11 +14,14 @@
 mod decode;
 mod gaps;
 pub mod ink;
+pub mod late;
+pub mod marks;
 mod network;
 pub mod phrase;
 mod picture;
 pub mod press;
 pub mod queue;
+pub mod threads;
 
 pub use decode::{Candidate, Reading, USE};
 pub use picture::Stroke;

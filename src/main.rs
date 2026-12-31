@@ -26,6 +26,7 @@ mod phrases;
 mod plasma_keyboard;
 mod predict;
 mod render;
+mod sentences;
 mod sink;
 mod split;
 mod swipe;

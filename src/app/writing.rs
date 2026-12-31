@@ -4,13 +4,19 @@
 
 use super::*;
 use crate::handwriting::ink::{PEN_KEEPS, Tip};
+use crate::handwriting::late::Written;
 use crate::handwriting::queue::{Later, Queue};
-use crate::handwriting::{Reader, Stroke, phrase::Phrase};
+use crate::handwriting::threads::in_background;
+use crate::handwriting::{Reader, Stroke, phrase, phrase::Phrase};
 
 /// The words being written, and those being read.
 #[derive(Default)]
 pub(super) struct Writing {
     pub(super) ink: Ink,
+    /// When the first of these strokes began.
+    begun: Option<Instant>,
+    /// Where the words before were, for what comes late or on its own.
+    last: Option<Written>,
     /// Runs while the pen is up: the words are finished when it ends.
     pause: Option<RegistrationToken>,
     /// Loaded when the pane first opens.
@@ -58,6 +64,7 @@ impl App {
                 self.writing.reader = Reader::new().map(Arc::new);
             }
             self.writing.ink = Ink::default();
+            self.writing.last = None;
             self.writing.refused = false;
             self.writing.resting.clear();
             self.pane_lock = false;
@@ -89,7 +96,11 @@ impl App {
             self.finish_handwriting();
         }
         self.cancel_ink_pause();
-        self.writing.ink.start((self.pointer_pos.0 as f32, self.pointer_pos.1 as f32), tip, Instant::now());
+        let now = Instant::now();
+        if self.writing.ink.is_empty() {
+            self.writing.begun = Some(now);
+        }
+        self.writing.ink.start((self.pointer_pos.0 as f32, self.pointer_pos.1 as f32), tip, now);
     }
 
     /// The pen has the area to itself, for this long at least.
@@ -214,6 +225,7 @@ impl App {
     /// were for a field that is gone.
     pub(super) fn drop_writing(&mut self) {
         self.drop_ink();
+        self.writing.last = None;
         self.writing.queue.clear();
     }
 
@@ -224,6 +236,12 @@ impl App {
             return;
         }
         let strokes = self.writing.ink.take();
+        if let (Some(last), Some(begun)) = (&self.writing.last, self.writing.begun)
+            && last.is_late(&strokes, begun)
+        {
+            self.dirty = true;
+            return;
+        }
         self.type_handwriting(strokes);
     }
 
@@ -233,7 +251,9 @@ impl App {
         // Shift is for these, not for what is typed until they are read.
         let capital = self.typing.shift_held();
         self.typing.clear_mods();
-        self.writing.queue.push(Later::Words { strokes, capital });
+        let letter = self.writing.last.as_ref().map(Written::letter);
+        self.writing.last = Written::and_then(self.writing.last.take(), &strokes, Instant::now());
+        self.writing.queue.push(Later::Words { strokes, letter, capital });
         self.type_waiting();
     }
 
@@ -242,7 +262,7 @@ impl App {
         self.dirty = true;
         while let Some(later) = self.writing.queue.next() {
             match later {
-                Later::Words { strokes, capital } => self.start_reading(strokes, capital),
+                Later::Words { strokes, letter, capital } => self.start_reading(strokes, letter, capital),
                 Later::Key { key, right } => {
                     let (out, _) = self.compute(&key, right);
                     self.send_quiet(out);
@@ -253,7 +273,7 @@ impl App {
 
     /// Read `strokes` in the background: a line of words can take a second on
     /// a slow computer. The answer is `Msg::Written`.
-    fn start_reading(&mut self, strokes: Vec<Stroke>, capital: bool) {
+    fn start_reading(&mut self, strokes: Vec<Stroke>, letter: Option<f32>, capital: bool) {
         if !self.handwriting_allowed() {
             return;
         }
@@ -267,13 +287,14 @@ impl App {
         let read = move || {
             wait_for_test();
             let before: Vec<&str> = before.iter().map(String::as_str).collect();
-            let phrase = vocabulary.handwritten(&reader, &strokes, &typed, &before, SUGGESTION_SLOTS);
+            let line = phrase::Line { strokes: &strokes, letter };
+            let phrase = vocabulary.handwritten(&reader, line, &typed, &before, SUGGESTION_SLOTS);
             drop(vocabulary);
             let _ = tx.send(Msg::Written { id, phrase, capital });
         };
-        if std::thread::Builder::new().spawn(read).is_err() {
-            self.writing.queue.finish(id);
-        }
+        // If no thread can be had, the keyboard waits for the words. That is
+        // better than losing them.
+        in_background(read);
     }
 
     /// `strokes` were read: type the words as if they had been swiped, then

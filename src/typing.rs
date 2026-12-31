@@ -6,10 +6,12 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use crate::corrections::Guess;
+use crate::handwriting::marks;
 use crate::handwriting::{self, phrase::Other};
 use crate::keymap::{self, SystemKeymap, Typed};
 use crate::layout::{self, Action, Key, Kind};
 use crate::modifiers::Modifiers;
+use crate::{predict, sentences};
 
 /// How quickly the second space of `double_space_period` must follow. Two
 /// deliberate taps on a touch keyboard are slower than on a real one.
@@ -75,6 +77,13 @@ fn learn_next(before: &[String], word: &str) -> Vec<Output> {
 /// `before`, with `word` after it: the last two words.
 fn followed_by(mut before: Vec<String>, word: String) -> Vec<String> {
     before.push(word);
+    before.drain(..before.len().saturating_sub(2));
+    before
+}
+
+/// The same for a `marked` word, which is `word` without its punctuation.
+fn followed_by_written(before: Vec<String>, word: &str, marked: &str) -> Vec<String> {
+    let mut before = marks::followed(before, word.to_string(), marked);
     before.drain(..before.len().saturating_sub(2));
     before
 }
@@ -184,24 +193,67 @@ struct Swiped {
     by: Guess,
     /// All that was there before a pick replaced some of it.
     replaced: Vec<String>,
+    /// Words after the end of a sentence get a capital. It goes again with the
+    /// full stop, so neither `meant` nor `others` have it.
+    capitals: bool,
 }
 
 /// One of the words.
 struct Guessed {
+    /// With the punctuation around it.
     word: String,
+    /// The same without the capital that the start of a sentence gave it.
+    meant: String,
     /// The words that this one was picked over.
     wrong: Vec<String>,
 }
 
+impl Guessed {
+    fn new(word: &str) -> Self {
+        Guessed { word: word.into(), meant: word.into(), wrong: Vec::new() }
+    }
+}
+
+/// "(hello" -> "(Hello".
+fn capitalized(marked: &str) -> String {
+    let word = marks::unopened(marked);
+    format!("{}{}", &marked[..marked.len() - word.len()], predict::capitalized(word))
+}
+
 impl Swiped {
     fn new(by: Guess, words: Vec<String>, others: Vec<Other>) -> Self {
-        let words = words.into_iter().map(|word| Guessed { word, wrong: Vec::new() }).collect();
-        Swiped { words, joined: String::new(), before: Vec::new(), others, by, replaced: Vec::new() }
+        let words = words.iter().map(|word| Guessed::new(word)).collect();
+        Swiped { words, joined: String::new(), before: Vec::new(), others, by, replaced: Vec::new(), capitals: false }
     }
 
     /// The words from `place` on, as they were typed.
     fn text(&self, place: usize) -> String {
-        self.words.iter().skip(place).map(|guessed| format!("{} ", guessed.word)).collect()
+        let spaced = |word: &str| format!("{word}{}", if marks::opens_next(word) { "" } else { " " });
+        self.words.iter().skip(place).map(|guessed| spaced(&guessed.word)).collect()
+    }
+
+    /// Give the words that start a sentence a capital, and only those.
+    fn start_sentences(&mut self) {
+        if !self.capitals {
+            return;
+        }
+        let mut starts = false;
+        for guessed in &mut self.words {
+            guessed.word = if starts { capitalized(&guessed.meant) } else { guessed.meant.clone() };
+            starts = sentences::ends(&guessed.word);
+        }
+    }
+
+    /// `other` as it would be typed.
+    fn shown(&self, other: &Other) -> String {
+        let before = other.at.start.checked_sub(1).and_then(|before| self.words.get(before));
+        let starts = self.capitals && before.is_some_and(|before| sentences::ends(&before.word));
+        if starts { capitalized(&other.text) } else { other.text.clone() }
+    }
+
+    /// Which of the others the strip shows as `text`.
+    fn find(&self, text: &str) -> Option<usize> {
+        self.others.iter().position(|other| self.shown(other) == text)
     }
 
     /// All of it with `other` in its place, to compare, in lowercase.
@@ -215,7 +267,7 @@ impl Swiped {
     /// Returns where it is now, and the words that were there.
     fn swap(&mut self, other: usize) -> (Range<usize>, Vec<Guessed>) {
         let Other { at, text } = self.others.remove(other);
-        let new: Vec<Guessed> = text.split(' ').map(|word| Guessed { word: word.into(), wrong: Vec::new() }).collect();
+        let new: Vec<Guessed> = text.split(' ').map(Guessed::new).collect();
         let now = at.start..at.start + new.len();
         let was: Vec<Guessed> = self.words.splice(at.clone(), new).collect();
         // Those for the same words still fit, and those for words after them
@@ -228,23 +280,24 @@ impl Swiped {
                 other.at = other.at.start - at.end + now.end..other.at.end - at.end + now.end;
             }
         }
-        let text = was.iter().map(|guessed| guessed.word.as_str()).collect::<Vec<_>>().join(" ");
+        let text = was.iter().map(|guessed| guessed.meant.as_str()).collect::<Vec<_>>().join(" ");
         self.others.insert(0, Other { at: now.clone(), text });
         (now, was)
     }
 
-    /// One of `others` was picked. Returns what to type from its place on.
-    fn pick(&mut self, other: usize) -> String {
+    /// One of `others` was picked.
+    fn pick(&mut self, other: usize) {
         self.replaced.push(self.text(0));
         let (now, was) = self.swap(other);
         // A space more or less says nothing about any word.
-        if let ([new], Ok([old])) = (&mut self.words[now.clone()], <[Guessed; 1]>::try_from(was)) {
+        if let ([new], Ok([old])) = (&mut self.words[now], <[Guessed; 1]>::try_from(was)) {
             new.wrong = old.wrong;
-            new.wrong.push(old.word);
-            // Picked again after all.
-            new.wrong.retain(|word| *word != new.word);
+            new.wrong.push(marks::bare(&old.meant).to_string());
+            // Picked again after all, or only its punctuation or a capital was
+            // wrong.
+            let picked = marks::bare(&new.word).to_lowercase();
+            new.wrong.retain(|word| word.to_lowercase() != picked);
         }
-        self.text(now.start)
     }
 
     /// What was just deleted here can't be meant: take the best that wasn't,
@@ -268,17 +321,24 @@ impl Swiped {
         let (mut joined, by) = (self.joined, self.by);
         // What reaches back to the words before these is apart.
         let (mut learn, mut learn_after, mut previous) = (Vec::new(), Vec::new(), self.before.clone());
-        let shown = format!("{joined}{}", self.words.iter().map(|guessed| guessed.word.as_str()).collect::<Vec<_>>().join(" "));
+        let shown = self.words.iter().map(|guessed| guessed.word.as_str()).collect::<Vec<_>>().join(" ");
+        let shown = format!("{joined}{}", marks::unclosed(&shown));
         let several = self.words.len() > 1;
-        for (place, Guessed { word, wrong }) in self.words.into_iter().enumerate() {
+        for (place, Guessed { word: marked, wrong, .. }) in self.words.into_iter().enumerate() {
+            let word = marks::bare(&marked).to_string();
             let shown = std::mem::take(&mut joined) + &word;
-            for output in learn_next(&previous, &shown) {
-                let back = if let Output::LearnPhrase(_) = output { 2 } else { 1 };
-                if back > place { &mut learn_after } else { &mut learn }.push(output);
+            if marks::opens(&marked) {
+                previous.clear();
             }
-            previous = followed_by(previous, shown.clone());
-            learn.push(Output::Learn(shown.clone()));
-            learn.push(Output::Kept { by, shown, word, wrong });
+            if !word.is_empty() {
+                for output in learn_next(&previous, &shown) {
+                    let back = if let Output::LearnPhrase(_) = output { 2 } else { 1 };
+                    if back > place { &mut learn_after } else { &mut learn }.push(output);
+                }
+                learn.push(Output::Learn(shown.clone()));
+                learn.push(Output::Kept { by, shown: shown.clone(), word, wrong });
+            }
+            previous = followed_by_written(previous, &shown, &marked);
         }
         if several {
             vec![Output::Together { shown, learn, before: self.before, learn_after }]
@@ -297,11 +357,6 @@ pub enum AltKind {
     Oem,
     Ansi,
     Hex,
-}
-
-/// Punctuation that goes right after a word, without a space before it.
-fn attaches_to_word(text: &str) -> bool {
-    matches!(text, "." | "," | "!" | "?" | ";" | ":")
 }
 
 impl Typing {
@@ -341,9 +396,15 @@ impl Typing {
     /// it: several if they were written by hand together.
     pub fn finished(&self) -> Vec<(String, String)> {
         match &self.swiped {
-            Some(swiped) if swiped.words.len() > 1 => {
-                let word = |place: usize| if place == 0 { &swiped.joined } else { "" }.to_string() + &swiped.words[place].word;
-                (0..swiped.words.len()).rev().map(|place| (word(place), format!(" {}", swiped.text(place + 1)))).collect()
+            _ if self.sensitive => Vec::new(),
+            Some(swiped) if swiped.words.len() > 1 || swiped.by == Guess::Writing => {
+                let parts = swiped.words.iter().enumerate().rev().map(|(place, guessed)| {
+                    let word = marks::bare(&guessed.word);
+                    let closing = &guessed.word[marks::unclosed(&guessed.word).len()..];
+                    let joined = if place == 0 { swiped.joined.as_str() } else { "" };
+                    (format!("{joined}{word}"), format!("{closing} {}", swiped.text(place + 1)))
+                });
+                parts.filter(|(word, _)| !word.is_empty()).collect()
             }
             _ => self.previous.last().into_iter().map(|word| (word.clone(), " ".to_string())).collect(),
         }
@@ -645,7 +706,8 @@ impl Typing {
 
     /// What was just swiped or written is being deleted: go back to before it,
     /// and note it as wrong, with the words it was picked over. Of several
-    /// words, nobody knows which one was wrong, so only this very phrase is.
+    /// words, or a word and its punctuation, nobody knows which was wrong, so
+    /// only this very text is.
     fn reject_swiped(&mut self) -> Vec<Output> {
         let Some(mut swiped) = self.swiped.take() else { return Vec::new() };
         swiped.replaced.push(swiped.text(0));
@@ -654,7 +716,7 @@ impl Typing {
         self.previous = swiped.before;
         self.word = swiped.joined;
         match <[Guessed; 1]>::try_from(swiped.words) {
-            Ok([Guessed { word, wrong }]) if !self.sensitive => {
+            Ok([Guessed { word, wrong, .. }]) if !self.sensitive && marks::bare(&word) == word => {
                 wrong.into_iter().chain([word]).map(|word| Output::Deleted(swiped.by, word)).collect()
             }
             _ => Vec::new(),
@@ -666,8 +728,9 @@ impl Typing {
         let swiped = self.swiped.as_ref()?;
         let mut others: Vec<String> = Vec::new();
         for other in &swiped.others {
-            if !others.contains(&other.text) {
-                others.push(other.text.clone());
+            let text = swiped.shown(other);
+            if !others.contains(&text) {
+                others.push(text);
             }
         }
         Some(others)
@@ -677,7 +740,7 @@ impl Typing {
     /// typed.
     pub fn part_replaced(&self, other: &str) -> Option<String> {
         let swiped = self.swiped.as_ref()?;
-        let at = &swiped.others.iter().find(|found| found.text == other)?.at;
+        let at = &swiped.others.get(swiped.find(other)?)?.at;
         let part = swiped.words.get(at.clone()).filter(|part| part.len() < swiped.words.len())?;
         Some(part.iter().map(|guessed| guessed.word.as_str()).collect::<Vec<_>>().join(" "))
     }
@@ -706,13 +769,10 @@ impl Typing {
     /// are what else they could be, best first.
     fn type_words(&mut self, by: Guess, capital: bool, words: Vec<String>, others: Vec<Other>, joins: bool) -> Vec<Output> {
         let caps = self.caps();
-        let cased = |place: usize, word: String| {
-            let mut chars = word.chars();
-            match chars.next() {
-                _ if caps => word.to_uppercase(),
-                Some(first) if capital && place == 0 => first.to_uppercase().chain(chars).collect(),
-                _ => word,
-            }
+        let cased = |place: usize, word: String| match word {
+            _ if caps => word.to_uppercase(),
+            _ if place == 0 && capital => capitalized(&word),
+            _ => word,
         };
         let words: Vec<String> = words.into_iter().enumerate().map(|(place, word)| cased(place, word)).collect();
         let mut different: Vec<Other> = Vec::new();
@@ -722,15 +782,24 @@ impl Typing {
                 different.push(other);
             }
         }
-        let mut swiped = Swiped::new(by, words, different);
+        let mut swiped = Swiped { capitals: self.auto_caps && !self.is_password(), ..Swiped::new(by, words, different) };
         if self.swiped.is_some() {
             // The last try stayed.
             self.rejected.clear();
         }
         // Deleted here a moment ago.
         swiped.avoid(&self.rejected);
+        swiped.start_sentences();
         let text = swiped.text(0);
         let before = self.field_before.as_deref().map_or(self.last_char, |text| text.chars().last());
+        let closes = swiped.words.first().is_some_and(|guessed| marks::only_closes(&guessed.word));
+        if closes && std::mem::take(&mut self.auto_space) && before == Some(' ') {
+            // It goes where our space is, as when it is typed.
+            let mut out = self.flush_undo();
+            out.push(Output::Replace { delete: " ".into(), text });
+            self.typed_words(swiped);
+            return out;
+        }
         if joins {
             let mut out = self.flush_undo();
             out.push(Output::Text(text));
@@ -738,7 +807,7 @@ impl Typing {
             self.typed_words(Swiped { joined, ..swiped });
             return out;
         }
-        let joined = !self.word.is_empty() || before.is_some_and(|c| c.is_alphanumeric() || ".,!?;:)\"”".contains(c));
+        let joined = !closes && (!self.word.is_empty() || before.is_some_and(|c| c.is_alphanumeric() || ".,!?;:)\"”".contains(c)));
         // A word typed by tapping ends here, as if by a space.
         let mut out = if self.word.is_empty() { self.flush_undo() } else { self.finish_word(true, true) };
         out.push(Output::Text(format!("{}{text}", if joined { " " } else { "" })));
@@ -752,10 +821,10 @@ impl Typing {
     /// word.
     pub fn written(&mut self, words: Vec<String>, others: Vec<Other>, capital: bool, joins: bool) -> Vec<Output> {
         let last = match &self.field_before {
-            Some(text) => text.trim_end_matches(' ').chars().last().or(Some('\n')),
-            None => self.last_char,
+            Some(text) => text.trim_end_matches(' ').to_string(),
+            None => self.last_char.map_or(" ".into(), String::from),
         };
-        if matches!(last, Some('.' | '!' | '?' | '\n')) {
+        if last.is_empty() || last.ends_with('\n') || sentences::ends(&last) {
             self.sentence_start();
         }
         self.type_words(Guess::Writing, capital || self.shift_held(), words, others, joins)
@@ -764,17 +833,22 @@ impl Typing {
     /// `swiped` went out, each word with a space after it. The word before is
     /// still `previous`.
     fn typed_words(&mut self, swiped: Swiped) {
-        self.last_char = Some(' ');
-        self.last_space = swiped.words.last().and_then(|guessed| guessed.word.chars().last()).map(|c| (c, Instant::now()));
-        self.auto_space = true;
+        let last = swiped.words.last().map_or("", |guessed| &guessed.word).to_string();
+        self.auto_space = !marks::opens_next(&last);
+        self.last_char = if self.auto_space { Some(' ') } else { last.chars().last() };
+        self.last_space = last.chars().last().filter(|_| self.auto_space).map(|c| (c, Instant::now()));
         let before = std::mem::take(&mut self.previous);
         if !self.sensitive {
             let first = std::iter::once(swiped.joined.as_str()).chain(std::iter::repeat(""));
-            let words = swiped.words.iter().zip(first).map(|(guessed, joined)| format!("{joined}{}", guessed.word));
-            self.previous = words.fold(before.clone(), followed_by);
+            self.previous = swiped.words.iter().zip(first).fold(before.clone(), |before, (Guessed { word, .. }, joined)| {
+                followed_by_written(before, &format!("{joined}{}", marks::bare(word)), word)
+            });
         }
         self.swiped = Some(Swiped { before, ..swiped });
         self.clear_mods();
+        if sentences::ends(&last) {
+            self.sentence_start();
+        }
     }
 
     /// A decided piece of text commits: a double space becomes ". ", a
@@ -782,7 +856,7 @@ impl Typing {
     /// went out. The Char arm and `Text` keys share it.
     fn emit_text(&mut self, text: String, auto_space: bool, out: &mut Vec<Output>) {
         let wordy = text.chars().all(|c| c.is_alphabetic() || c == '\'');
-        let replaced = auto_space && attaches_to_word(&text);
+        let replaced = auto_space && marks::attaches(&text);
         // A second space right after a word: ". " instead.
         let double_space = text == " "
             && self.double_space
@@ -799,9 +873,10 @@ impl Typing {
                 // The char before this space: the field's own text where
                 // it can be read — it survives the backspaces and resets
                 // that clear `last_char` — which is the fallback.
-                let before = self.field_before.as_deref().and_then(|t| t.chars().last()).or(self.last_char);
-                let abbreviated = self.field_before.as_deref().is_some_and(crate::sink::ends_in_abbreviation);
-                self.cap_next |= matches!(before, Some('.' | '!' | '?')) && !abbreviated;
+                let text =
+                    self.field_before.clone().filter(|text| !text.is_empty()).or(self.last_char.map(String::from)).unwrap_or_default();
+                let before = text.chars().last();
+                self.cap_next |= sentences::ends(&text);
                 self.last_space = before.map(|c| (c, Instant::now()));
             } else {
                 // The window is for a second space right after the first —
@@ -1124,11 +1199,14 @@ impl Typing {
     /// A click on a suggestion: complete the word and add a space, or put it
     /// in place of the word just swiped.
     pub fn accept(&mut self, suggestion: &str) -> Vec<Output> {
-        if let Some(mut swiped) = self.swiped.take_if(|swiped| swiped.others.iter().any(|other| other.text == suggestion))
-            && let Some(at) = swiped.others.iter().position(|other| other.text == suggestion)
+        if let Some(mut swiped) = self.swiped.take_if(|swiped| swiped.find(suggestion).is_some())
+            && let Some(at) = swiped.find(suggestion)
         {
             let delete = swiped.text(swiped.others[at].at.start);
-            let text = swiped.pick(at);
+            let start = swiped.others[at].at.start;
+            swiped.pick(at);
+            swiped.start_sentences();
+            let text = swiped.text(start);
             self.previous = std::mem::take(&mut swiped.before);
             self.typed_words(swiped);
             return vec![Output::Replace { delete, text }];
@@ -2493,6 +2571,192 @@ mod tests {
         assert_eq!(write(&mut t, "clear shy", &others), [text("dear shy ")]);
         // The same words after others are something new.
         assert_eq!(write(&mut t, "clear shy", &others).last(), Some(&text("clear shy ")));
+    }
+
+    /// The text that `out` makes of `before`.
+    fn after(before: &str, out: &[Output]) -> String {
+        out.iter().fold(before.to_string(), |shown, output| match output {
+            Output::Text(text) => shown + text,
+            Output::Replace { delete, text } => shown.strip_suffix(delete.as_str()).unwrap().to_string() + text,
+            _ => shown,
+        })
+    }
+
+    #[test]
+    fn written_punctuation_is_spaced_like_typed() {
+        for (before, written, after_it) in [
+            ("", "hello, world.", "hello, world. "),
+            ("so ", "l'acqua, è.", "so l'acqua, è. "),
+            // Too late for the word: it goes where our space is.
+            ("so ", ".", "so. "),
+            ("so ", "?!", "so?! "),
+            ("so", ",", "so, "),
+            ("so. ", "(well)", "so. (well) "),
+            ("so ", "(", "so ("),
+            ("so (", "well)", "so (well) "),
+            ("so ", "- well", "so - well "),
+        ] {
+            let mut t = Test::new("us");
+            t.tap_mode();
+            t.typing.auto_space = before.ends_with(' ');
+            t.typing.set_field_before(Some(before.into()));
+            assert_eq!(after(before, &write(&mut t, written, &[])), after_it, "{before}|{written}");
+        }
+        // What is typed after a bracket is in it.
+        let mut t = Test::new("us");
+        write(&mut t, "(", &[]);
+        assert_eq!(t.click(KEY_DOT), [text(".")]);
+        // A space of the user's stays.
+        let mut t = Test::new("us");
+        t.typing.set_field_before(Some("so ".into()));
+        assert_eq!(after("so ", &write(&mut t, ".", &[])), "so . ");
+    }
+
+    #[test]
+    fn a_written_sentence_mark_gives_the_next_word_a_capital() {
+        let mut t = Test::new("us");
+        t.typing.set_auto_caps(true);
+        t.typing.set_field_before(Some(String::new()));
+        let others = [other(0..1, "so,"), other(1..2, "than")];
+        let shown = after("", &write(&mut t, "so. (then) no", &others));
+        assert_eq!(shown, "So. (Then) no ");
+        assert!(!t.typing.shift_active());
+        // It goes with the mark, and comes back with it.
+        let shown = after(&shown, &t.typing.accept("So,"));
+        assert_eq!(shown, "So, (then) no ");
+        let shown = after(&shown, &t.typing.accept("So."));
+        assert_eq!(shown, "So. (Then) no ");
+        // What is typed next too, where the field doesn't say.
+        t.typing.set_field_before(None);
+        write(&mut t, "yes!", &[]);
+        assert!(t.typing.shift_active());
+        t.typing.set_auto_caps(false);
+        assert_eq!(after("", &write(&mut Test::new("us"), "so. then", &[])), "so. then ");
+    }
+
+    #[test]
+    fn a_capital_goes_with_its_full_stop_wherever_it_is_shown() {
+        let mut t = Test::new("us");
+        t.typing.set_auto_caps(true);
+        t.typing.set_field_before(Some(String::new()));
+        let others = [other(0..1, "so,"), other(1..2, "than"), other(1..2, "then,")];
+        let mut shown = after("", &write(&mut t, "so. then no", &others));
+        for (pick, strip, text) in [
+            ("So,", ["So.", "than", "then,"], "So, then no "),
+            ("than", ["then", "So.", "then,"], "So, than no "),
+            ("So.", ["So,", "Then", "Then,"], "So. Than no "),
+            ("Then,", ["Than", "So,", "Then"], "So. Then, no "),
+            ("So,", ["So.", "than", "then"], "So, then, no "),
+        ] {
+            shown = after(&shown, &t.typing.accept(pick));
+            assert_eq!((shown.as_str(), t.typing.swiped_others().unwrap()), (text, strip.map(String::from).to_vec()), "{pick}");
+        }
+        // "then" was right but for its capital and its comma.
+        let [Output::Together { learn, .. }] = &t.typing.end_word(true)[..] else { panic!() };
+        let wrong =
+            learn.iter().find_map(|o| if let Output::Kept { word, wrong, .. } = o { (word == "then").then_some(wrong) } else { None });
+        assert_eq!(wrong.unwrap(), &["than"]);
+    }
+
+    #[test]
+    fn where_a_password_may_be_nothing_is_changed_or_told() {
+        let mut t = Test::new("us");
+        t.typing.set_auto_caps(true);
+        t.typing.set_field_before(Some(String::new()));
+        t.typing.set_password_screen(true);
+        assert_eq!(after("", &write(&mut t, "so. then no", &[other(0..1, "so!")])), "so. then no ");
+        assert_eq!(t.typing.accept("so!"), [Output::Replace { delete: "so. then no ".into(), text: "so! then no ".into() }]);
+        let mut t = Test::new("us");
+        write(&mut t, "so then", &[]);
+        assert_eq!(t.typing.finished().len(), 2);
+        t.typing.set_sensitive(true);
+        assert_eq!(t.typing.finished(), []);
+    }
+
+    #[test]
+    fn punctuation_is_not_learned_with_a_word() {
+        let mut t = Test::new("us");
+        write(&mut t, "(well, you know) this.", &[other(0..1, "(well"), other(1..2, "your")]);
+        assert_eq!(t.typing.previous(), None);
+        let finished = [("this", ". "), ("know", ") this. "), ("you", " know) this. "), ("well", ", you know) this. ")];
+        assert_eq!(t.typing.finished(), finished.map(|(word, after)| (word.to_string(), after.to_string())));
+        // Only its punctuation was wrong, so the word wasn't.
+        t.typing.accept("(well");
+        t.typing.accept("your");
+        let [Output::Together { shown, learn: all, .. }] = &t.typing.end_word(true)[..] else { panic!() };
+        assert_eq!(shown, "(well your know) this");
+        let pairs: Vec<_> =
+            all.iter().filter_map(|o| if let Output::LearnPair(a, b) = o { Some((a.as_str(), b.as_str())) } else { None }).collect();
+        assert_eq!(pairs, [("well", "your"), ("your", "know")]);
+        let kept: Vec<_> = all
+            .iter()
+            .filter_map(|o| if let Output::Kept { word, wrong, .. } = o { Some((word.as_str(), wrong.join(" "))) } else { None })
+            .collect();
+        assert_eq!(kept, [("well", String::new()), ("your", "you".into()), ("know", String::new()), ("this", String::new())]);
+        // Deleted: it may have been the punctuation. That isn't tried again.
+        let mut t = Test::new("us");
+        let shown = after("", &write(&mut t, "hello.", &[]));
+        t.typing.set_field_before(Some(shown));
+        assert!(!t.click(KEY_BACKSPACE).contains(&Output::Deleted(Guess::Writing, "hello".into())));
+        t.typing.set_field_before(Some(String::new()));
+        assert_eq!(after("", &write(&mut t, "hello.", &[other(0..1, "hello,")])), "hello, ");
+    }
+
+    #[test]
+    fn no_phrase_goes_over_a_written_sign() {
+        let learned = |before: &str, written: &str, pick: Option<&str>| {
+            let mut t = Test::new("us");
+            for word in before.split(' ') {
+                swipe(&mut t, H, &[word]);
+            }
+            write(&mut t, written, &[other(0..1, "she."), other(0..1, "she")]);
+            pick.map(|pick| t.typing.accept(pick));
+            // What is typed next follows from what was written, too.
+            let mut out = swipe(&mut t, H, &["next"]);
+            out.extend(t.click(KEY_A));
+            let mut held = Unconfirmed::default();
+            let all = |output: Output| {
+                held.hold(output);
+                held.confirmed(|_| true)
+            };
+            let out: Vec<Output> = out.into_iter().filter(Output::is_learning).flat_map(all).collect();
+            let shown = |output: &Output| match output {
+                Output::LearnPair(a, b) => Some(format!("{a} {b}")),
+                Output::LearnPhrase(words) => Some(words.join(" ")),
+                _ => None,
+            };
+            let mut found: Vec<String> = out.iter().filter_map(shown).collect();
+            found.sort();
+            found.join(", ")
+        };
+        assert_eq!(learned("oh so", "he", None), "he next, oh so he, so he, so he next");
+        assert_eq!(learned("oh so", "he.", None), "oh so he, so he");
+        assert_eq!(learned("oh so", "(he", None), "he next");
+        assert_eq!(learned("oh so", "he, who is", None), "is next, oh so he, so he, who is, who is next");
+        assert_eq!(learned("oh so", "- he", None), "he next");
+        // Picked over: nothing with "he", whatever its sign was.
+        assert_eq!(learned("oh so", "he.", Some("she")), "oh so she, she next, so she, so she next");
+        assert_eq!(learned("oh so", "he", Some("she.")), "oh so she, so she");
+        // Deleted: nor any with that.
+        let mut t = Test::new("us");
+        swipe(&mut t, H, &["oh"]);
+        swipe(&mut t, H, &["so"]);
+        write(&mut t, "he.", &[]);
+        t.typing.set_field_before(Some("oh so he. ".into()));
+        assert!(!t.click(KEY_BACKSPACE).iter().any(Output::is_learning));
+        assert_eq!(t.typing.before(), ["oh", "so"]);
+    }
+
+    #[test]
+    fn a_written_abbreviation_ends_no_sentence() {
+        let mut t = Test::new("us");
+        t.typing.set_auto_caps(true);
+        t.typing.set_field_before(Some("ask ".into()));
+        assert_eq!(after("", &write(&mut t, "dr. who, etc. so. then", &[])), "dr. who, etc. so. Then ");
+        write(&mut t, "dr.", &[]);
+        assert!(!t.typing.shift_active());
+        t.typing.set_field_before(Some("ask dr. ".into()));
+        assert_eq!(after("", &write(&mut t, "who", &[])), "who ");
     }
 
     #[test]

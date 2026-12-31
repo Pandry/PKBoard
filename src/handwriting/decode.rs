@@ -6,6 +6,7 @@
 //! temporal classification"). Words are compared letter by letter, and those
 //! that start alike share that work, so a whole dictionary can be compared.
 
+use super::marks;
 use super::network::Grid;
 use crate::language;
 
@@ -29,6 +30,12 @@ const UNKNOWN: f32 = -30.0;
 const LONGER: f32 = 4.0;
 /// ...or this much for a number.
 const NUMBER: f32 = -5.0;
+/// ...or for one with signs, such as "3x+5=20", "3.50" and "50%"...
+const SUM: f32 = -8.0;
+/// ...or for an address...
+const ADDRESS: f32 = -12.0;
+/// ...or for a sign on its own...
+const SIGN: f32 = -8.0;
 /// ...or this much for a letter on its own, small or capital: many look the
 /// same but for their size, which says nothing here.
 const LETTER: [f32; 2] = [-8.0, -16.0];
@@ -39,6 +46,8 @@ const HOPELESS: f32 = 1e-13;
 /// ...or, as a logarithm, this much less likely than the best word so far.
 /// Even a very common word doesn't make up for that.
 const BEHIND: f32 = 16.0;
+/// How many ways to end the likeliest word are offered besides the best.
+const OTHER_MARKS: usize = 3;
 
 /// A letter, digit or mark in either case, as an index into `Reading::likely`:
 /// the blank, 26 letters, 10 digits, "'", "-", 6 accented letters, and
@@ -77,6 +86,22 @@ fn symbol(c: char) -> Option<Symbol> {
     Some(index as Symbol)
 }
 
+/// The same for punctuation.
+fn mark(c: char) -> Option<usize> {
+    LETTERS.chars().position(|letter| letter == c).map(|class| symbol_of_class(class + 1))
+}
+
+/// `text` as the network's classes have it: it doesn't tell capitals with an
+/// accent apart, nor which accent it is.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| match symbol(c).map(usize::from) {
+            Some(s) if s >= ACCENTED => LETTERS.chars().nth(s + 25).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
 /// How likely the start of a word is to be written up to each step.
 struct Start {
     symbol: Symbol,
@@ -88,15 +113,37 @@ struct Start {
 }
 
 impl Start {
-    /// How likely it is the whole word.
-    fn end(&self) -> Option<f32> {
-        Some(self.letter.last()? + self.blank.last()?)
+    /// How likely it is the whole word, with the likeliest of `endings`, if any.
+    fn end(&self, endings: &[Ending]) -> Option<(f32, &'static str)> {
+        let alone = self.letter.last()? + self.blank.last()?;
+        let ended = endings.iter().map(|ending| (self.end_with(ending), ending.text));
+        Some(ended.fold((alone, ""), |best, other| if other.0 > best.0 { other } else { best }))
+    }
+
+    fn end_with(&self, ending: &Ending) -> f32 {
+        let here = self.letter.iter().zip(&self.blank).map(|(letter, blank)| letter + blank);
+        here.zip(&ending.after).map(|(here, after)| here * after).sum()
     }
 }
 
-/// The words found so far, each with its score and what it is joined to.
+/// Punctuation that may stand after a word.
+struct Ending {
+    text: &'static str,
+    /// How likely it is all there is after each step.
+    after: Vec<f32>,
+}
+
+/// A word, its score, and what stands before and after it.
+struct Match<'a> {
+    score: f32,
+    before: &'a str,
+    word: &'a str,
+    after: &'static str,
+}
+
+/// The words found so far.
 struct Found<'a> {
-    words: Vec<(f32, &'a str, &'a str)>,
+    words: Vec<Match<'a>>,
     best: f32,
 }
 
@@ -120,6 +167,8 @@ pub struct Reading {
     classes: Vec<[f32; CLASSES]>,
     /// The same for symbols.
     likely: Vec<[f32; SYMBOLS]>,
+    /// The punctuation there may be at the end.
+    endings: Vec<Ending>,
 }
 
 impl Reading {
@@ -148,12 +197,66 @@ impl Reading {
                 likely
             })
             .collect();
-        Reading { classes, likely }
+        let reading = Reading { classes, likely, endings: Vec::new() };
+        let endings = marks::AFTER.iter().filter_map(|&(text, prior)| reading.ending(text, prior)).collect();
+        Reading { endings, ..reading }
+    }
+
+    /// How likely `text` ends it all, if it may at all: from the last step to
+    /// the first, as nothing comes after it.
+    fn ending(&self, text: &'static str, prior: f32) -> Option<Ending> {
+        let mut before: Option<(Vec<f32>, Vec<f32>)> = None;
+        let mut last = BLANK;
+        for c in text.chars().rev() {
+            let symbol = mark(c)?;
+            let chances = self.likely.iter().rev().map(|step| (step[symbol], step[BLANK]));
+            before = Some(go_on(before.as_ref().map(|b| (&b.0[..], &b.1[..])), symbol == last, chances));
+            last = symbol;
+        }
+        let (mut after, _) = before?;
+        // Where its first mark is; what comes before that is one step earlier.
+        after.reverse();
+        after.remove(0);
+        after.iter_mut().for_each(|chance| *chance *= (prior + marks::ANY).exp());
+        after.iter().any(|chance| *chance > HOPELESS).then_some(Ending { text, after })
     }
 
     /// What was written, letter by letter.
     pub fn literal(&self) -> String {
-        self.likeliest(|c| c.is_alphanumeric() || "'-".contains(c))
+        let word = |c: char| c.is_alphanumeric() || "'-".contains(c);
+        let marked = self.likeliest(|c| word(c) || ".,:;!?()\"".contains(c));
+        let bare = marks::bare(&marked);
+        if !bare.is_empty() && bare.chars().all(word) { marked } else { self.likeliest(word) }
+    }
+
+    /// What isn't a word but a sum, a price, an address or a sign on its own.
+    fn signed(&self) -> Option<(String, f32)> {
+        let text = self.likeliest(|_| true);
+        let bare = marks::bare(&text);
+        let is_sign = |c: char| !c.is_alphanumeric() && c != '\'';
+        let digits = bare.chars().any(|c| c.is_ascii_digit());
+        // "3x+5", but not a word with a digit in it.
+        let words = bare.split(|c: char| !c.is_alphabetic()).any(|letters| letters.chars().count() > 1);
+        let used = if (1..=3).contains(&text.chars().count()) && text.chars().all(is_sign) {
+            SIGN
+        } else if digits && !words && text.chars().any(is_sign) {
+            SUM
+        } else if bare.split_once('@').is_some_and(|(name, place)| !name.is_empty() && place.contains('.')) {
+            ADDRESS
+        } else {
+            return None;
+        };
+        self.spelled(text, used)
+    }
+
+    /// A number with a sign that belongs to it, in case its digits look more
+    /// like letters: "$20", "50%", or "5." at the end of a sentence.
+    fn amount(&self) -> Option<(String, f32)> {
+        let text = self.likeliest(|c| c.is_ascii_digit() || "€$%.,:;!?".contains(c));
+        let number = text.trim_start_matches(['€', '$']).trim_end_matches(|c: char| !c.is_ascii_digit());
+        let whole = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+        let is_number = number.split_once(['.', ',', ':']).map_or(whole(number), |(before, after)| whole(before) && whole(after));
+        (is_number && text != number).then(|| self.spelled(text, NUMBER))?
     }
 
     /// The likeliest letters without a dictionary, of those `allowed`.
@@ -182,23 +285,51 @@ impl Reading {
     /// start alike come one after the other.
     pub fn words<'a>(&self, words: impl Iterator<Item = Candidate<'a>> + Clone, joining: &[&'a str], limit: usize) -> Vec<(String, f32)> {
         let mut found = Found { words: Vec::new(), best: f32::MIN };
-        self.search(Vec::new(), "", words.clone(), &mut found);
+        self.search(Vec::new(), 0.0, "", words.clone(), &mut found);
         let elided = words
+            .clone()
             .filter(|c| c.word.starts_with(|c: char| "aeiouhAEIOUH".contains(c) || !c.is_ascii()))
             .map(|c| Candidate { used: c.used - JOINED, ..c });
         for joining in joining {
             if let Some(starts) = self.starts(joining, found.hopeless()) {
-                self.search(starts, joining, elided.clone(), &mut found);
+                self.search(starts, 0.0, joining, elided.clone(), &mut found);
+            }
+        }
+        for (opening, prior) in marks::BEFORE {
+            let prior = prior + marks::ANY;
+            let start = mark(opening.chars().next().unwrap_or_default()).map(|symbol| self.next(None, symbol as Symbol));
+            if let Some(start) = start.filter(|start| start.peak * prior.exp() > found.hopeless()) {
+                self.search(vec![start], prior, opening, words.clone(), &mut found);
             }
         }
         let mut found = found.words;
-        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        found.sort_by(|a, b| b.score.total_cmp(&a.score));
         found.truncate(2 * limit);
-        let capitals = |(score, joining, word)| {
-            let (cased, word) = self.with_capitals(&format!("{joining}{word}"));
-            (word, score + cased)
-        };
-        found.into_iter().map(capitals).collect()
+        let mut out: Vec<(String, f32)> = Vec::new();
+        for (place, Match { score, before, word, after }) in found.into_iter().enumerate() {
+            // "l'" gets a capital with the word, unlike a bracket.
+            let (before, word) = if marks::bare(before).is_empty() { (before, word.to_string()) } else { ("", format!("{before}{word}")) };
+            let (cased, word) = self.with_capitals(before, &word, after);
+            if place == 0 {
+                // It may be right but for its punctuation.
+                let bare = format!("{before}{word}");
+                let used = score - self.marked(&bare, after).unwrap_or(score);
+                let others = std::iter::once("").chain(self.endings.iter().map(|ending| ending.text)).filter(|other| *other != after);
+                let mut others: Vec<(String, f32)> =
+                    others.filter_map(|other| Some((format!("{bare}{other}"), self.marked(&bare, other)? + used + cased))).collect();
+                others.sort_by(|a, b| b.1.total_cmp(&a.1));
+                others.truncate(OTHER_MARKS);
+                out.extend(others);
+            }
+            out.push((format!("{before}{word}{after}"), score + cased));
+        }
+        out
+    }
+
+    /// How likely `text` was written with `after` at its end, as a logarithm.
+    fn marked(&self, text: &str, after: &str) -> Option<f32> {
+        let prior = marks::AFTER.iter().find(|(mark, _)| *mark == after).map_or(0.0, |(_, prior)| prior + marks::ANY);
+        Some(self.written(&plain(&format!("{text}{after}")))?.ln() + prior)
     }
 
     /// The `limit` best of what `words` found in every dictionary, and of what
@@ -212,6 +343,8 @@ impl Reading {
         let unknown = self.spelled(written, UNKNOWN - LONGER * longer);
         ranked.extend(unknown.clone());
         let number = self.spelled(self.likeliest(|c| c.is_ascii_digit()), NUMBER);
+        ranked.extend(self.signed());
+        ranked.extend(self.amount());
         // But not a number that a word looks a little like.
         ranked.extend(number.filter(|(_, score)| *score > USE * NUMBER - 9.0));
         if let Some((text, _)) = &unknown
@@ -244,7 +377,15 @@ impl Reading {
     }
 
     /// Add how well each word fits, after `starts`, to `found`.
-    fn search<'a>(&self, mut starts: Vec<Start>, joining: &'a str, words: impl Iterator<Item = Candidate<'a>>, found: &mut Found<'a>) {
+    /// `extra` is for `starts` itself.
+    fn search<'a>(
+        &self,
+        mut starts: Vec<Start>,
+        extra: f32,
+        joining: &'a str,
+        words: impl Iterator<Item = Candidate<'a>>,
+        found: &mut Found<'a>,
+    ) {
         let fixed = starts.len();
         for Candidate { word, used } in words {
             // Keep what this word shares with the last one.
@@ -270,11 +411,11 @@ impl Reading {
                 starts.push(self.next(starts.last(), symbol));
             }
             if let Some(whole) = starts.last().filter(|_| starts.len() > fixed && starts.len() == fixed + word.chars().count())
-                && let Some(end) = whole.end().filter(|end| *end >= hopeless)
+                && let Some((end, after)) = whole.end(&self.endings).filter(|(end, _)| *end >= hopeless)
             {
-                let score = end.ln() + USE * used;
+                let score = end.ln() + extra + USE * used;
                 found.best = found.best.max(score);
-                found.words.push((score, joining, word));
+                found.words.push(Match { score, before: joining, word, after });
             }
         }
     }
@@ -315,24 +456,13 @@ impl Reading {
         Some((letter.last()? + blank.last()?).max(f32::MIN_POSITIVE))
     }
 
-    /// `word` with the capitals it was written with, and by how much that
-    /// makes it less likely.
-    fn with_capitals(&self, word: &str) -> (f32, String) {
+    /// `word` with the capitals it was written with, between the marks `before`
+    /// and `after`, and by how much that makes it less likely.
+    fn with_capitals(&self, before: &str, word: &str, after: &str) -> (f32, String) {
         let mut chars = word.chars();
         let capitalized: String = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
-        // The network doesn't tell capitals with an accent apart, nor which
-        // accent it is.
-        let plain = |text: &str| -> String {
-            text.chars()
-                .map(|c| match symbol(c).map(usize::from) {
-                    Some(s) if s >= ACCENTED => LETTERS.chars().nth(s + 25).unwrap_or(c),
-                    _ => c,
-                })
-                .collect()
-        };
-        let chance = |text: &str| self.written(&plain(text)).unwrap_or(f32::MIN_POSITIVE);
-        let as_is = chance(word);
-        let mut best = (as_is, word.to_string());
+        let chance = |text: &str| self.written(&plain(&format!("{before}{text}{after}"))).unwrap_or(f32::MIN_POSITIVE);
+        let mut best = (chance(word), word.to_string());
         for other in [capitalized, word.to_uppercase()] {
             let chance = chance(&other) * CAPITALS;
             if other != word && chance > best.0 {
@@ -461,5 +591,14 @@ mod tests {
         assert_eq!(words(&reading("1984", &[]), &[]), ["1984"]);
         assert_eq!(words(&reading("2O", &[(1, '0', 0.3)]), &[("casa", 9.0)]), ["20", "2O"]);
         assert!(words(&reading("", &[]), &[("casa", 9.0), ("мир", 9.0), ("", 9.0)]).is_empty());
+    }
+
+    #[test]
+    fn a_sign_stays_with_its_number() {
+        assert_eq!(words(&reading("5.", &[]), &[("s", 9.0)])[0], "5.");
+        // Digits that look a little more like letters.
+        assert_eq!(words(&reading("$2O", &[(2, '0', 0.6)]), &[])[0], "$20");
+        assert_eq!(words(&reading("l984,", &[(0, '1', 0.6)]), &[])[0], "1984,");
+        assert!(!words(&reading("so.", &[(0, '5', 0.01), (1, '0', 0.01)]), &[("so", 9.0)])[0].contains('5'));
     }
 }

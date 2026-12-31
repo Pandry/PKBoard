@@ -45,9 +45,35 @@ def equation(rng):
     return out + ("=" if rng.random() < 0.1 else "")
 
 
-def punctuated(word, rng):
-    before, after = rng.choice((("", "."), ("", ","), ("", "?"), ("", "!"), ("", ":"), ("", ";"), ("(", ")"), ('"', '"'), ("€", ""), ("$", ""), ("@", "")))
-    return before + word + after
+# What stands around a word, and how often: the smallest are the hardest.
+AROUND = {
+    (("", "."),): 28,
+    (("", ","),): 20,
+    (("", "?"), ("", "!"), ("", ":")): 7,
+    (("", ";"), ("(", ")"), ('"', '"')): 4,
+    (("(", ""), ("", ")"), ('"', ""), ("", '"'), ("", "'")): 2,
+    (("", "..."), ("(", ")."), ("(", "),"), ('"', '".'), ('"', '",'), ("", ")."), ("", '".'), ("", '."'), ("", '?"'), ("", '!"')): 1,
+    (("€", ""), ("$", ""), ("@", "")): 1,
+}
+AROUND = {around: often for some, often in AROUND.items() for around in some}
+# How often a word has any.
+PUNCTUATED = 0.3
+
+
+def around(rng):
+    """What to write before a word and after it, mostly nothing."""
+    return rng.choices(list(AROUND), list(AROUND.values()))[0] if rng.random() < PUNCTUATED else ("", "")
+
+
+def sentence(words, rng):
+    """`words` with punctuation, about as often as in letters and notes."""
+    out = []
+    for i, word in enumerate(words):
+        last = i == len(words) - 1
+        mark = rng.choices(("", ".", ",", "?", "!", ":", ";"), (10, 45, 8, 16, 12, 5, 4) if last else (70, 4, 16, 2, 2, 4, 2))[0]
+        kind = rng.random()
+        out.append("(" + word + ")" + mark if kind < 0.04 else '"' + word + '"' + mark if kind < 0.08 else word + mark)
+    return out
 
 
 class Texts:
@@ -67,10 +93,11 @@ class Texts:
             return rng.choice(SYMBOLS)
         if kind < 0.28:
             some = "abcdefghijklmnopqrstuvwxyz" * 3 + "áéíóúñàèìòù'-"
-            return cased("".join(rng.choice(some) for _ in range(rng.randint(1, 8))), rng)
+            before, after = around(rng)
+            return before + cased("".join(rng.choice(some) for _ in range(rng.randint(1, 8))), rng) + after
         words, weights = rng.choice(self.lists)
         word = rng.choices(words, weights)[0][0][:16]
         if kind < 0.34:
             word = rng.choice(["l'", "un'", "dell'", "c'", "all'", "dall'", "nell'", "d'"]) + word[:12]
-        word = cased(word, rng)
-        return punctuated(word, rng) if rng.random() < 0.06 else word
+        before, after = around(rng)
+        return before + cased(word, rng) + after

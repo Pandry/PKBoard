@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Train the network that reads handwriting.
 
-Usage: train.py FOLDER OUT [--steps N] [--threads N] [--resume]
+Usage: train.py FOLDER OUT [--steps N] [--threads N] [--resume | --start weights.pt --rate R]
 
 FOLDER is what fetch.py filled. In OUT, model.bin is what the program reads,
 and weights.pt the same in full precision; checkpoint.pt, written every 2000
 steps, is what `--resume` goes on from; log.txt has the loss, and
-settings.json all that is needed to do it again.
+settings.json all that is needed to do it again. With `--start` it goes on
+from an earlier network, to learn something more; its rate should be lower.
 """
 
 import argparse
@@ -22,7 +23,7 @@ import numpy as np
 
 import joined
 import printed
-from alphabet import CLASSES, Texts
+from alphabet import CLASSES, Texts, around
 from network import export, network
 from picture import CHANNELS, HEIGHT, render
 from screen import as_on_a_screen
@@ -53,7 +54,7 @@ class Maker:
             strokes, classes = printed.write_word(rng.choice(self.printed), self.texts.pick(rng), rng)
         else:
             text = None if kind < PRINTED + WHOLE else self.texts.pick(rng)
-            strokes, classes = joined.write_cursive(self.joined, self.printed, text, rng)
+            strokes, classes = joined.write_cursive(self.joined, self.printed, text, rng, around(rng))
         return render(as_on_a_screen(strokes, rng)), [CLASSES.index(c) + 1 for c in classes]
 
     def batches(self, rng, size):
@@ -87,6 +88,7 @@ def settings(args):
         "torch": torch.__version__,
         "processor": platform.processor() or platform.machine(),
         "scripts": {path.name: digest(path) for path in sorted(HERE.iterdir()) if path.suffix in (".py", ".json")},
+        "start": digest(args.start) if args.start else None,
         "words": {path.name: digest(path) for path in WORDS},
     }
 
@@ -103,8 +105,10 @@ def train(args):
     torch.use_deterministic_algorithms(True)
     torch.manual_seed(args.seed)
     net = network()
+    if args.start:
+        net.load_state_dict(torch.load(args.start))
     optimizer = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=0.02)
-    schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, 4e-3, args.steps, pct_start=0.15)
+    schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.rate, args.steps, pct_start=0.15)
     done, recent = 0, None
     if args.resume:
         kept = torch.load(checkpoint)
@@ -156,4 +160,6 @@ if __name__ == "__main__":
     parser.add_argument("--workers", type=int, default=5, help="processes that make words")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--start", type=pathlib.Path, help="weights to begin with")
+    parser.add_argument("--rate", type=float, default=4e-3, help="the highest rate of learning")
     sys.exit(train(parser.parse_args()))

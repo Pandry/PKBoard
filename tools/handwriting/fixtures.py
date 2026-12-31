@@ -27,6 +27,8 @@ from samples import load
 
 HERE = pathlib.Path(__file__).parent
 WORDS = ["hello", "world", "grazie", "perché", "è", "l'acqua", "Roma", "1984", "casa", "quando", "minimum", "the"]
+# With punctuation, and a seed.
+MARKED = [("world,", 2), ("(casa)", 1), ("hello.", 1), ("?", 1)]
 # Words that somebody joined up.
 CURSIVE = [("rinus", "excellent"), ("koos", "keyboard")]
 
@@ -60,6 +62,9 @@ def ink(folder):
     people = joined.read_people(folder / "data/plucoll/Plucoll-hwr-lbl", [name for name, _ in CURSIVE], [], [])
     for name, word in CURSIVE:
         show_sized(word, next(strokes for text, strokes in people[name].whole if text == word))
+    people = printed.read_ink(folder / "data/uji/ujipenchars2.txt")
+    for i, (word, seed) in enumerate(MARKED):
+        show_sized(word, printed.write_word(people[writers[i]], word, random.Random(seed))[0])
 
 
 def unclear(folder):

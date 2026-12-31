@@ -201,7 +201,7 @@ fn listed_form(word: &str, before: &str) -> String {
     let letters = word.chars().filter(|c| c.is_alphabetic()).count();
     let first = word.chars().next().is_some_and(char::is_uppercase);
     let shouted = capitals == letters && letters > ABBREVIATION;
-    let sentence = capitals == 1 && first && crate::sink::starts_sentence(before);
+    let sentence = capitals == 1 && first && crate::sentences::starts_after(before);
     if shouted || sentence { word.to_lowercase() } else { word.to_string() }
 }
 

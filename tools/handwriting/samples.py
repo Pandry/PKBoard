@@ -14,7 +14,12 @@ others, for the figures to report:
   phrase-*    two to six words in a row, print or joined, with spaces that
               nobody wrote: their width is a guess
   phrase-numbers-*                the same with a number among the words
+  marked-*                        phrases with punctuation
+  marked-numbers-*                numbers with a sign after them among words,
+                                  and prices, times and sums
+  stray-*                         phrases without, and a dot by the hand
   letters, numbers, equations     from separate characters
+  lone                            a sign on its own, or a word of one letter
 
 `--benchmark` adds icrow-*: only to measure a finished model with.
 """
@@ -31,7 +36,7 @@ import numpy as np
 
 import joined
 import printed
-from alphabet import amount, equation, read_words
+from alphabet import amount, equation, read_words, sentence
 from screen import as_on_a_screen
 
 HERE = pathlib.Path(__file__).parent
@@ -84,6 +89,34 @@ class Language:
             pairs = self.following.get(words[-1])
             words.append(rng.choices(*zip(*pairs))[0] if pairs and rng.random() < 0.85 else self.word(rng))
         return words
+
+
+def dot_of_a_hand(strokes, rng):
+    """Where a resting hand touched, below the line. A small letter is about
+    0.8 high."""
+    x = rng.uniform(min(s[:, 0].min() for s in strokes), max(s[:, 0].max() for s in strokes) + 2)
+    return np.array([(x, rng.uniform(0.8, 3))] * 2) + [(0, 0), (rng.uniform(-0.05, 0.05), 0.02)]
+
+
+# Signs that are written later than their word, and words of one letter.
+LONE = [",", ",", ".", "?", "!", ":", ";", "-", ")", "a", "e", "o", "i", "è", "I"]
+
+
+def numbers_with_signs(language, rng, i):
+    """What stands next to a number: the ends of clauses, prices, times and sums."""
+    number = str(rng.choice((rng.randrange(1, 100), rng.randint(1900, 2030))))
+    if i % 2 == 0:
+        words = language.phrase(rng)[:3]
+        place = rng.randint(1, len(words))
+        last = place == len(words)
+        return words[:place] + [number + rng.choice(".?!" if last else ",,;:")] + words[place:]
+    a, b, price = rng.randrange(1, 10), rng.randrange(1, 10), rng.randrange(1, 100)
+    return [
+        rng.choice(
+            (f"€{price}", f"${price}", f"{price}%", f"{price}{rng.choice('.,')}{rng.randrange(10, 100)}", f"{rng.randrange(1, 24)}:{rng.randrange(10, 60)}")
+            + (f"{a}+{b}={a + b}", f"{a + b}-{b}={a}")
+        )
+    ]
 
 
 def in_a_row(words, rng):
@@ -153,6 +186,39 @@ def make_sets(folder, out, count):
                 words.insert(place, number)
                 samples.append((" ".join(words), as_on_a_screen(in_a_row(ink, rng), rng)))
             save(out, f"phrase-numbers-{code}-{use}", samples)
+        rng = random.Random(f"punctuation {use}")
+        for code, language in languages.items():
+            for way in ("print", "joined"):
+                samples = []
+                for _ in range(count // 2):
+                    person, printer = rng.choice(writers), rng.choice(printers)
+                    words = sentence(language.phrase(rng), rng)
+                    write = lambda word: (printed.write_word(printer, word, rng) if way == "print" else joined.write_cursive([person], [printer], word, rng))[0]
+                    samples.append((" ".join(words), as_on_a_screen(in_a_row([write(word) for word in words], rng), rng)))
+                save(out, f"marked-{way}-{code}-{use}", samples)
+        rng = random.Random(f"stray dots {use}")
+        for code, language in languages.items():
+            samples = []
+            for _ in range(count // 2):
+                person, printer = rng.choice(writers), rng.choice(printers)
+                words = language.phrase(rng)
+                strokes = in_a_row([joined.write_cursive([person], [printer], word, rng)[0] for word in words], rng)
+                samples.append((" ".join(words), as_on_a_screen([*strokes, dot_of_a_hand(strokes, rng)], rng)))
+            save(out, f"stray-joined-{code}-{use}", samples)
+
+        rng = random.Random(f"numbers with signs {use}")
+        for code, language in languages.items():
+            for way in ("print", "joined"):
+                samples = []
+                for i in range(count // 2):
+                    person, printer = rng.choice(writers), rng.choice(printers)
+                    words = numbers_with_signs(language, rng, i)
+                    write = lambda word: (printed.write_word(printer, word, rng) if way == "print" else joined.write_cursive([person], [printer], word, rng))[0]
+                    samples.append((" ".join(words), as_on_a_screen(in_a_row([write(word) for word in words], rng), rng)))
+                save(out, f"marked-numbers-{way}-{code}-{use}", samples)
+        rng = random.Random(f"alone {use}")
+        texts = [rng.choice(LONE) for _ in range(count // 2)]
+        save(out, f"lone-{use}", [(text, as_on_a_screen(by_letters(text), rng)) for text in texts])
 
 
 def benchmark(folder, out):

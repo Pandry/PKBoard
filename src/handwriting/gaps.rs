@@ -15,6 +15,9 @@ const MARK: f32 = 0.35;
 /// A mark further than this from the middle of the line is a dot or an
 /// accent. It may be well past its letter, so it fills no gap.
 const ABOVE: f32 = 0.8;
+/// A dot whose top is further below the middle of the line than this is where
+/// a hand touched. A comma starts well above that.
+const STRAY: f32 = 1.6;
 /// The width of a gap that is as likely inside a word as between two, as far
 /// as the other gaps of the line don't say otherwise.
 const EVEN: f32 = 1.5;
@@ -115,6 +118,11 @@ impl Extent {
         self.height() < MARK
     }
 
+    /// Whether it is a dot that a hand made, not a pen.
+    pub fn is_stray(&self) -> bool {
+        self.is_mark() && self.right - self.left < MARK && self.top > STRAY
+    }
+
     /// How far it is from `other`, if they don't overlap.
     fn distance(&self, other: &Extent) -> f32 {
         (other.left - self.right).max(self.left - other.right).max(0.0)
@@ -139,6 +147,7 @@ pub fn pieces(strokes: &[Stroke]) -> Vec<Piece> {
     if letters.is_empty() {
         return if marks.is_empty() { Vec::new() } else { vec![Piece { strokes: marks.iter().map(|(i, _)| *i).collect(), gap: 0.0 }] };
     }
+    let marks: Vec<_> = marks.into_iter().filter(|(_, mark)| !mark.is_stray()).collect();
     // A dash fills the gap it is in.
     letters.extend(marks.iter().filter(|(_, mark)| mark.top.abs() < ABOVE));
     letters.sort_by(|a, b| a.1.left.total_cmp(&b.1.left));
@@ -230,6 +239,15 @@ mod tests {
         // It is past the end of its word, but the gap is as wide as before.
         assert_eq!(cuts(&ink), [vec![0, 1, 3], vec![2]]);
         assert_eq!(pieces(&ink)[1].gap, pieces(&ink[..3])[1].gap * Line::of(&ink[..3]).letter / Line::of(&ink).letter);
+    }
+
+    #[test]
+    fn a_dot_by_the_hand_is_no_ink() {
+        let dot = |y: f32| vec![(75.0, y), (76.0, y + 1.0)];
+        let ink = |y| [letter(0.0, 40.0, 0.0), dot(y), letter(150.0, 40.0, 0.0)];
+        // On the line it is a full stop.
+        assert_eq!(cuts(&ink(98.0)).concat(), [0, 1, 2]);
+        assert_eq!(cuts(&ink(170.0)).concat(), [0, 2]);
     }
 
     #[test]
