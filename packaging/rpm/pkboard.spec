@@ -28,6 +28,9 @@ Requires:       fontconfig
 # The settings page and its helpers live in the same package.
 Requires:       qt6-qtbase
 Requires:       kf6-kcmutils
+# Voice typing: downloads its files, and records with pw-record or parec.
+Recommends:     curl
+Recommends:     (pipewire-utils or pipewire-tools or pulseaudio-utils)
 # PKBoard was NebulaKeys before.
 Provides:       nebulakeys = %{version}-%{release}
 Obsoletes:      nebulakeys <= %{version}-%{release}

@@ -30,6 +30,10 @@ Copyright: F. Prat, M. Castro, D. Llorens, A. Marzal, J. Vilar (UJI Pen Characte
            L. Schomaker (PluColl, the UNIPEN/NICI/HP data collection of Summer/Autumn 1994)
 License: CC-BY-4.0
 
+Files: third_party/tinyasr/*
+Copyright: dkaraush (TinyASR)
+License: Apache-2.0
+
 Files: assets/emoji/*
 Copyright: Twitter, Inc and other contributors (Twemoji)
 License: CC-BY-4.0

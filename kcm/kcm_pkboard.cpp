@@ -23,6 +23,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <cmath>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 
@@ -81,6 +82,9 @@ QVariantMap defaultSettings()
         {QStringLiteral("pen_typing"), true},
         {QStringLiteral("handwriting"), false},
         {QStringLiteral("handwriting_pause_ms"), 900},
+        {QStringLiteral("voice"), false},
+        {QStringLiteral("voice_engine"), QStringLiteral("tinyasr")},
+        {QStringLiteral("voice_silence_s"), 10},
         {QStringLiteral("backspace_swipe"), true},
         {QStringLiteral("key_sound"), false},
         {QStringLiteral("key_sound_volume"), 50},
@@ -312,6 +316,7 @@ QMap<QString, QString> PKBoardModule::readConfig() const
 void PKBoardModule::load()
 {
     refreshThemes();
+    refreshVoiceFiles();
     m_settings = defaultSettings();
 
     const QMap<QString, QString> saved = readConfig();
@@ -495,6 +500,74 @@ void PKBoardModule::takeThemes(const QString &answer)
         m_themesFailed = failed;
         Q_EMIT themesFailedChanged();
     }
+}
+
+QVariantList PKBoardModule::voiceEngines() const
+{
+    QVariantList engines;
+    const QStringList lines = askKeyboard(QStringLiteral("--voice-engines")).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &line : lines) {
+        engines.append(QVariantMap{{QStringLiteral("value"), line.section(QLatin1Char('\t'), 0, 0)},
+                                   {QStringLiteral("text"), line.section(QLatin1Char('\t'), 1)}});
+    }
+    return engines;
+}
+
+int PKBoardModule::voiceFilesMegabytes() const
+{
+    return m_voiceFilesMegabytes;
+}
+
+bool PKBoardModule::voiceFilesFailed() const
+{
+    return m_voiceFilesFailed;
+}
+
+void PKBoardModule::refreshVoiceFiles()
+{
+    if (m_voiceFilesProbe) {
+        return;
+    }
+    auto *probe = m_voiceFilesProbe = new QProcess(this);
+    const auto done = [this, probe] {
+        m_voiceFilesProbe = nullptr;
+        probe->deleteLater();
+    };
+    connect(probe, &QProcess::finished, this, [this, probe, done](int code, QProcess::ExitStatus status) {
+        bool good = false;
+        const double bytes = QString::fromUtf8(probe->readAllStandardOutput()).trimmed().toDouble(&good);
+        done();
+        const int megabytes = static_cast<int>(std::ceil(bytes / 1000000));
+        if (good && status == QProcess::NormalExit && code == 0 && megabytes != m_voiceFilesMegabytes) {
+            m_voiceFilesMegabytes = megabytes;
+            Q_EMIT voiceFilesChanged();
+        }
+    });
+    // A program that doesn't start doesn't finish either.
+    connect(probe, &QProcess::errorOccurred, this, [done](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            done();
+        }
+    });
+    QTimer::singleShot(3000, probe, &QProcess::kill);
+    probe->start(binPath(), {QStringLiteral("--voice-files")});
+}
+
+void PKBoardModule::deleteVoiceFiles()
+{
+    // It says so if it worked.
+    const bool failed = askKeyboard(QStringLiteral("--delete-voice-files")).isEmpty();
+    if (failed != m_voiceFilesFailed) {
+        m_voiceFilesFailed = failed;
+        Q_EMIT voiceFilesFailedChanged();
+    }
+    // It switched voice typing off in the file.
+    const bool on = readConfig().value(QStringLiteral("voice")) == QLatin1String("true");
+    if (!on && m_settings[QStringLiteral("voice")].toBool()) {
+        m_settings[QStringLiteral("voice")] = false;
+        Q_EMIT settingsChanged();
+    }
+    refreshVoiceFiles();
 }
 
 void PKBoardModule::openThemesFolder()

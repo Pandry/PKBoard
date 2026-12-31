@@ -3902,6 +3902,7 @@ def run_checks(binary, data):
             t.report("hello a")
             t.events.clear()
             swipe(t, "world", touch)
+            t.until(lambda: t.events)
             check(f"A swipe after a tapped word, {source}", t.events, [("text", " world ")])
 
     # The desktop's icons on the media row: one of a single colour gets the
@@ -5883,6 +5884,499 @@ def run_checks(binary, data):
                 check(f"Nothing is moved, {title}", (settings[0].exists(), (old / "learned.txt").read_text()), (True, "hello 3\n"))
                 check(f"... and the old program is told, {title}", any(told), not env)
         listener.close()
+
+    # Voice typing: off unless asked for. The engine of these tests takes lines
+    # of text for sound, a letter per sample, and a stand-in for the recorder
+    # plays what the test puts in a file.
+    aloud = "voice = true\nvoice_engine = scripted\nlanguages = en it\n"
+    packed = bytes.fromhex("1f8b0800000000000203f3cb2f51282e484d4dced0e30200f565215f0c000000")
+    recorder = f"""#!{sys.executable}
+import os, struct, sys, time
+from pathlib import Path
+if "--help" in sys.argv:
+    print("--raw")
+    sys.exit()
+home = Path(os.environ["HOME"])
+how = (home / "microphone").read_text() if (home / "microphone").exists() else ""
+with open(home / "recorders", "a") as log:
+    log.write(f"{{os.getpid()}}\\n")
+if how == "none":
+    sys.exit(1)
+while how == "hangs":
+    time.sleep(0.05)
+(home / "said").touch()
+(home / "loud").touch()
+done = len((home / "said").read_text())
+while True:
+    said = (home / "said").read_text()
+    letters = said[done:].encode("utf-16-le")
+    done = len(said)
+    # Letters are positive: the recogniser skips the rest.
+    loud = 0 if how == "muted" else int((home / "loud").read_text() or 6000)
+    sys.stdout.buffer.write(letters + struct.pack("<h", -loud) * 640)
+    sys.stdout.buffer.flush()
+    time.sleep(0.04)
+"""
+    curl = f"""#!{sys.executable}
+import os, sys, time
+from pathlib import Path
+home = Path(os.environ["HOME"])
+with open(home / "downloads", "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\\n")
+with open(home / "curls", "a") as log:
+    log.write(f"{{os.getpid()}}\\n")
+net = (home / "net").read_text() if (home / "net").exists() else ""
+data = bytes.fromhex("{packed.hex()}")
+start = int(sys.argv[sys.argv.index("--continue-at") + 1])
+if net == "offline":
+    sys.exit(6)
+if net == "wrong":
+    data = bytes(len(data))
+if net == "breaks":
+    data = data[:start + 10]
+sys.stdout.buffer.write(data[start:])
+sys.stdout.buffer.flush()
+while net == "slow" and (home / "net").read_text() == "slow":
+    time.sleep(0.05)
+sys.exit(56 if net == "breaks" else 0)
+"""
+
+    ready = "Voice typing is ready: tap the microphone"
+
+    def speaker(net="", microphone="", there=True):
+        """What a home needs to speak in: is the engine's file `there`?"""
+
+        def prepare(home):
+            for name, script in [("pw-record", recorder), ("curl", curl)]:
+                (home / "bin" / name).write_text(script)
+                (home / "bin" / name).chmod(0o755)
+            (home / "net").write_text(net)
+            (home / "microphone").write_text(microphone)
+            if there:
+                folder = home / ".local/share/pkboard/voice/scripted"
+                folder.mkdir(parents=True)
+                (folder / "scripted.txt").write_text("Not speech.\n")
+
+        return prepare
+
+    def spoken(config="", prepare=None, **kw):
+        return app(config=aloud + config, env={"PKBOARD_TEST_VOICE": "1"}, before=prepare or speaker(), **kw)
+
+    def speak(t, *lines):
+        with open(t.home / "said", "a") as said:
+            said.write("".join(line + "\n" for line in lines))
+
+    def strip(t):
+        """What the strip says about it."""
+        found = [name[6:].replace("_", " ") for name in t.hits() if name.startswith("strip:")]
+        return found[0] if found else None
+
+    def strip_says(t, text):
+        t.until(lambda: strip(t) == text)
+        return strip(t)
+
+    def lines_of(t, name):
+        path = t.home / name
+        return path.read_text().splitlines() if path.exists() else []
+
+    def runs(pid):
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+
+    def recording(t):
+        """Whether a recorder that was started still runs."""
+        return any(runs(pid) for pid in lines_of(t, "recorders"))
+
+    def worker(t):
+        """The process that listens."""
+        children = Path(f"/proc/{t.process.pid}/task/{t.process.pid}/children").read_text().split()
+        return next(int(pid) for pid in children if "--voice-worker" in Path(f"/proc/{pid}/cmdline").read_text())
+
+    def listen(t, text="oh "):
+        """Focus a field and wait until the keyboard listens."""
+        t.focus(text)
+        t.click("voice")
+        strip_says(t, "Speak now")
+
+    def silent(t):
+        t.until(lambda: not recording(t))
+        return not recording(t)
+
+    with app(before=speaker(there=False), env={"PKBOARD_TEST_VOICE": "1"}) as t:
+        t.focus()
+        t.command("--voice")
+        t.run(0.5)
+        check("No voice typing by default: no key, no download, no microphone", ("voice" in t.hits(), lines_of(t, "downloads"), lines_of(t, "recorders")), (False, [], []))
+
+    for touch in SOURCES:
+        source = source_of(touch)
+        with spoken() as t:
+            t.focus("oh ")
+            t.run(0.2)
+            check(f"The microphone is off until it is tapped, {source}", lines_of(t, "recorders"), [])
+            t.click("voice", touch=touch)
+            check(f"A tap on the microphone listens, {source}", strip_says(t, "Speak now"), "Speak now")
+            speak(t, "soon hello wor")
+            check(f"The strip shows what is being said, {source}", strip_says(t, "hello wor"), "hello wor")
+            check(f"... which isn't typed yet, {source}", t.events, [])
+            speak(t, "final Hello world.")
+            t.until(lambda: t.events)
+            check(f"What was said is typed, {source}", t.events, [("text", "hello world. ")])
+            t.report("oh hello world. ")
+            speak(t, "later How are you?")
+            t.run(0.3)
+            t.click("voice", touch=touch)
+            t.until(lambda: len(t.events) > 1)
+            check(f"Another tap types the rest, {source}", t.events[1:], [("text", "How are you? ")])
+            check(f"... and turns the microphone off, {source}", (silent(t), strip_says(t, None)), (True, None))
+            t.report("oh hello world. How are you? ")
+            t.events.clear()
+            t.click("bk", touch=touch)
+            check(f"Backspace takes back what was said last, {source}", t.events, [("key", 14, 1), ("key", 14, 0)] * 13)
+            learned = t.save()
+            check(f"Nothing is learned from speech, {source}", [name for name in ["learned.txt", "learned_next.txt", "learned_phrases.txt"] if learned.get(name)], [])
+            check(f"Its helpers are gone, {source}", t.zombies(), 0)
+
+    # Keys come after what was said before them, and typing never stops it.
+    with spoken() as t:
+        listen(t)
+        t.type("ab", pre="oh ")
+        check("Keys are typed at once while nothing is being said", [e[1] for e in t.events], ["a", "b"])
+        t.click("space")
+        t.report("oh ab ")
+        t.events.clear()
+        speak(t, "soon one two", "later one two three")
+        strip_says(t, "one two")
+        for key in [".", "enter"]:
+            t.click(key)
+        t.until(lambda: len(t.events) > 3)
+        check("Keys wait for what was said before them", t.events, [("text", "one two three "), ("delete", -1, 1), ("text", "."), ("key", 28, 1), ("key", 28, 0)])
+        t.events.clear()
+        check("... and it goes on listening", strip_says(t, "Speak now"), "Speak now")
+        t.report("")
+        speak(t, "soon and")
+        strip_says(t, "and")
+        speak(t, "panic secret words")
+        t.until(lambda: strip(t) and "stopped" in strip(t))
+        check("A crash of the recogniser is told", strip(t), "Voice typing stopped by itself. Tap to try again.")
+        check("... and what the strip showed is typed", t.events, [("text", "and ")])
+        log = (t.home / "status").read_text()
+        check("Nothing that was said is in the log", ("crashed at" in log, "secret" in log, "one two" in log), (True, False, False))
+        t.report("and ")
+        t.events.clear()
+        t.click("c")
+        check("The keyboard goes on", (t.events, strip(t)), ([("text", "c")], None))
+        listen(t, "")
+        speak(t, "final Again.")
+        t.until(lambda: t.events[1:])
+        check("... and so does voice typing", t.events[1:], [("text", "Again. ")])
+
+    # Where nobody may listen, and what was said for a field that is gone.
+    with spoken(layouts=2, panel=True, screen=(1280, 800)) as t:
+        t.focus("oh ")
+        offered = "voice" in t.hits()
+        t.focus("", purpose=8)
+        hidden = "voice" not in t.hits()
+        t.command("--voice")
+        t.run(0.3)
+        check("No voice typing in a password field", (offered, hidden, lines_of(t, "recorders")), (True, True, []))
+        t.focus("oh ")
+        t.lock()
+        check("... nor on the lock screen", ("voice" in t.hits(), t.command("--voice"), lines_of(t, "recorders")), (False, 0, []))
+
+    stopped = "Voice typing stopped: the text field changed"
+    gone = [
+        ("another field", refocus, True, stopped),
+        ("a field that goes", lambda t: t.send("zwp_input_method_v1", 1, t.ctx), True, stopped),
+        ("a field that its app resets", lambda t: t.send(t.ctx, 1), True, stopped),
+        ("a field that becomes a password", lambda t: becomes(t, 8), True, None),
+        ("one that is a password for a moment", shows_and_hides_password, True, stopped),
+        ("a locked screen", locks, True, None),
+        ("a locked screen, without a field", locks, False, None),
+    ]
+    for title, change, field, told in gone:
+        with spoken(layouts=2, screen=(1280, 800)) as t:
+            if field:
+                t.focus("oh ")
+            t.click("voice")
+            strip_says(t, "Speak now")
+            speak(t, "soon secret", "later secret")
+            strip_says(t, "secret")
+            press_now(t, "a")
+            change(t)
+            t.events.clear()
+            t.run(1)
+            check(f"Nothing that was said comes out in {title}", (t.events, strip(t), silent(t)), ([], told, True))
+    with spoken() as t:
+        listen(t)
+        t.send(t.ctx, 1)
+        strip_says(t, stopped)
+        t.click("a")
+        check("The message about it goes with the next key", (t.events, strip(t)), ([("text", "a")], None))
+    # KWin shows no keyboard there, so the program can't tell by that.
+    with spoken(layouts=2, alone=True, screen=(1280, 800)) as t:
+        t.bus.lock(True)
+        t.run(0.4)
+        t.command("--voice")
+        t.run(0.5)
+        check("Without KWin's keyboard slot, nobody listens on the lock screen", lines_of(t, "recorders"), [])
+        t.bus.lock(False)
+        t.run(0.4)
+        t.command("--voice")
+        check("... but afterwards", strip_says(t, "Speak now"), "Speak now")
+    with spoken() as t:
+        listen(t)
+        speak(t, "soon secret", "later secret")
+        strip_says(t, "secret")
+        os.kill(worker(t), signal.SIGSTOP)
+        for key in "ab":
+            t.click(key)
+        (t.home / ".config/pkboard/config").write_text("auto_caps = false\nvoice = false\n")
+        t.command("--reload")
+        t.until(lambda: len(t.events) > 1)
+        check("Keys that waited are typed when voice typing is turned off", (t.events, strip(t), silent(t)), ([("text", "a"), ("text", "b")], None, True))
+
+    # What nobody can stop with a tap any more.
+    for name, config, kw, goes in [
+        ("floating keyboard", "", {}, lambda t: t.send("layer", 1)),
+        ("dock", "mode = docked\n", dict(hidden=True, kwin=True, panel=True), screen_gone),
+    ]:
+        with spoken(config, screen=(1280, 800), **kw) as t:
+            t.focus("oh ")
+            t.until(t.shown)
+            t.click("voice")
+            strip_says(t, "Speak now")
+            goes(t)
+            check(f"Nobody listens once the surface is gone: {name}", silent(t), True)
+    for title, asks in [("a tap", lambda t: t.click("voice")), ("another field", refocus)]:
+        with spoken() as t:
+            listen(t)
+            os.kill(worker(t), signal.SIGSTOP)
+            asks(t)
+            check(f"The microphone goes off at once even if the recogniser hangs: {title}", (t.until(lambda: not recording(t), 1), recording(t))[1], False)
+
+    # Everything after what was said comes after it.
+    with spoken() as t:
+        (t.home / "loud").write_text("60")
+        listen(t)
+        t.run(0.5)
+        speak(t, "later Yes")
+        (t.home / "loud").write_text("9000")
+        t.run(0.35)
+        (t.home / "loud").write_text("60")
+        t.run(0.15)
+        t.click("enter")
+        t.until(lambda: len(t.events) > 2)
+        check("Enter right after a word waits until it is known", t.events, [("text", "yes "), ("key", 28, 1), ("key", 28, 0)])
+    with spoken("swipe_typing = true\nspacebar_cursor = true\n") as t:
+        listen(t)
+        speak(t, "soon one", "later One.")
+        strip_says(t, "one")
+        swipe(t, "hello")
+        t.until(lambda: len(t.events) > 1)
+        check("A swipe begun before the speech is typed comes after it, whole", t.events, [("text", "one. "), ("text", "hello ")])
+        t.report("oh one. hello ")
+        t.events.clear()
+        speak(t, "soon two", "later two")
+        strip_says(t, "two")
+        x, y = t.pos("space")
+        hold(t, "space")
+        t.run(0.5)
+        for left in (30, 90):
+            t.point(x - left * 256, y)
+            t.run(0.1)
+        release(t)
+        check("... and so does moving the cursor with Space", (t.events[0], t.events[1:3]), (("text", "two "), [("key", 105, 1), ("key", 105, 0)]))
+
+    def alternate(t):
+        """Hold a key and slide up to one of its alternates."""
+        x, y = t.pos("e")
+        hold(t, "e")
+        t.run(0.5)
+        t.point(x, y - 45 * 256)
+        t.run(0.1)
+        release(t)
+
+    with spoken() as t:
+        listen(t)
+        alternate(t)
+        picked = t.events[:]
+        t.report("oh " + picked[0][1])
+        t.events.clear()
+        speak(t, "soon one", "later one")
+        strip_says(t, "one")
+        alternate(t)
+        t.until(lambda: len(t.events) > 1)
+        check("Holding a key then still offers its alternates", (picked != [("text", "e")], t.events), (True, [("text", " one "), *picked]))
+        t.events.clear()
+        t.report("")
+        speak(t, "soon two", "later two")
+        strip_says(t, "two")
+        t.click("bk", hold=1)
+        t.until(lambda: len(t.events) > 6)
+        check("... and holding Backspace repeats it", (t.events[0], t.events.count(("key", 14, 1)) > 3), (("text", "two "), True))
+    with spoken() as t:
+        listen(t)
+        for _ in range(2):
+            t.click("shift")
+        speak(t, "final hello there")
+        t.until(lambda: t.events)
+        check("Caps Lock is for speech, too", t.events, [("text", "HELLO THERE ")])
+        t.report("oh HELLO THERE ")
+        t.events.clear()
+        speak(t, "soon one", "later one")
+        strip_says(t, "one")
+        t.click("shift")
+        t.click("a")
+        t.until(lambda: len(t.events) > 1)
+        check("... but turned off after a word, only for what comes next", t.events, [("text", "ONE "), ("text", "a")])
+
+    with spoken() as t:
+        listen(t)
+        speak(t, "soon so long", "later so long")
+        strip_says(t, "so long")
+        t.click("hide")
+        t.until(lambda: t.events)
+        check("Closing the keyboard types what was said, and stops listening", (t.events, silent(t)), ([("text", "so long ")], True))
+    with spoken(config="voice_silence_s = 3\n") as t:
+        listen(t)
+        check("Silence turns the microphone off", (recording(t), silent(t), strip_says(t, None)), (True, True, None))
+    with spoken() as t:
+        listen(t)
+        t.process.kill()
+        end = time.monotonic() + 5
+        while recording(t) and time.monotonic() < end:
+            time.sleep(0.05)
+        check("The microphone goes off when the keyboard is killed", recording(t), False)
+
+    def emoji(home):
+        speaker()(home)
+        (home / ".local/share/pkboard/emoji").symlink_to(Path(__file__).resolve().parent.parent / "assets/emoji")
+
+    with spoken(prepare=emoji) as t:
+        listen(t)
+        t.click("emoji")
+        t.run(0.3)
+        x, y = t.pos("key")
+        speak(t, "soon one", "later one")
+        strip_says(t, "one")
+        t.point(x - 20 * 256, y - 20 * 256)
+        t.press_again()
+        t.until(lambda: len(t.events) > 1)
+        typed = "".join(event[1] for event in t.events)
+        check("An emoji comes after what was said, too", (t.events[0], len(t.events), typed.isascii()), (("text", "one "), 2, False))
+        t.report("oh " + typed)
+        t.events.clear()
+        t.click("bk")
+        check("... and Backspace takes only that back", t.events, [("key", 14, 1), ("key", 14, 0)])
+
+    # What can go wrong with the microphone.
+    for how, message in [
+        ("none", "No microphone found. Tap to try again."),
+        ("hangs", "No microphone found. Tap to try again."),
+        ("muted", "Nothing to hear. Is the microphone muted?"),
+    ]:
+        with spoken(prepare=speaker(microphone=how)) as t:
+            t.focus("oh ")
+            t.click("voice")
+            check(f"A microphone that is like this: {how}", strip_says(t, message), message)
+            t.click("a")
+            check(f"... keeps nobody from typing: {how}", t.events, [("text", "a")])
+
+    # The files it needs come by themselves, but only once it is turned on.
+    with app(config="languages = en it\n", env={"PKBOARD_TEST_VOICE": "1"}, before=speaker("slow", there=False)) as t:
+        t.focus("oh ")
+        (t.home / ".config/pkboard/config").write_text("auto_caps = false\n" + aloud)
+        t.command("--reload")
+        wait = "Downloading the speech files: 0 of 1 MB"
+        check("Turning it on fetches the files", strip_says(t, wait), wait)
+        t.click("a")
+        check("Typing goes on meanwhile", (t.events, strip(t)), ([("text", "a")], None))
+        t.click("voice")
+        check("A tap on the microphone shows how far it is", strip_says(t, wait), wait)
+        (t.home / "net").write_text("")
+        check("... until they are there", strip_says(t, ready), ready)
+        check("... and doesn't listen on its own", lines_of(t, "recorders"), [])
+        asked = lines_of(t, "downloads")
+        check("The request says nothing about the user", (len(asked), "--proto =https" in asked[0], "--user-agent curl" in asked[0], str(t.home) in asked[0]), (1, True, True, False))
+        t.click("voice")
+        check("Then it listens", strip_says(t, "Speak now"), "Speak now")
+        t.click("voice")
+        silent(t)
+        t.command("--reload")
+        t.run(0.3)
+        check("They are fetched once", len(lines_of(t, "downloads")), 1)
+        folder, saved = t.out / "voice", t.home / ".config/pkboard/config"
+        check("--delete-voice-files deletes them", (t.command("--delete-voice-files"), folder.exists()), (0, False))
+        t.until(lambda: "voice" not in t.hits())
+        check("... and turns voice typing off", ("voice = false\n" in saved.read_text(), "voice" in t.hits()), (True, False))
+        saved.write_text(saved.read_text() + "key_preview = false\n")
+        t.command("--reload")
+        t.run(0.5)
+        check("... so they don't come back with another setting", (len(lines_of(t, "downloads")), folder.exists()), (1, False))
+        saved.write_text("auto_caps = false\n" + aloud)
+        t.command("--reload")
+        check("... but when it is turned on again", (strip_says(t, ready), len(lines_of(t, "downloads"))), (ready, 2))
+    for title, end in [
+        ("turning it off", lambda t: ((t.home / ".config/pkboard/config").write_text("voice = false\n"), t.command("--reload"))),
+        ("deleting the files", lambda t: t.command("--delete-voice-files")),
+        ("killing the keyboard", lambda t: t.process.kill()),
+    ]:
+        with spoken(prepare=speaker("slow", there=False)) as t:
+            t.focus("oh ")
+            t.until(lambda: lines_of(t, "curls"))
+            running = [runs(pid) for pid in lines_of(t, "curls")]
+            end(t)
+            t_end = time.monotonic() + 3
+            while any(runs(pid) for pid in lines_of(t, "curls")) and time.monotonic() < t_end:
+                time.sleep(0.05)
+            check(f"A download that has stalled ends with {title}", (running, [runs(pid) for pid in lines_of(t, "curls")]), ([True], [False]))
+            if title == "deleting the files":
+                t.run(0.5)
+                check("... and leaves nothing", (t.out / "voice").exists(), False)
+    # Two keyboards, as for a moment when one takes over from another.
+    with spoken(prepare=speaker("slow", there=False)) as one:
+        one.focus("oh ")
+        one.until(lambda: lines_of(one, "curls"))
+
+        def beside(home):
+            speaker("", there=False)(home)
+            (home / ".local/share/pkboard").mkdir(parents=True, exist_ok=True)
+            (home / ".local/share/pkboard/voice").symlink_to(one.out / "voice")
+
+        with spoken(prepare=beside) as other:
+            other.focus("oh ")
+            other.run(0.5)
+            check("A second keyboard waits for the first one's download", lines_of(other, "downloads"), [])
+            (one.home / "net").write_text("")
+            both = (strip_says(one, ready), strip_says(other, ready))
+            check("... and uses its files", (both, len(lines_of(one, "downloads")), lines_of(other, "downloads")), ((ready, ready), 1, []))
+    for net, message in [
+        ("offline", "No connection to get the speech files. Tap to try again."),
+        ("breaks", "The download broke off. Tap to try again."),
+        ("wrong", "The wrong speech files came. Tap to try again."),
+    ]:
+        with spoken(prepare=speaker(net, there=False)) as t:
+            t.focus("oh ")
+            check(f"A download that fails: {net}", strip_says(t, message), message)
+            t.command("--reload")
+            t.run(0.3)
+            check(f"... isn't tried again on its own: {net}", len(lines_of(t, "downloads")), 1)
+            (t.home / "net").write_text("")
+            t.click("voice")
+            check(f"... but with a tap: {net}", strip_says(t, ready), ready)
+            again = lines_of(t, "downloads")[-1]
+            check(f"... from where it broke off: {net}", "--continue-at 10 " in again, net == "breaks")
+    with spoken() as t:
+        t.focus("oh ")
+        (t.out / "voice/scripted/scripted.txt").write_text("Not sPeech.\n")
+        t.click("voice")
+        damaged = "The speech files were damaged. Tap to try again."
+        check("Damaged files are noticed", strip_says(t, damaged), damaged)
+        t.click("voice")
+        check("... and replaced", strip_says(t, ready), ready)
 
     version = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=10, check=False)
     check("--version", (version.returncode, version.stdout[:8]), (0, "pkboard "))

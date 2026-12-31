@@ -134,6 +134,23 @@ fn run_screen_lock(tx: &Sender<Msg>) -> zbus::Result<bool> {
     Ok(false)
 }
 
+/// Say when the computer is about to sleep. Without logind nobody does.
+pub fn watch_sleep(tx: Sender<Msg>) {
+    std::thread::spawn(move || {
+        let signals = || -> zbus::Result<_> {
+            let conn = zbus::blocking::Connection::system()?;
+            let proxy =
+                zbus::blocking::Proxy::new(&conn, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager")?;
+            proxy.receive_signal("PrepareForSleep")
+        }();
+        for signal in signals.into_iter().flatten() {
+            if signal.body().deserialize::<bool>().is_ok_and(|asleep| asleep) && tx.send(Msg::Sleep).is_err() {
+                break;
+            }
+        }
+    });
+}
+
 /// KWin's VirtualKeyboard object, when it runs us as the input method.
 const VKB_IFACE: &str = "org.kde.kwin.VirtualKeyboard";
 

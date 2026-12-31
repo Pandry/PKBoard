@@ -1,0 +1,20 @@
+# Builds the unchanged copy in tinyasr/ (see README.md). Its own manifest would
+# do, but this one spares whoever builds PKBoard the warnings meant for its
+# authors.
+[package]
+name = "tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "tinyasr/src/lib.rs"
+
+[features]
+default = ["std"]
+std = []
+c-api = []
+
+[lints.rust]
+dead_code = "allow"

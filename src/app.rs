@@ -3,6 +3,7 @@
 //! uinput otherwise.
 
 mod pen_input;
+mod voice;
 mod wide_drag;
 mod writing;
 
@@ -47,6 +48,7 @@ use smithay_client_toolkit::{
 };
 use std::sync::Arc;
 use tiny_skia::{Pixmap, PixmapMut};
+use voice::Later;
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
@@ -86,6 +88,7 @@ use crate::theme::{DARK, LIGHT, Palette};
 use crate::themes::{CurrentTheme, Look};
 use crate::typing::{AltKind, Output, Typing, Unconfirmed};
 use crate::vocabulary::Vocabulary;
+use crate::voice::Strip;
 use crate::wide_drag::Size;
 use crate::word_menu::WordMenu;
 use crate::{Msg, ipc, kde, language_choice, plasma_keyboard, swipe, tray, word_files};
@@ -337,7 +340,15 @@ enum HoldKind {
 struct PendingPress {
     /// The text the press computed; `word` already recorded it.
     typed: String,
-    outputs: Vec<Output>,
+    does: Pending,
+}
+
+/// What letting go of it does.
+enum Pending {
+    Send(Vec<Output>),
+    /// It was pressed right after something said that isn't typed yet: press
+    /// it after that. `typed` is only what the key shows.
+    Later(Key),
 }
 
 /// A press on a letter that slid on to others (`swipe_typing`).
@@ -346,6 +357,16 @@ struct Swipe {
     points: Vec<swipe::Point>,
     /// What the press would have typed: its case is the word's.
     typed: String,
+    /// The first key, if all of it comes after something said that isn't typed
+    /// yet.
+    after_speech: Option<Key>,
+}
+
+/// Where a swipe went, and where the letters were, in keys: the distance from
+/// one to the next.
+struct SwipePath {
+    path: Vec<swipe::Point>,
+    letters: swipe::Letters,
 }
 
 /// Holding the spacebar: horizontal drags emit arrows (`spacebar_cursor`).
@@ -435,6 +456,8 @@ pub struct App {
     /// the lock-screen panel (which may be missing for a moment, while its
     /// output is replaced).
     screen_locked: bool,
+    /// The session is locked, whether or not the keyboard can show there.
+    session_locked: bool,
     /// The output the lock-screen panel was made for.
     lock_output: Option<wl_output::WlOutput>,
     pool: Option<SlotPool>,
@@ -516,6 +539,8 @@ pub struct App {
     swipe: Option<Swipe>,
     /// The words being written by hand.
     writing: writing::Writing,
+    /// What is being said.
+    speech: voice::Speech,
     /// The layout switcher the move grip's hold opened.
     mode_menu: Option<ModeMenu>,
     language_menu: Option<LanguageMenu>,
@@ -1099,6 +1124,7 @@ pub fn run(mode: Mode) -> End {
         dock: None,
         lock_size: (0, 0),
         screen_locked: false,
+        session_locked: false,
         lock_output: None,
         pool: None,
         configured: false,
@@ -1145,6 +1171,7 @@ pub fn run(mode: Mode) -> End {
         popup: None,
         swipe: None,
         writing: writing::Writing::default(),
+        speech: voice::Speech::default(),
         mode_menu: None,
         language_menu: None,
         fn_armed: false,
@@ -1520,6 +1547,9 @@ impl App {
                 self.config.pen_typing = saved.pen_typing;
                 self.config.handwriting = saved.handwriting;
                 self.config.handwriting_pause_ms = saved.handwriting_pause_ms;
+                self.config.voice = saved.voice;
+                self.config.voice_engine = saved.voice_engine;
+                self.config.voice_silence_s = saved.voice_silence_s;
                 self.config.key_sound = saved.key_sound;
                 self.config.key_sound_volume = saved.key_sound_volume;
                 self.config.key_vibrate = saved.key_vibrate;
@@ -1587,12 +1617,16 @@ impl App {
                 self.update_tray();
             }
             Msg::ScreenLocked(true) => {
+                self.session_locked = true;
                 if !self.locked() {
                     self.drop_input_underway();
                 }
                 self.show_on_lock_screen();
             }
-            Msg::ScreenLocked(false) => self.leave_lock_screen(),
+            Msg::ScreenLocked(false) => {
+                self.session_locked = false;
+                self.leave_lock_screen();
+            }
             // The overlay layer keeps the keyboard above Kickoff and
             // fullscreen windows, but also above the tray menu. Drop it to
             // the top layer while the menu is open; ksni doesn't say when the
@@ -1626,6 +1660,14 @@ impl App {
                 self.update_suggestions();
             }
             Msg::Written { id, phrase, capital } => self.handwriting_read(id, phrase, capital),
+            Msg::Voice(news) => self.voice_news(news),
+            Msg::TapVoice => {
+                if self.config.voice && !self.shown() {
+                    self.show();
+                }
+                self.tap_voice();
+            }
+            Msg::Sleep => self.finish_speech(),
             Msg::LanguagesChanged => self.update_languages(),
             Msg::Group(group) => {
                 self.group = group;
@@ -1871,6 +1913,7 @@ impl App {
         self.pen_cancel();
         self.pointer_cancel();
         self.drop_writing();
+        self.drop_speech();
     }
 
     /// The screen locked: hide the floating keyboard and offer the keyboard
@@ -2105,6 +2148,7 @@ impl App {
     fn hide(&mut self) {
         // Closing the pane any other way types them too.
         self.finish_handwriting();
+        self.finish_speech();
         self.cancel_auto_hide();
         self.cancel_auto_show();
         // A closed keyboard reopens fresh: letters, no armed, held or
@@ -2456,6 +2500,7 @@ impl App {
     }
 
     fn send_impl(&mut self, outputs: Vec<Output>, tick: bool) {
+        let Some(outputs) = self.after_speech(outputs) else { return };
         // A repeat, popup pick, or undo has no key press of its own to tick.
         if tick && outputs.iter().any(|o| matches!(o, Output::Text(_) | Output::Key { .. } | Output::Replace { .. } | Output::Action(_))) {
             self.feedback.tick();
@@ -2570,6 +2615,7 @@ impl App {
     /// background: a big dictionary takes a moment, and typing goes on.
     fn update_languages(&mut self) {
         self.choose_languages();
+        self.follow_voice();
         // An open menu shows the choice, and picks from it.
         if self.language_menu.is_some() {
             self.language_menu = Some(self.new_language_menu());
@@ -2583,15 +2629,18 @@ impl App {
         word_files::exist(language) && !self.wordless.contains(&language)
     }
 
+    /// Who may say which languages to use.
+    fn language_sources(&self) -> [language_choice::Source; 3] {
+        let (layouts, active) = self.keymap.as_ref().map_or_else(Default::default, |keymap| (keymap.layout_names(), keymap.group as usize));
+        language_choice::sources(&self.config.languages, plasma_keyboard::languages(), &layouts, active)
+    }
+
     fn choose_languages(&mut self) {
         self.language_choice = Language::all().filter(|language| self.has_words(*language)).nth(1).is_some();
-        let Some(keymap) = &self.keymap else { return };
-        if !self.follow_language {
+        if self.keymap.is_none() || !self.follow_language {
             return;
         }
-        let (layouts, active) = (keymap.layout_names(), keymap.group as usize);
-        let sources = language_choice::sources(&self.config.languages, plasma_keyboard::languages(), &layouts, active);
-        let choice = language_choice::resolve(&sources, |language| self.has_words(language));
+        let choice = language_choice::resolve(&self.language_sources(), |language| self.has_words(language));
         if choice.languages == self.languages {
             return;
         }
@@ -3420,7 +3469,7 @@ impl App {
         let (mut items, _) = self.alternates(code, text);
         if items.is_empty() {
             dlog(format!("popup skipped for {dbg}: no alternates"));
-            self.send_quiet(pending.outputs);
+            self.let_go(pending);
             return;
         }
         // Match the case the press typed: caps, or a one-shot Shift.
@@ -3581,7 +3630,10 @@ impl App {
         self.repeat = self
             .loop_handle
             .insert_source(timer, move |_, _, app: &mut App| {
-                app.perform_key(row, index, false);
+                let key = app.rows[row][index].clone();
+                if !app.key_waits_for_speech(&key) {
+                    app.perform_key(row, index, false);
+                }
                 TimeoutAction::ToDuration(interval)
             })
             .ok()
@@ -3605,6 +3657,7 @@ impl App {
         self.cursor_slide = None;
         self.backspace_slide = None;
         self.drop_writing();
+        self.drop_speech();
     }
 
     fn stop_repeat(&mut self) {
@@ -3644,13 +3697,32 @@ impl App {
     fn start_swipe(&mut self) {
         let Some(Hold { token, kind: HoldKind::Popup(pending), .. }) = self.hold.take() else { return };
         self.loop_handle.remove(token);
-        self.typing.unpress(&pending.typed);
-        // Learning the press let go of still counts.
-        let learned = pending.outputs.into_iter().filter(|o| !matches!(o, Output::Text(_))).collect();
-        self.send_quiet(learned);
+        let after_speech = match pending.does {
+            Pending::Send(outputs) => {
+                let learned = self.take_back_press(&pending.typed, outputs);
+                self.send_quiet(learned);
+                None
+            }
+            Pending::Later(key) => Some(key),
+        };
         let start = (self.press_at.0 as f32, self.press_at.1 as f32);
-        self.swipe = Some(Swipe { points: vec![start], typed: pending.typed });
+        self.swipe = Some(Swipe { points: vec![start], typed: pending.typed, after_speech });
         self.swipe_on();
+    }
+
+    /// A press that computed `typed` and `outputs` turned out to start a swipe.
+    /// Learning the word before it still counts: that is what is left.
+    fn take_back_press(&mut self, typed: &str, outputs: Vec<Output>) -> Vec<Output> {
+        self.typing.unpress(typed);
+        outputs.into_iter().filter(|output| !matches!(output, Output::Text(_))).collect()
+    }
+
+    /// The finger lifted from a key whose press was held back.
+    fn let_go(&mut self, pending: PendingPress) {
+        match pending.does {
+            Pending::Send(outputs) => self.send_quiet(outputs),
+            Pending::Later(key) => self.after_what_was_said(Later::Key { key, right: false }),
+        }
     }
 
     /// The swiping finger moved.
@@ -3683,12 +3755,30 @@ impl App {
                 letters.set(letter, ((rect.x + rect.w / 2.0) / unit.0, (rect.y + rect.h / 2.0) / unit.1));
             }
         }
-        let path: Vec<swipe::Point> = swipe.points.iter().map(|p| (p.0 / unit.0, p.1 / unit.1)).collect();
+        let path = SwipePath { path: swipe.points.iter().map(|p| (p.0 / unit.0, p.1 / unit.1)).collect(), letters };
+        if let Some(key) = swipe.after_speech {
+            self.after_what_was_said(Later::Swipe { key, path: Box::new(path) });
+        } else {
+            let out = self.guess_swipe(&path, &swipe.typed);
+            self.send_quiet(out);
+        }
+    }
+
+    /// The word a swipe fits best, after a press that would have `typed`.
+    fn guess_swipe(&mut self, SwipePath { path, letters }: &SwipePath, typed: &str) -> Vec<Output> {
         let (joins, before) = self.before_guess();
-        let words = self.vocabulary.swipe(&path, &letters, self.typing.word(), &before, SUGGESTION_SLOTS + 1);
+        let words = self.vocabulary.swipe(path, letters, self.typing.word(), &before, SUGGESTION_SLOTS + 1);
         dlog(format!("swipe: {} points, {} words", path.len(), words.len()));
-        let out = self.typing.swipe(&swipe.typed, words, joins);
-        self.send_quiet(out);
+        self.typing.swipe(typed, words, joins)
+    }
+
+    /// backspace_swipe: the first word goes at deadzone + distance.
+    fn arm_backspace_swipe(&mut self, code: u16) {
+        if self.config.backspace_swipe && code == layout::KEY_BACKSPACE {
+            let step = self.config.backspace_swipe_distance.max(1) as f64;
+            let next_x = self.pointer_pos.0 - self.config.swipe_deadzone as f64 - step;
+            self.backspace_slide = Some((next_x, step));
+        }
     }
 
     /// Whether words swiped or written now join what is typed so far ("l'"),
@@ -3707,6 +3797,7 @@ impl App {
             Target::Move | Target::Hide | Target::Resize | Target::Numpad => self.locked(),
             Target::Settings | Target::Clipboard => self.locked() || crate::config::greeter(),
             Target::Handwriting => !self.handwriting_allowed(),
+            Target::Voice => !self.voice_allowed(),
             _ => false,
         }
     }
@@ -3860,6 +3951,8 @@ impl App {
             };
             sugg_px.push(self.renderer.text_width(&text, px) + 8.0);
         }
+        let extra = [(Target::Voice, self.voice_allowed()), (Target::Handwriting, self.handwriting_allowed())];
+        let extra: Vec<Target> = extra.into_iter().filter(|(_, there)| *there).map(|(target, _)| target).collect();
         self.hits = layout::targets(
             kw,
             h,
@@ -3870,7 +3963,7 @@ impl App {
             &sugg_px,
             &self.rows,
             pinned,
-            self.handwriting_allowed(),
+            &extra,
         );
         if kx != 0.0 {
             for (rect, _) in &mut self.hits {
@@ -3925,6 +4018,9 @@ impl App {
         for (i, cell) in self.word_menu_place().map(|m| m.1).into_iter().flatten().enumerate() {
             out += &format!("word:{i} {} {}\n", (cell.x + cell.w / 2.0) as i32, (cell.y + cell.h / 2.0) as i32);
         }
+        if let Some(Strip::Message(text) | Strip::Text(text)) = self.voice_in_strip() {
+            out += &format!("strip:{} 0 0\n", text.replace(' ', "_"));
+        }
         let _ = std::fs::write(path, out);
     }
 
@@ -3937,6 +4033,7 @@ impl App {
             Target::Settings => "gear".into(),
             Target::Emoji => "emoji".into(),
             Target::Handwriting => "handwriting".into(),
+            Target::Voice => "voice".into(),
             Target::Numpad => "numpad".into(),
             Target::Clipboard => "clipboard".into(),
             Target::Hide => "hide".into(),
@@ -4341,6 +4438,8 @@ impl App {
         let caps = self.typing.caps();
         let layout_name = self.keymap.as_ref().map(|km| km.layout_name()).unwrap_or_default();
 
+        let voice = self.voice_in_strip();
+
         let discretion = self.discretion();
         for &(rect, target) in &self.hits.clone() {
             let (x, y, w, h) = (rect.x * f, rect.y * f, rect.w * f, rect.h * f);
@@ -4518,6 +4617,7 @@ impl App {
                         }
                     }
                 }
+                Target::Suggestion(_) if voice.is_some() => continue,
                 Target::Suggestion(i) => {
                     small = true;
                     // A running altcode previews its char in the strip.
@@ -4550,6 +4650,12 @@ impl App {
                     let lit = self.writing_pane();
                     text_color = if lit { p.on_accent } else { p.text_dim };
                     (if lit { p.accent } else { p.key_special }, "@pen".to_string())
+                }
+                Target::Voice => {
+                    let lit = self.listening();
+                    text_color = if lit { p.on_accent } else { p.text_dim };
+                    keep_fill = lit;
+                    (if lit { p.accent } else { p.key_special }, "@microphone".to_string())
                 }
                 // The emoji surfaces paint themselves, off their pad
                 // targets' rects — grid cells by `paint_emoji`, the
@@ -4721,6 +4827,10 @@ impl App {
                 let y = win.y * f + (self.emoji_scroll / max) as f32 * (span - bar_h);
                 self.renderer.fill_round_rect(pixmap, (win.x + win.w) * f - 3.0 * f, y, 3.0 * f, bar_h, 1.5 * f, p.text_dim);
             }
+        }
+
+        if let Some(strip) = &voice {
+            self.paint_voice(pixmap, strip, f, font_px * 0.72);
         }
 
         self.paint_hidden_press(pixmap, f, p.accent);
@@ -5057,6 +5167,15 @@ impl App {
                 self.renderer.fill_polygon(pixmap, &[at(-0.6, -0.3), at(0.75, -0.3), at(0.75, 0.3), at(-0.6, 0.3)], ink);
                 self.renderer.fill_polygon(pixmap, &[at(0.9, -0.3), at(1.2, -0.3), at(1.2, 0.3), at(0.9, 0.3)], ink);
             }
+            "@microphone" => {
+                // A capsule in its holder, on a stand.
+                self.renderer.fill_round_rect(pixmap, cx - r * 0.36, cy - r * 1.1, r * 0.72, r * 1.3, r * 0.36, ink);
+                let holder = [(-0.68, -0.25), (-0.68, 0.0), (-0.5, 0.36), (0.0, 0.52), (0.5, 0.36), (0.68, 0.0), (0.68, -0.25)];
+                let holder: Vec<(f32, f32)> = holder.iter().map(|(x, y)| (cx + r * x, cy + r * y)).collect();
+                self.renderer.polyline(pixmap, &holder, 1.5 * f, ink);
+                self.renderer.line(pixmap, (cx, cy + r * 0.52), (cx, cy + r * 0.95), 1.5 * f, ink);
+                self.renderer.line(pixmap, (cx - r * 0.42, cy + r * 0.98), (cx + r * 0.42, cy + r * 0.98), 1.5 * f, ink);
+            }
             "@smile" => {
                 // A smiley outline — ring, two eyes, an arc.
                 self.renderer.stroke_round_rect(pixmap, cx - r * 0.85, cy - r * 0.85, r * 1.7, r * 1.7, r * 0.85, 1.6 * f, dim);
@@ -5311,7 +5430,7 @@ impl App {
         }
         self.press_at = self.pointer_pos;
         self.dirty = true;
-        if self.press_ends_writing(target, button == BTN_RIGHT) {
+        if self.press_ends_writing(target, button == BTN_RIGHT) || self.press_waits_for_speech(target, button == BTN_RIGHT) {
             return;
         }
         match target {
@@ -5424,12 +5543,7 @@ impl App {
                 // With arrow_hold_nav, arrows defer like characters: their hold
                 // opens the nav popup (Home on ←) instead of repeating.
                 let nav = !right && self.config.arrow_hold_nav && layout::nav_key(self.rows[r][i].code).is_some();
-                // backspace_swipe: the first word goes at deadzone + distance.
-                if self.config.backspace_swipe && self.rows[r][i].code == layout::KEY_BACKSPACE {
-                    let step = self.config.backspace_swipe_distance.max(1) as f64;
-                    let next_x = self.pointer_pos.0 - self.config.swipe_deadzone as f64 - step;
-                    self.backspace_slide = Some((next_x, step));
-                }
+                self.arm_backspace_swipe(self.rows[r][i].code);
                 // compute_key's sync_layout can rebuild rows, so the code
                 // is read first; the preview names `typed` because the
                 // one-shot Shift that produced it is already spent.
@@ -5445,7 +5559,7 @@ impl App {
                 if deferred {
                     // Tick for the press itself; the commit stays quiet.
                     self.feedback.tick();
-                    self.start_hold(r, i, HoldKind::Popup(PendingPress { typed: typed.unwrap_or_default(), outputs: out }));
+                    self.start_hold(r, i, HoldKind::Popup(PendingPress { typed: typed.unwrap_or_default(), does: Pending::Send(out) }));
                 } else {
                     // A one-shot Shift or Ctrl is spent on an arrow's first
                     // move, but holding goes on selecting, or by words. Not
@@ -5473,7 +5587,7 @@ impl App {
             Target::EmojiCell(gr, i) if button == BTN_LEFT => {
                 if let Kind::Text(t) = self.emoji_grid[gr][i].kind.clone() {
                     self.feedback.tick();
-                    self.start_hold(gr, i, HoldKind::Emoji(PendingPress { typed: t.clone(), outputs: vec![Output::Text(t)] }));
+                    self.start_hold(gr, i, HoldKind::Emoji(PendingPress { typed: t.clone(), does: Pending::Send(vec![Output::Text(t)]) }));
                 }
             }
             Target::Suggestion(i) if button == BTN_LEFT => {
@@ -5520,6 +5634,7 @@ impl App {
                 }
                 self.sync_layout();
             }
+            Target::Voice if button == BTN_LEFT => self.tap_voice(),
             Target::Handwriting if button == BTN_LEFT => self.toggle_writing_pane(),
             Target::Numpad if button == BTN_LEFT => {
                 self.feedback.tick();
@@ -6017,7 +6132,7 @@ impl App {
                         self.dirty = true;
                     }
                 }
-                HoldKind::Popup(pending) | HoldKind::Emoji(pending) if on_key => self.send_quiet(pending.outputs),
+                HoldKind::Popup(pending) | HoldKind::Emoji(pending) if on_key => self.let_go(pending),
                 // The move grip's hold opened the switcher — its tap does
                 // nothing (it isn't `rows[0][0]`'s key).
                 HoldKind::Layout => {}
@@ -6033,6 +6148,7 @@ impl App {
                     kde::next_layout();
                 }
                 HoldKind::Language if on_key => self.open_language_menu(),
+                _ if on_key && self.key_waits_for_speech(&self.rows[hold.row][hold.index].clone()) => {}
                 _ if on_key => {
                     let (out, _) = self.compute_key(hold.row, hold.index, false);
                     // A hidden space already clicked when it was pressed.
@@ -6080,11 +6196,14 @@ impl App {
                 Some(item) if item.code.is_some() => {
                     self.send_quiet(vec![Output::Key { code: item.code.unwrap(), held: vec![] }]);
                 }
-                Some(item) => {
-                    let out = self.typing.pick_alternate(&popup.pending.typed, &item.label);
-                    self.send_quiet(out);
-                }
-                None if on_key => self.send_quiet(popup.pending.outputs),
+                Some(item) => match popup.pending.does {
+                    Pending::Later(key) => self.after_what_was_said(Later::Pick { key, label: item.label.clone() }),
+                    Pending::Send(_) => {
+                        let out = self.typing.pick_alternate(&popup.pending.typed, &item.label);
+                        self.send_quiet(out);
+                    }
+                },
+                None if on_key => self.let_go(popup.pending),
                 None => {}
             }
         }
@@ -6696,8 +6815,11 @@ impl OutputHandler for App {
             }
             self.region_panels = None;
             self.region_overlay = false;
-            if let Some(other) = self.output_state.outputs().next() {
+            if let Some(other) = self.output_state.outputs().find(|other| *other != output) {
                 self.create_dock_panel(other);
+            } else {
+                // No key to stop it with is left.
+                self.finish_speech();
             }
             self.update_tray();
         }
@@ -6714,6 +6836,7 @@ impl OutputHandler for App {
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        self.finish_speech();
         self.touch_cancel();
         self.pen_surface_gone();
         self.drop_fractional();

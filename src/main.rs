@@ -40,6 +40,7 @@ mod typing;
 mod uinput;
 mod upgrade;
 mod vocabulary;
+mod voice;
 mod wide_drag;
 mod word_files;
 mod word_menu;
@@ -73,6 +74,12 @@ pub enum Msg {
         phrase: Option<handwriting::phrase::Phrase>,
         capital: bool,
     },
+    /// From the worker that listens, or the download of its files.
+    Voice(voice::News),
+    /// The microphone key, by command (--voice).
+    TapVoice,
+    /// The computer is about to sleep.
+    Sleep,
     /// KDE's choice of languages for on-screen keyboards changed.
     LanguagesChanged,
     /// The tray menu is opening: drop the keyboard below it.
@@ -108,7 +115,7 @@ pub enum Msg {
     },
 }
 
-const USAGE: &str = "Usage: pkboard [--toggle | --show | --hide | --reload | --forget | --tutorial | --quit | --login-screen-status | --themes | --themes-folder | --version]\n\
+const USAGE: &str = "Usage: pkboard [--toggle | --show | --hide | --reload | --forget | --tutorial | --voice | --quit | --login-screen-status | --themes | --themes-folder | --voice-engines | --voice-files | --delete-voice-files | --version]\n\
 With no option, starts the keyboard (or shows it if already running).";
 
 /// PKBoard only runs under KDE: a manual launch anywhere else is a
@@ -135,6 +142,7 @@ fn main() {
         Some("--reload") => Some("reload"),
         Some("--forget") => Some("forget"),
         Some("--tutorial") => Some("tutorial"),
+        Some("--voice") => Some("voice"),
         // Internal: KWin spawns us with this (or PKBOARD_GREETER=1) as the
         // login screen's keyboard.
         Some("--greeter") => None,
@@ -150,6 +158,35 @@ fn main() {
             for theme in themes::list() {
                 println!("{}\t{}", theme.value, theme.title);
             }
+            return;
+        }
+        // Internal: the keyboard starts this to listen.
+        Some(voice::WORKER_OPTION) => return voice::run_worker(),
+        // For the settings page: what can recognise speech, and how many bytes
+        // of files there are for it.
+        Some("--voice-engines") => {
+            for engine in voice::engines() {
+                println!("{}\t{}", engine.name(), engine.title());
+            }
+            return;
+        }
+        Some("--voice-files") => {
+            println!("{}", voice::size());
+            return;
+        }
+        Some("--delete-voice-files") => {
+            // They would only be downloaded again.
+            let mut config = config::Config::load();
+            if config.voice {
+                config.voice = false;
+                config.save();
+                let _ = ipc::send("reload");
+            }
+            if let Err(err) = voice::delete() {
+                eprintln!("pkboard: could not delete the speech files: {err}");
+                std::process::exit(1);
+            }
+            println!("Deleted the speech files. Voice typing is off.");
             return;
         }
         // Where the user's own themes go, made if need be.

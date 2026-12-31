@@ -189,8 +189,9 @@ struct Swiped {
     before: Vec<String>,
     /// What else they could be, best first.
     others: Vec<Other>,
-    /// How they were typed.
-    by: Guess,
+    /// How they were typed. `None`: they were spoken, and nothing is learned
+    /// of them.
+    by: Option<Guess>,
     /// All that was there before a pick replaced some of it.
     replaced: Vec<String>,
     /// Words after the end of a sentence get a capital. It goes again with the
@@ -221,7 +222,7 @@ fn capitalized(marked: &str) -> String {
 }
 
 impl Swiped {
-    fn new(by: Guess, words: Vec<String>, others: Vec<Other>) -> Self {
+    fn new(by: Option<Guess>, words: Vec<String>, others: Vec<Other>) -> Self {
         let words = words.iter().map(|word| Guessed::new(word)).collect();
         Swiped { words, joined: String::new(), before: Vec::new(), others, by, replaced: Vec::new(), capitals: false }
     }
@@ -315,10 +316,11 @@ impl Swiped {
 
     /// What there is to learn, as all of it stayed.
     fn learned(mut self) -> Vec<Output> {
+        let Some(by) = self.by else { return Vec::new() };
         // A number isn't learned, and at the end it isn't looked for either.
         let is_word = |guessed: &Guessed| guessed.word.contains(char::is_alphabetic);
         self.words.truncate(self.words.iter().rposition(is_word).map_or(0, |last| last + 1));
-        let (mut joined, by) = (self.joined, self.by);
+        let mut joined = self.joined;
         // What reaches back to the words before these is apart.
         let (mut learn, mut learn_after, mut previous) = (Vec::new(), Vec::new(), self.before.clone());
         let shown = self.words.iter().map(|guessed| guessed.word.as_str()).collect::<Vec<_>>().join(" ");
@@ -397,7 +399,8 @@ impl Typing {
     pub fn finished(&self) -> Vec<(String, String)> {
         match &self.swiped {
             _ if self.sensitive => Vec::new(),
-            Some(swiped) if swiped.words.len() > 1 || swiped.by == Guess::Writing => {
+            Some(swiped) if swiped.by.is_none() => Vec::new(),
+            Some(swiped) if swiped.words.len() > 1 || swiped.by == Some(Guess::Writing) => {
                 let parts = swiped.words.iter().enumerate().rev().map(|(place, guessed)| {
                     let word = marks::bare(&guessed.word);
                     let closing = &guessed.word[marks::unclosed(&guessed.word).len()..];
@@ -715,9 +718,9 @@ impl Typing {
         self.rejected.extend(swiped.replaced.iter().map(|text| text.to_lowercase()));
         self.previous = swiped.before;
         self.word = swiped.joined;
-        match <[Guessed; 1]>::try_from(swiped.words) {
-            Ok([Guessed { word, wrong, .. }]) if !self.sensitive && marks::bare(&word) == word => {
-                wrong.into_iter().chain([word]).map(|word| Output::Deleted(swiped.by, word)).collect()
+        match (swiped.by, <[Guessed; 1]>::try_from(swiped.words)) {
+            (Some(by), Ok([Guessed { word, wrong, .. }])) if !self.sensitive && marks::bare(&word) == word => {
+                wrong.into_iter().chain([word]).map(|word| Output::Deleted(by, word)).collect()
             }
             _ => Vec::new(),
         }
@@ -762,12 +765,12 @@ impl Typing {
         let capital = typed.chars().any(char::is_uppercase);
         let mut words = words.into_iter();
         let Some(word) = words.next() else { return Vec::new() };
-        self.type_words(Guess::Swipe, capital, vec![word], words.map(|text| Other { at: 0..1, text }).collect(), joins)
+        self.type_words(Some(Guess::Swipe), capital, vec![word], words.map(|text| Other { at: 0..1, text }).collect(), joins)
     }
 
     /// Type `words`, the first with a `capital`, a space after each. `others`
     /// are what else they could be, best first.
-    fn type_words(&mut self, by: Guess, capital: bool, words: Vec<String>, others: Vec<Other>, joins: bool) -> Vec<Output> {
+    fn type_words(&mut self, by: Option<Guess>, capital: bool, words: Vec<String>, others: Vec<Other>, joins: bool) -> Vec<Output> {
         let caps = self.caps();
         let cased = |place: usize, word: String| match word {
             _ if caps => word.to_uppercase(),
@@ -820,14 +823,43 @@ impl Typing {
     /// of a sentence, which is right after the ".", as the space comes with the
     /// word.
     pub fn written(&mut self, words: Vec<String>, others: Vec<Other>, capital: bool, joins: bool) -> Vec<Output> {
+        if self.starts_sentence() {
+            self.sentence_start();
+        }
+        self.type_words(Some(Guess::Writing), capital || self.shift_held(), words, others, joins)
+    }
+
+    /// Whether the next words are the first of a sentence, though the space
+    /// after the last one is missing.
+    fn starts_sentence(&self) -> bool {
         let last = match &self.field_before {
             Some(text) => text.trim_end_matches(' ').to_string(),
             None => self.last_char.map_or(" ".into(), String::from),
         };
-        if last.is_empty() || last.ends_with('\n') || sentences::ends(&last) {
-            self.sentence_start();
+        last.is_empty() || last.ends_with('\n') || sentences::ends(&last)
+    }
+
+    /// Words that were spoken, with their capitals and marks. The recogniser
+    /// takes every piece for the start of a sentence: where it goes on with one,
+    /// a first word that is `usually_small` loses its capital. Nothing is
+    /// learned from these words, nor that others follow them.
+    pub fn spoken(&mut self, mut words: Vec<String>, joins: bool, usually_small: impl Fn(&str) -> bool) -> Vec<Output> {
+        if words.is_empty() {
+            return Vec::new();
         }
-        self.type_words(Guess::Writing, capital || self.shift_held(), words, others, joins)
+        // In a field that shows no text, after a space that was typed here.
+        let after_space = self.last_space.filter(|_| self.field_before.is_none() && self.last_char == Some(' '));
+        let after_sentence = after_space.is_some_and(|(before, _)| sentences::ends(&before.to_string()));
+        let unknown = self.field_before.is_none() && self.last_char.is_none();
+        if self.starts_sentence() || after_sentence {
+            self.sentence_start();
+        } else if !unknown
+            && let Some(first) = words.first_mut()
+            && usually_small(marks::bare(first))
+        {
+            *first = first.to_lowercase();
+        }
+        self.type_words(None, self.shift_held(), words, Vec::new(), joins)
     }
 
     /// `swiped` went out, each word with a space after it. The word before is
@@ -838,7 +870,7 @@ impl Typing {
         self.last_char = if self.auto_space { Some(' ') } else { last.chars().last() };
         self.last_space = last.chars().last().filter(|_| self.auto_space).map(|c| (c, Instant::now()));
         let before = std::mem::take(&mut self.previous);
-        if !self.sensitive {
+        if !self.sensitive && swiped.by.is_some() {
             let first = std::iter::once(swiped.joined.as_str()).chain(std::iter::repeat(""));
             self.previous = swiped.words.iter().zip(first).fold(before.clone(), |before, (Guessed { word, .. }, joined)| {
                 followed_by_written(before, &format!("{joined}{}", marks::bare(word)), word)
@@ -2528,6 +2560,45 @@ mod tests {
         t.tap_mode();
         t.click(MOD_SHIFT_L);
         assert_eq!(write(&mut t, "hello world", &others), [text("Hello world ")]);
+    }
+
+    #[test]
+    fn spoken_words_are_typed_and_teach_nothing() {
+        let mut t = Test::new("us");
+        t.typing.set_auto_caps(true);
+        let speak = |t: &mut Test, before: &str, words: &str| {
+            t.typing.set_field_before(Some(before.into()));
+            t.typing.spoken(words.split(' ').map(String::from).collect(), false, |word| word == "Hello" || word == "How")
+        };
+        assert_eq!(speak(&mut t, "", "Hello there. How are you?"), [Output::Text("Hello there. How are you? ".into())]);
+        assert!(t.typing.finished().is_empty() && t.typing.before().is_empty());
+        // The next piece is a sentence of its own, or goes on with one.
+        assert_eq!(speak(&mut t, "Fine. ", "Hello, Anna"), [Output::Text("Hello, Anna ".into())]);
+        assert_eq!(speak(&mut t, "I said", "Hello, Anna"), [Output::Text(" hello, Anna ".into())]);
+        assert_eq!(speak(&mut t, "I met ", "Anna"), [Output::Text("Anna ".into())]);
+        // Where the field doesn't show its text, our own has to do.
+        let mut blind = Test::new("us");
+        let words = || vec!["Hello".to_string(), "there.".to_string()];
+        assert_eq!(blind.typing.spoken(words(), false, |_| true), [Output::Text("Hello there. ".into())]);
+        assert_eq!(blind.typing.spoken(words(), false, |_| true), [Output::Text("Hello there. ".into())]);
+        blind.click(16);
+        assert_eq!(blind.typing.spoken(words(), false, |_| true), [Output::Text(" hello there. ".into())]);
+        // What is typed next isn't learned as coming after it.
+        t.typing.set_field_before(None);
+        for code in [16, 17, KEY_SPACE] {
+            let out = t.click(code);
+            assert!(
+                !out.iter().any(|output| matches!(output, Output::LearnPair(..) | Output::Kept { .. } | Output::Together { .. })),
+                "{out:?}"
+            );
+        }
+        // Backspace takes back a whole piece, and that teaches nothing either.
+        speak(&mut t, "So ", "it is");
+        t.typing.set_field_before(Some("So it is ".into()));
+        let out = t.click(KEY_BACKSPACE);
+        assert_eq!(out.len(), "it is ".len());
+        assert!(!out.iter().any(Output::is_learning));
+        assert!(t.typing.spoken(vec![], false, |_| true).is_empty());
     }
 
     #[test]

@@ -39,6 +39,12 @@ class PKBoardModule : public KQuickConfigModule
     // The list could not be read, or the folder not opened, the last time.
     Q_PROPERTY(bool themesFailed READ themesFailed NOTIFY themesFailedChanged)
     Q_PROPERTY(bool themesFolderFailed READ themesFolderFailed NOTIFY themesFolderFailedChanged)
+    // What can recognise speech, as [{value, text}], and how much room the
+    // files for it take.
+    Q_PROPERTY(QVariantList voiceEngines READ voiceEngines CONSTANT)
+    Q_PROPERTY(int voiceFilesMegabytes READ voiceFilesMegabytes NOTIFY voiceFilesChanged)
+    // They could not be deleted the last time.
+    Q_PROPERTY(bool voiceFilesFailed READ voiceFilesFailed NOTIFY voiceFilesFailedChanged)
     // NebulaKeys' settings are still to be moved here. A config written now
     // would keep them out for good.
     Q_PROPERTY(bool oldSettingsWait READ oldSettingsWait NOTIFY settingsChanged)
@@ -60,6 +66,9 @@ public:
     QVariantList themes() const;
     bool themesFailed() const;
     bool themesFolderFailed() const;
+    QVariantList voiceEngines() const;
+    int voiceFilesMegabytes() const;
+    bool voiceFilesFailed() const;
     bool oldSettingsWait() const;
 
     // Installed apps for the media-key editor's "app" type:
@@ -69,6 +78,12 @@ public:
     Q_INVOKABLE void set(const QString &key, const QVariant &value);
     // Clear the learned words and pairs.
     Q_INVOKABLE void forgetLearned();
+    // See how much room they take now: a download may be going on. The answer
+    // comes later.
+    Q_INVOKABLE void refreshVoiceFiles();
+    // Delete them and switch voice typing off, at once: it isn't one of the
+    // settings that wait for save().
+    Q_INVOKABLE void deleteVoiceFiles();
     // --show / --hide / --quit the running keyboard.
     Q_INVOKABLE void sendCommand(const QString &command);
     // Read the themes again: a file may have come or gone. The answer comes
@@ -90,6 +105,8 @@ Q_SIGNALS:
     void themesChanged();
     void themesFailedChanged();
     void themesFolderFailedChanged();
+    void voiceFilesChanged();
+    void voiceFilesFailedChanged();
 
 private:
     // Every key in the config file, including ones this page doesn't set.
@@ -103,5 +120,9 @@ private:
     bool m_themesFolderFailed = false;
     // Asking the keyboard for its themes; null when not.
     QProcess *m_themesProbe = nullptr;
+    int m_voiceFilesMegabytes = 0;
+    bool m_voiceFilesFailed = false;
+    // The same for the size of the files for voice typing.
+    QProcess *m_voiceFilesProbe = nullptr;
     QString m_version;
 };

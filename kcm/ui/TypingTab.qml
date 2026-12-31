@@ -70,6 +70,58 @@ Item {
     }
 
     FormCard.FormHeader {
+        title: i18n("Voice typing")
+    }
+    FormCard.FormCard {
+        Layout.fillWidth: true
+
+        FormCard.FormCheckDelegate {
+            text: i18n("Speak what to type: a microphone key in the top strip")
+            description: i18n("Turning this on downloads about 35 MB for each group of languages, from Hugging Face, which sees your computer's internet address, as with any download. After that, your speech is recognized on this computer: the sound is neither saved nor sent anywhere.")
+            checked: kcm.settings.voice === true
+            onToggled: kcm.set("voice", checked)
+        }
+        FormCard.FormComboBoxDelegate {
+            text: i18n("Recognized by")
+            // With one there is nothing to choose.
+            readonly property var engines: kcm.voiceEngines
+            visible: kcm.settings.voice === true && engines.length > 1
+            model: engines.map(engine => engine.text)
+            currentIndex: Math.max(0, engines.findIndex(engine => engine.value === kcm.settings.voice_engine))
+            onActivated: kcm.set("voice_engine", engines[currentIndex].value)
+        }
+        FormCard.FormSpinBoxDelegate {
+            label: i18n("Stop listening after a silence of (seconds)")
+            visible: kcm.settings.voice === true
+            from: 3
+            to: 60
+            value: kcm.settings.voice_silence_s ?? 10
+            onValueModified: kcm.set("voice_silence_s", value)
+        }
+        FormCard.FormButtonDelegate {
+            readonly property int megabytes: kcm.voiceFilesMegabytes
+            text: kcm.settings.voice === true
+                ? i18n("Delete the speech files and turn voice typing off (%1 MB)", megabytes)
+                : i18n("Delete the speech files (%1 MB)", megabytes)
+            description: i18n("All that were downloaded, also for languages you no longer use. Turning voice typing on downloads what it needs again.")
+            visible: megabytes > 0
+            icon.name: "edit-delete"
+            onClicked: kcm.deleteVoiceFiles()
+            // A download makes them more.
+            Timer {
+                interval: 10000
+                repeat: true
+                running: kcm.settings.voice === true && column.visible
+                onTriggered: kcm.refreshVoiceFiles()
+            }
+        }
+        FormCard.FormTextDelegate {
+            visible: kcm.voiceFilesFailed
+            text: i18n("The speech files couldn't be deleted.")
+        }
+    }
+
+    FormCard.FormHeader {
         title: i18n("Passwords")
     }
     FormCard.FormCard {

@@ -152,6 +152,8 @@ pub enum Target {
     Emoji,
     /// The pen: opens the pane to write words on by hand.
     Handwriting,
+    /// The microphone: starts and stops voice typing.
+    Voice,
     /// The `123` strip key: pins the numpad on until tapped off — a
     /// manual override for fields that don't report a number kind.
     Numpad,
@@ -246,7 +248,7 @@ fn sized_to_content(span: f32, width: &[f32]) -> Vec<f32> {
 /// rows; unsplit the right side is empty and the suggestions take the
 /// whole span the controls don't.
 type StripItems = (Vec<(Target, f32)>, Vec<(Target, f32)>);
-fn strip_items(docked: bool, units: f32, sugg: &[f32], split: bool, pen: bool) -> StripItems {
+fn strip_items(docked: bool, units: f32, sugg: &[f32], split: bool, extra: &[Target]) -> StripItems {
     let tail: &[(Target, f32)] = if docked {
         &[
             (Target::Move, 1.0),
@@ -267,7 +269,7 @@ fn strip_items(docked: bool, units: f32, sugg: &[f32], split: bool, pen: bool) -
             (Target::Hide, 0.75),
         ]
     };
-    let tail = with_pen(tail, pen);
+    let tail = with_extra(tail, extra);
     let tail_w: f32 = tail.iter().map(|(_, w)| w).sum();
     let mut left = vec![(Target::Esc, 1.25)];
     if split {
@@ -285,7 +287,7 @@ fn strip_items(docked: bool, units: f32, sugg: &[f32], split: bool, pen: bool) -
             (Target::Settings, 0.75),
             (Target::Hide, 0.75),
         ];
-        let right_tail = with_pen(right_tail, pen);
+        let right_tail = with_extra(right_tail, extra);
         let left_sugg = (units / 2.0 - 1.25).max(0.0);
         let right_sugg = (units / 2.0 - right_tail.iter().map(|(_, w)| w).sum::<f32>()).max(0.0);
         let slots = sugg.len();
@@ -309,11 +311,11 @@ fn strip_items(docked: bool, units: f32, sugg: &[f32], split: bool, pen: bool) -
     }
 }
 
-/// A strip's controls, with the handwriting key before the emoji one if `pen`.
-fn with_pen(controls: &[(Target, f32)], pen: bool) -> Vec<(Target, f32)> {
+/// A strip's controls, with the `extra` keys before the emoji one.
+fn with_extra(controls: &[(Target, f32)], extra: &[Target]) -> Vec<(Target, f32)> {
     let mut controls = controls.to_vec();
-    if let Some(emoji) = controls.iter().position(|(target, _)| pen && *target == Target::Emoji) {
-        controls.insert(emoji, (Target::Handwriting, 0.75));
+    if let Some(emoji) = controls.iter().position(|(target, _)| *target == Target::Emoji) {
+        controls.splice(emoji..emoji, extra.iter().map(|target| (*target, 0.75)));
     }
     controls
 }
@@ -379,7 +381,7 @@ pub fn split_overhang(layout: &Layout, function_row: bool) -> f32 {
 /// `pinned` is the floating split: clusters sit at the surface's edges
 /// sized for `pinned` (the unsplit width — the shared key scale), and
 /// the middle gap is whatever width is left.
-/// `pen` puts the handwriting key in the strip, where there is room.
+/// `extra` keys go in the strip, where there is room.
 #[allow(clippy::too_many_arguments)]
 pub fn targets(
     width: f32,
@@ -391,7 +393,7 @@ pub fn targets(
     sugg_px: &[f32],
     layout: &Layout,
     pinned: Option<f32>,
-    pen: bool,
+    extra: &[Target],
 ) -> Vec<(Rect, Target)> {
     let gap = if split_gap > 0.0 && !emoji_pane { split_gap } else { 0.0 };
     // A pane's own span drives the unit — a ten-unit pad at its surface
@@ -416,7 +418,7 @@ pub fn targets(
     // Split takes the docked strip: the resize grip belongs in the
     // strip's right corner there, not inside a thumb cluster.
     let sugg: Vec<f32> = sugg_px.iter().map(|w| w / unit).collect();
-    let (left, right) = strip_items(docked || gap_px > 0.0, units, &sugg, gap_px > 0.0, pen && units >= 10.0);
+    let (left, right) = strip_items(docked || gap_px > 0.0, units, &sugg, gap_px > 0.0, if units >= 10.0 { extra } else { &[] });
     for (target, width) in left {
         out.push((inset(x, PAD, unit * width, strip_h), target));
         x += unit * width;
@@ -1285,19 +1287,20 @@ mod tests {
 
     #[test]
     fn strip_is_fifteen_units() {
-        for (docked, pen) in [(false, false), (true, false), (false, true), (true, true)] {
+        let extras: [&[super::Target]; 3] = [&[], &[super::Target::Handwriting], &[super::Target::Voice, super::Target::Handwriting]];
+        for (docked, extra) in extras.into_iter().flat_map(|extra| [(false, extra), (true, extra)]) {
             let empty = [0.0; super::SUGGESTION_SLOTS];
-            let (left, right) = super::strip_items(docked, super::UNITS, &empty, false, pen);
+            let (left, right) = super::strip_items(docked, super::UNITS, &empty, false, extra);
             let total: f32 = left.iter().chain(&right).map(|(_, w)| w).sum();
             assert!(right.is_empty() && (total - super::UNITS).abs() < 1e-4, "strip width {total}");
             // The pad's strip: the buttons keep their size, one slot takes
             // the rest of its ten units.
-            let (left, right) = super::strip_items(docked, 10.0, &[0.0], false, pen);
+            let (left, right) = super::strip_items(docked, 10.0, &[0.0], false, extra);
             let pad: f32 = left.iter().chain(&right).map(|(_, w)| w).sum();
             assert!((pad - 10.0).abs() < 1e-4, "pad strip width {pad}");
             // Split: Esc and the suggestions fill the left half's strip,
             // the controls go to the right cluster.
-            let (left, right) = super::strip_items(docked, super::UNITS, &empty, true, pen);
+            let (left, right) = super::strip_items(docked, super::UNITS, &empty, true, extra);
             assert!(!right.is_empty() && (left.iter().map(|(_, w)| w).sum::<f32>() - super::UNITS / 2.0).abs() < 1e-4);
         }
     }
@@ -1332,7 +1335,7 @@ mod tests {
                 &[0.0; super::SUGGESTION_SLOTS],
                 &super::rows(true, true, true),
                 None,
-                function_row,
+                if function_row { &[Target::Voice, Target::Handwriting] } else { &[] },
             );
             for (i, (a, _)) in t.iter().enumerate() {
                 for (b, _) in &t[i + 1..] {
@@ -1354,7 +1357,9 @@ mod tests {
     /// the middle, on any letter layout or top row, with the globe or not.
     #[test]
     fn split_overhang_keeps_keys_on_their_side() {
-        use super::{MEDIA_ROW_DEFAULT, PAD, SPLIT_GAP, UNITS, add_language_key, media_row, rows, split_overhang, split_tail, targets};
+        use super::{
+            MEDIA_ROW_DEFAULT, PAD, SPLIT_GAP, Target, UNITS, add_language_key, media_row, rows, split_overhang, split_tail, targets,
+        };
         let media = ["mute", "mute sleep search", "mute sleep search f1 f2", MEDIA_ROW_DEFAULT];
         for (iso, altgr, list) in [(false, false, 0), (true, false, 1), (false, true, 2), (true, true, 3)] {
             for (function_row, globe) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -1368,7 +1373,8 @@ mod tests {
                 layout.rows[last] = split_tail(layout.rows[last].clone());
                 let (basis, unit) = (936.0, (936.0 - 2.0 * PAD) / UNITS);
                 let width = basis + 2.0 * overhang * unit + 1.0;
-                for (rect, target) in targets(width, 343.0, function_row, false, SPLIT_GAP, true, &[0.0; 5], &layout, Some(basis), globe) {
+                let extra: &[Target] = if globe { &[Target::Voice, Target::Handwriting] } else { &[] };
+                for (rect, target) in targets(width, 343.0, function_row, false, SPLIT_GAP, true, &[0.0; 5], &layout, Some(basis), extra) {
                     let mid = width / 2.0;
                     assert!(rect.x + rect.w <= mid || rect.x >= mid, "{iso} {altgr} {function_row} {globe} {target:?} {rect:?}");
                 }

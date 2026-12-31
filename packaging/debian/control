@@ -25,6 +25,8 @@ Depends: ${misc:Depends}, ${shlibs:Depends},
  plasma-workspace,
  kwin | kwin-wayland,
  libwayland-client0
+Recommends: curl,
+ pipewire-bin | pulseaudio-utils
 Provides: nebulakeys (= ${binary:Version})
 Conflicts: nebulakeys
 Replaces: nebulakeys

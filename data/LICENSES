@@ -28,6 +28,15 @@ The network that reads handwriting, in the program
     L. Schomaker (https://doi.org/10.5281/zenodo.7894283).
   Both CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
 
+The speech recogniser, in the program, and the files voice typing downloads
+  TinyASR by dkaraush (https://github.com/dkaraush/tinyasr), unchanged.
+  Apache License 2.0, below.
+  The files were trained mainly on YODAS v3 by ESPnet
+  (https://huggingface.co/datasets/espnet/yodas3), CC BY 3.0:
+  https://creativecommons.org/licenses/by/3.0/
+  One of them is Silero VAD (https://github.com/snakers4/silero-vad),
+  MIT License, Copyright (c) 2020-present Silero Team.
+
 ------------------------------------------------------------------------------
 
                                  Apache License

@@ -81,6 +81,13 @@ impl Vocabulary {
         self.parts.iter().any(|(_, words)| words.knows(word))
     }
 
+    /// Whether a language spells `word`, which has a capital, without one.
+    pub fn in_lowercase(&self, word: &str) -> bool {
+        // "I'm" and "I", whatever another language says about "i".
+        let small = word.to_lowercase();
+        small != "i" && !small.starts_with("i'") && self.parts.iter().any(|(_, words)| words.form(&small, true) == Some(small.as_str()))
+    }
+
     /// Whether `typed` can still become a word of one of the languages.
     pub fn continues(&self, typed: &str) -> bool {
         self.parts.iter().any(|(_, words)| words.continues(typed))
@@ -399,6 +406,13 @@ mod tests {
 
     fn strip(words: &Vocabulary, typed: &str, previous: Option<&str>) -> Vec<String> {
         words.arrange(typed, previous.as_slice(), &vec![None; 5]).into_iter().flatten().collect()
+    }
+
+    #[test]
+    fn names_keep_their_capital() {
+        let words = both();
+        assert!(["Hello", "How", "Perché"].iter().all(|word| words.in_lowercase(word)));
+        assert!(["I", "I'm", "Monday", "Francia", "Xyzzy", ""].iter().all(|word| !words.in_lowercase(word)));
     }
 
     /// Lists of next words, as in `next_lists::tests::file`.

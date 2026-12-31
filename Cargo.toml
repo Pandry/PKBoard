@@ -10,12 +10,16 @@ repository = "https://github.com/Pandry/PKBoard"
 
 [dependencies]
 evdev = "0.13.2"
+flate2 = "1.1"
 fontdue = "0.9.5"
 freedesktop-icons = "0.4.0"
 ksni = { version = "0.3.8", default-features = false, features = ["blocking", "async-io"] }
 resvg = { version = "0.51.0", default-features = false }
+rustix = { version = "1", features = ["process"] }
+sha2 = { version = "0.11", default-features = false }
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
 tiny-skia = "0.12.0"
+tinyasr = { path = "third_party" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }

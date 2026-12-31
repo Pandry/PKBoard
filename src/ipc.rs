@@ -137,6 +137,7 @@ pub fn listen(tx: Sender<Msg>) -> bool {
                 "reload" => Msg::Reload,
                 "forget" => Msg::ForgetLearned,
                 "tutorial" => Msg::Tutorial,
+                "voice" => Msg::TapVoice,
                 _ => continue,
             };
             // Fails only while quitting. Keep the socket open even then: a
