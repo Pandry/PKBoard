@@ -305,7 +305,7 @@ impl Dispatch2<ZwpTabletToolV2, App> for PenData {
                 }
             }
             Event::ProximityOut => app.pen.pens.leave(&id),
-            Event::Motion { x, y } => app.pen.pens.motion(&id, (x, y)),
+            Event::Motion { x, y } => app.pen.pens.motion(&id, app.wide.settled((x, y))),
             Event::Down { serial } => {
                 app.press_serial = serial;
                 app.pen.pens.tip(&id, true);

@@ -75,7 +75,7 @@ def keymap(layout):
 class Display:
     """One private Wayland display per test. Supports only PKBoard's required requests."""
 
-    def __init__(self, exe, data, layout="us", config="", screen=None, env=None, dictionaries=None, plasma=None, layouts=0, panel=False, copied=None, files=None, before=None):
+    def __init__(self, exe, data, layout="us", config="", screen=None, env=None, dictionaries=None, plasma=None, layouts=0, panel=False, copied=None, files=None, before=None, scale=None):
         self.tmp = tempfile.TemporaryDirectory(prefix="pk-test-")
         self.home = Path(self.tmp.name)
         self.out = self.home / ".local/share/pkboard"
@@ -152,6 +152,12 @@ class Display:
             "org_kde_kwin_fake_input": 4,
         }
         self.globals["zwp_input_method_v1"] = 1
+        self.globals["wl_subcompositor"] = 1
+        self.globals["wp_viewporter"] = 1
+        # A fractional scale such as 1.25, as KWin offers it.
+        if scale:
+            self.globals["wp_fractional_scale_manager_v1"] = 1
+        self.scale = scale
         # KWin's panel at the bottom: the docked and the lock screen's keyboard.
         if panel:
             self.globals["zwp_input_panel_v1"] = 1
@@ -177,6 +183,24 @@ class Display:
         self.margin = None
         self.regions = {}
         self.region = None
+        # The keyboard's subsurfaces: id -> place, size, buffer and source.
+        self.pieces = {}
+        self.viewports = {}
+        self.stretched = {}
+        # What the layer surface asked for since its last commit.
+        self.layer = {}
+        # The keyboard's buffer on the screen; and all that are, by content.
+        self.board = None
+        self.in_use = {}
+        # Frames with a new picture, and pieces that went, in order.
+        self.order = []
+        # What KWin takes as the panel's size, each time that it changed.
+        self.geometries = []
+        self.damage = []
+        # Frames that wait for `end_frame`, and the keyboard's commits.
+        self.slow = False
+        self.waiting = []
+        self.steps = 0
         self.last_id = 0xFEFFFFFF
         self.ctx = 0
         self.pen_over = None
@@ -294,9 +318,28 @@ class Display:
                 self.send_map()
                 self.send(args[0], 5, 25, 400)
         elif kind == "wl_compositor" and op == 0:
+            # In case it turns out to be a piece.
+            self.before_piece = (self.ids.get("wl_surface"), self.entered, self.configured, self.pen_over)
             self.name(args[0], "wl_surface")
             self.entered = self.configured = False
             self.pen_over = None
+        elif kind == "wl_subcompositor" and op == 1:
+            _, surface, parent = args
+            assert parent == self.before_piece[0], "a piece of something else than the keyboard"
+            self.objects[args[0]] = ("subsurface", surface)
+            self.objects[surface] = ("piece", surface)
+            self.ids["wl_surface"], self.entered, self.configured, self.pen_over = self.before_piece
+            self.pieces[surface] = {"buffer": None, "region": None, "source": None, "size": None}
+        elif kind == "wp_viewporter" and op == 1:
+            self.name(args[0], "viewport")
+            self.viewports[args[0]] = args[1]
+        elif kind == "viewport":
+            self.viewport(obj, op, body)
+        elif kind == "wp_fractional_scale_manager_v1" and op == 1:
+            self.name(args[0], "fractional_scale")
+            self.send(args[0], 0, int(self.scale * 120))
+        elif isinstance(kind, tuple):
+            self.handle_piece(*kind, obj, op, args, body)
         elif kind == "wl_compositor" and op == 1:
             self.name(args[0], "wl_region")
             self.regions[args[0]] = []
@@ -325,12 +368,13 @@ class Display:
             self.name(args[0], "input_panel_surface")
             self.configured = True  # it gets no configure
         elif kind == "layer":
+            # These count from the surface's next commit on.
             if op == 0:
-                self.size = args
+                self.layer["size"] = args
             if op == 1:
-                self.anchor = args[0]
+                self.layer["anchor"] = args[0]
             if op == 3:
-                self.margin = struct.unpack("=4i", body)
+                self.layer["margin"] = struct.unpack("=4i", body)
             if op == 7:
                 self.send(1, 1, obj)
         elif kind == "wl_shm":
@@ -349,13 +393,21 @@ class Display:
         elif kind == "wl_surface":
             if op == 0:
                 self.send(1, 1, obj)
+                if obj == self.ids.get("wl_surface"):
+                    self.board = None
+                    self.release_buffers()
             if op == 1:
                 self.attached = args[0]
             if op == 3:
                 self.frames.append(args[0])
             if op == 5:
                 self.region = self.regions.get(args[0])
+            if op == 9:
+                self.damage.append(args)
             if op == 6:
+                self.steps += 1
+                vars(self).update(self.layer)
+                self.layer.clear()
                 if not self.configured:
                     self.configured = True
                     self.send("layer", 0, 1, *self.size)
@@ -367,12 +419,18 @@ class Display:
                     shot = hashlib.sha256(self.image[3]).hexdigest()
                     if self.shots[-1:] != [shot]:
                         self.shots.append(shot)
-                    self.send(self.attached, 0)
-                    self.attached = None
-                for callback in self.frames:
-                    self.send(callback, 0, 200)
-                    self.send(1, 1, callback)
+                    size = self.surface_size(obj, w, h)
+                    if self.geometries[-1:] != [size]:
+                        self.geometries.append(size)
+                    self.board, self.attached = self.attached, None
+                    self.order.append(("frame", size))
+                for piece in self.pieces.values():
+                    self.show_piece(piece)
+                self.release_buffers()
+                self.waiting += self.frames
                 self.frames.clear()
+                if not self.slow:
+                    self.end_frame()
         elif kind == "context":
             if op == 1:
                 self.events.append(("text", body[8 : 8 + args[1] - 1].decode()))
@@ -380,6 +438,82 @@ class Display:
                 self.events.append(("delete", struct.unpack_from("=i", body)[0], args[1]))
         elif kind == "org_kde_kwin_fake_input" and op == 10:
             self.events.append(("key", args[0], args[1]))
+
+    def end_frame(self):
+        for callback in self.waiting:
+            self.send(callback, 0, 200)
+            self.send(1, 1, callback)
+        self.waiting.clear()
+
+    def surface_size(self, surface, w, h):
+        """A surface's size in logical pixels: its viewport's, if that has one."""
+        return next((v for k, v in self.stretched.items() if self.viewports.get(k) == surface), (w, h))
+
+    def viewport(self, obj, op, body):
+        piece = self.pieces.get(self.viewports[obj])
+        if op == 0:
+            self.stretched.pop(obj, None)
+            self.viewports.pop(obj)
+            self.send(1, 1, obj)
+        elif op == 1:
+            piece["source"] = tuple(v / 256 for v in struct.unpack("=4i", body))
+        elif op == 2:
+            size = struct.unpack("=2i", body)
+            assert min(size) > 0, "an empty viewport ends the connection"
+            if piece:
+                piece["size"] = size
+            else:
+                self.stretched[obj] = size
+
+    def handle_piece(self, kind, surface, obj, op, args, body):
+        piece = self.pieces.get(surface)
+        if op == 0:
+            # Either object's end takes the piece off the screen.
+            if self.pieces.pop(surface, None):
+                self.order.append("piece gone")
+                self.release_buffers()
+            self.send(1, 1, obj)
+        elif kind == "subsurface" and op == 1:
+            piece["next"] = struct.unpack("=2i", body)
+        elif kind == "piece" and op == 1:
+            piece["buffer"] = args[0]
+        elif kind == "piece" and op == 5:
+            piece["region"] = self.regions.get(args[0])
+
+    def release_buffers(self):
+        """Give back what nothing shows any more, as KWin does. Until then the
+        keyboard must leave a buffer alone."""
+        used = {self.board, *(p["buffer"] for p in self.pieces.values() if "at" in p)} - {None}
+        for buffer in self.in_use.keys() - used:
+            if self.in_use.pop(buffer) and buffer in self.buffers:
+                self.send(buffer, 0)
+        for buffer in used:
+            assert buffer in self.buffers, "a buffer went while it was shown"
+            fd, off, _, h, stride = self.buffers[buffer]
+            now = hashlib.sha256(os.pread(fd, h * stride, off)).digest()
+            assert self.in_use.setdefault(buffer, now) == now, "a buffer changed while it was shown"
+
+    def show_piece(self, piece):
+        """Its place counts from the keyboard's commit on."""
+        piece["at"] = piece.pop("next", piece.get("at"))
+        _, _, w, h, _ = self.buffers[piece["buffer"]]
+        if piece["source"]:
+            x, y, sw, sh = piece["source"]
+            assert x >= 0 and y >= 0 and x + sw <= w and y + sh <= h, "a source past the buffer ends the connection"
+
+    def boxes(self):
+        """The outline's boxes: each is an inside and four lines."""
+        parts = [(*p["at"], *p["size"]) for p in self.pieces.values()]
+        return [self.around(parts[i : i + 5]) for i in range(0, len(parts), 5)]
+
+    def outline(self):
+        """The box around all pieces on the screen: x, y, width, height."""
+        return self.around([(*p["at"], *p["size"]) for p in self.pieces.values()]) if self.pieces else None
+
+    @staticmethod
+    def around(boxes):
+        x, y = min(b[0] for b in boxes), min(b[1] for b in boxes)
+        return x, y, max(b[0] + b[2] for b in boxes) - x, max(b[1] + b[3] for b in boxes) - y
 
     def send_map(self, layout=None):
         if layout:
@@ -657,7 +791,8 @@ def move_to(t, touch, x, y):
 
 
 def hold(t, key, touch=False):
-    x, y = t.pos(key)
+    """Press a key, or a position in 1/256 pixels."""
+    x, y = key if isinstance(key, tuple) else t.pos(key)
     if touch == "pen":
         t.pen_move(x, y)
         t.pen_down(x, y)
@@ -2242,12 +2377,17 @@ def run_checks(binary, data):
         x, y = resize_grip(t)
         fingers(t, ("down", 2, (x * 256, y * 256)))
         heights = []
+        top = 800 - t.margin[2] - t.size[1]
         for i in range(5):
-            top = 800 - t.margin[2] - t.size[1]
             slide(t, x + i % 2, y + 20 - top)
-            heights.append(t.size[1])
+            heights.append(t.outline()[3])
         fingers(t, ("up", 2))
-        check("Resizing the split under a still finger", (heights, t.margin), ([323] * 5, (0, 0, 800 - 343, 0)))
+        t.run(0.2)
+        check(
+            "Resizing the split under a still finger",
+            (heights, t.size[1], t.margin, t.outline()),
+            ([323] * 5, 323, (0, 0, 800 - 343, 0), None),
+        )
 
     with app(config=moved, screen=(1920, 1080)) as t:
         t.focus()
@@ -2258,6 +2398,263 @@ def run_checks(binary, data):
         fingers(t, ("up", 2))
         t.run(0.2)
         check("Resizing the moved split", (edges(t)[:2], 60 < gap - edges(t)[2] < 110, t.margin), ((300, 300), True, (0, 0, 400, 0)))
+
+    # Dragging what is as wide as the screen. The keyboard itself stays as it
+    # is until the end, so KWin sees one new size at most, and has nothing to
+    # upload: only small pieces over it move, once a frame.
+    docked, halves = "mode = docked\n", "mode = floating\nsplit = true\n"
+
+    def wide(config, scale=1.25):
+        return app(config=config, screen=(2048, 1280), panel=True, scale=scale)
+
+    def saved_size(t):
+        """What the config file has of the size and place of the keys."""
+        lines = (t.home / ".config/pkboard/config").read_text().splitlines()
+        found = dict(line.split(" = ", 1) for line in lines if " = " in line)
+        return tuple(int(found[k]) for k in ("width", "dock_width", "height", "dock_x", "split_inset", "split_lift"))
+
+    def grab(t, how, grip):
+        """Press a grip, and return how to drag it to somewhere from there."""
+        touch = {"touch": True, "pen": "pen"}.get(how, False)
+        t.run(0.2)
+        x, y = resize_grip(t) if grip == "resize" else t.hits()["move"]
+        hold(t, (x * 256, y * 256), touch)
+        t.geometries, t.damage, t.steps = t.geometries[-1:], [], 0
+
+        def drag(right, down, wait=0.02):
+            move_to(t, touch, int((x + right) * 256), int((y + down) * 256))
+            t.run(wait)
+
+        return drag, lambda: (release(t, touch), t.run(0.25))
+
+    # The width, height and place of the box that the outline makes.
+    for name, config, by, boxes, size, saved in [
+        ("dock", docked, (-60, -120), [(616, -120, 816, 463)], (2048, 463), (936, 816, 463, 0, 0, 0)),
+        ("smaller dock", docked, (50, 90), [(506, 90, 1036, 253)], (2048, 253), (936, 1036, 253, 0, 0, 0)),
+        ("full dock", docked + "dock_layout = full\n", (-60, -120), [(0, -120, 2048, 463)], (2048, 463), (936, 936, 463, 0, 0, 0)),
+        ("split dock", docked + "split = true\n", (-60, -120), [(0, -120, 535, 463), (1513, -120, 535, 463)], (2048, 463), (936, 996, 463, 0, 0, 0)),
+        ("floating split", halves + "split_inset = 70\n", (-60, -120), [(70, -120, 535, 463), (1443, -120, 535, 463)], (2048, 463), (996, 936, 463, 0, 70, 0)),
+    ]:
+        for how in ("mouse", "touch", "pen"):
+            with wide(config) as t:
+                before = saved_size(t)
+                drag, let_go = grab(t, how, "resize")
+                for i in range(1, 11):
+                    drag(by[0] * i / 10, by[1] * i / 10)
+                t.run(0.1)
+                through = all(p["region"] == [] for p in t.pieces.values())
+                check(
+                    f"Resizing the {name} only shows an outline, {how}",
+                    (t.boxes(), through, t.geometries, t.damage, t.steps <= 10, saved_size(t) == before),
+                    (boxes, True, [(2048, 343)], [], True, True),
+                )
+                t.order.clear()
+                let_go()
+                check(
+                    f"The outline of the {name} goes with the first new frame, {how}",
+                    t.order[: 1 + 5 * len(boxes)],
+                    [("frame", size)] + ["piece gone"] * 5 * len(boxes),
+                )
+                check(
+                    f"Resizing the {name} ends in one new size, {how}",
+                    (t.outline(), t.geometries, t.image[:2], saved_size(t)),
+                    (None, [(2048, 343), size], (2560, int(size[1] * 1.25 + 0.5)), saved),
+                )
+
+    # The keys themselves move, all of them along.
+    for name, config, by, at, saved in [
+        ("dock's keys", docked, (-250, 40), [(306, 0)], (936, 936, 343, -250, 0, 0)),
+        ("halves", halves, (-250, -200), [(250, -200), (1296, -200)], (936, 936, 343, 0, 250, 200)),
+    ]:
+        for how in ("touch", "pen"):
+            with wide(config) as t:
+                hits = dict(t.hits())
+                drag, let_go = grab(t, how, "move")
+                # The drag counts from where it leaves the deadzone.
+                drag(0, -14)
+                for i in range(1, 11):
+                    drag(by[0] * i / 10, by[1] * i / 10 - 14)
+                t.run(0.1)
+                places = sorted(p["at"] for p in t.pieces.values())
+                if name == "halves":
+                    # The right one's edge is the screen's, less the inset.
+                    right = next(p for p in t.pieces.values() if p["at"] == places[1])
+                    places[1] = (places[1][0] + right["size"][0] - 502, places[1][1])
+                check(
+                    f"Moving the {name} slides a picture of them, {how}",
+                    (places, t.geometries, len(t.damage), t.steps <= 11, t.margin in (None, (0, 0, 0, 0))),
+                    (at, [(2048, 343)], 1, True, True),
+                )
+                t.order.clear()
+                let_go()
+                check(
+                    f"The picture of the {name} goes with the first new frame, {how}",
+                    t.order[: 1 + len(at)],
+                    [("frame", (2048, 343))] + ["piece gone"] * len(at),
+                )
+                now = t.hits()
+                check(
+                    f"Moving the {name} ends with them there, {how}",
+                    (t.outline(), t.geometries, now["esc"][0] - hits["esc"][0], saved_size(t)),
+                    (None, [(2048, 343)], by[0] if config == docked else -by[0], saved),
+                )
+
+    # The outline shows the halves as they will be: up to the keys next to the
+    # gap, whose edge is what the input region of the floating split has.
+    for by in [(0, -50), (-100, -50), (200, 60)]:
+        with wide(halves + "split_inset = 70\n") as t:
+            drag, let_go = grab(t, "touch", "resize")
+            drag(*by)
+            coming = t.boxes()
+            let_go()
+            close = [max(abs(a - b) for a, b in zip((x, w), (rx, rw))) <= 2 for (x, _, w, _), (rx, _, rw, _) in zip(coming, t.region)]
+            check(f"The outline fits the new halves, {by}", (len(coming), close), (2, [True, True]))
+
+    # KWin sends no motion as the keyboard's top edge moves under a resting
+    # mouse: the next press is where that is now, not where it was.
+    for name, config in [("dock", docked), ("split dock", docked + "split = true\n"), ("floating split", halves)]:
+        for down in (90, 60, -120):
+            with wide(config) as t:
+                t.focus()
+                drag, let_go = grab(t, "mouse", "resize")
+                x, y = resize_grip(t)
+                drag(0, down)
+                let_go()
+                t.events.clear()
+                t.press_again()
+                pressed = t.events[:]
+                t.events.clear()
+                # On the screen it is `down` lower, and so is the top edge.
+                t.point(x * 256, y * 256)
+                t.press_again()
+                check(f"Resting mouse after resizing the {name} by {down}", pressed, t.events)
+
+    # A second move begins while the frame that ends the first is late.
+    for how in ("touch", "pen"):
+        for steps in (1, 3):
+            with wide(halves) as t:
+                touch = {"touch": True, "pen": "pen"}[how]
+                x, y = t.hits()["move"]
+
+                def at(right, down):
+                    """A place on the screen, from the surface as it is now."""
+                    return (x + right) * 256, (y + down + t.margin[2]) * 256
+
+                def go(right, down):
+                    move_to(t, touch, *at(right, down))
+                    t.run(0.03)
+
+                hold(t, at(0, 0), touch)
+                go(0, -14)
+                t.slow = True
+                go(-50, -114)
+                release(t, touch)
+                hold(t, at(-50, -100), touch)
+                go(-50, -114)
+                for i in range(1, steps + 1):
+                    go(-50, -114 - 10 * i)
+                t.slow = False
+                t.end_frame()
+                t.run(0.1)
+                caught_up = {y - t.margin[2] for _, y in (p["at"] for p in t.pieces.values())}
+                go(-50, -164)
+                release(t, touch)
+                t.run(0.2)
+                check(
+                    f"A second move before the first one's last frame, {how}, {steps}",
+                    (caught_up, t.margin[2], saved_size(t)[4:]),
+                    ({-100 - 10 * steps}, 150, (50, 150)),
+                )
+
+    # Something else that places the keyboard, like news of the screen, doesn't
+    # bring the new size and place without the keys.
+    for grip, by in [("move", (-50, -100)), ("resize", (-60, -60))]:
+        with wide(halves) as t:
+            t.run(0.6)  # Past the check that follows the start.
+            drag, let_go = grab(t, "touch", grip)
+            drag(-20, -20)  # Out of the deadzone.
+            t.slow = True
+            drag(*by)
+            t.order.clear()
+            before, layer = t.steps, (t.size, t.margin)
+            let_go()
+            t.resize_screen(2048, 1280)
+            t.run(0.1)
+            early = (t.steps - before, (t.size, t.margin) == layer, t.order[:])
+            t.slow = False
+            t.end_frame()
+            t.run(0.1)
+            check(f"Size, place and keys change together, {grip}", (early, (t.size, t.margin) != layer, t.order[0][0]), ((0, True, []), True, "frame"))
+
+    # However many steps come while a frame is on its way, the next one shows
+    # the last of them.
+    for grip, config in [("resize", docked), ("move", docked), ("resize", halves), ("move", halves)]:
+        with wide(config, scale=None) as t:
+            drag, let_go = grab(t, "touch", grip)
+            drag(-20, -20)  # Out of the deadzone.
+            t.slow = True
+            drag(-25, -25)
+            first, t.steps = t.outline(), 0
+            for i in range(30):
+                drag(-30 - i, -30 - i, wait=0.002)
+            t.run(0.1)
+            waited, same = t.steps, t.outline() == first
+            t.end_frame()
+            t.run(0.1)
+            check(
+                f"One frame for many steps, {grip}, {config.split()[2]}",
+                (waited, same, t.steps, t.outline() != first),
+                (0, True, 1, True),
+            )
+            t.slow = False
+            t.end_frame()
+            let_go()
+            check(f"... and the drag ends as usual, {grip}, {config.split()[2]}", (t.outline(), len(t.waiting)), (None, 0))
+
+    # Whatever cuts a resize short: the outline goes, and the size stays.
+    def screen_gone(t):
+        t.send("wl_registry", 1, list(t.globals).index("wl_output") + 1)
+
+    cuts = [
+        ("a cancelled touch", "touch", lambda t: t.send("wl_touch", 4)),
+        ("a pen that is gone", "pen", lambda t: t.pen_event(5)),
+        ("the screen locking", "touch", lambda t: t.lock()),
+        ("the screen locking", "mouse", lambda t: t.lock()),
+        ("the screen going", "mouse", screen_gone),
+        ("hiding it", "mouse", lambda t: t.command("--hide")),
+        ("another field", "touch", lambda t: t.focus(purpose=3)),
+    ]
+    for config in (docked, halves):
+        for what, how, cut in cuts:
+            if what == "the screen going" and config == halves:
+                continue  # KWin closes that surface itself.
+            with wide(config) as t:
+                before = saved_size(t)
+                drag, let_go = grab(t, how, "resize")
+                drag(-40, -80)
+                shown = len(t.pieces) > 0
+                cut(t)
+                t.run(0.3)
+                check(
+                    f"Resizing cut short by {what}, {how}, {config.split()[2]}",
+                    (shown, t.pieces, saved_size(t), t.exited()),
+                    (True, {}, before, None),
+                )
+
+    # And a move: the keys are back on the keyboard, where they got to.
+    for config, saved in [(docked, (936, 936, 343, -80, 0, 0)), (halves, (936, 936, 343, 0, 80, 46))]:
+        with wide(config) as t:
+            drag, let_go = grab(t, "touch", "move")
+            drag(0, -14)
+            drag(-80, -60)
+            shown, empty = len(t.pieces), t.image[3]
+            t.send("wl_touch", 4)
+            t.run(0.3)
+            check(
+                f"Moving cut short, {config.split()[2]}",
+                (shown, t.pieces, saved_size(t), len(set(empty)) <= 4 < len(set(t.image[3]))),
+                (1 if config == docked else 2, {}, saved, True),
+            )
 
     with app() as t:
         t.click("gear")

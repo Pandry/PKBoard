@@ -3,6 +3,7 @@
 //! uinput otherwise.
 
 mod pen_input;
+mod wide_drag;
 mod writing;
 
 use std::time::{Duration, Instant};
@@ -42,6 +43,7 @@ use smithay_client_toolkit::{
         wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
+    subcompositor::SubcompositorState,
 };
 use std::sync::Arc;
 use tiny_skia::{Pixmap, PixmapMut};
@@ -61,6 +63,7 @@ use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
     xdg_activation_v1::XdgActivationV1,
 };
+use wide_drag::WideDrag;
 
 use crate::config::{Config, ModifierTap, data_dir};
 use crate::discretion::Discretion;
@@ -82,6 +85,7 @@ use crate::theme::{DARK, LIGHT, Palette};
 use crate::themes::{CurrentTheme, Look};
 use crate::typing::{AltKind, Output, Typing, Unconfirmed};
 use crate::vocabulary::Vocabulary;
+use crate::wide_drag::Size;
 use crate::word_menu::WordMenu;
 use crate::{Msg, ipc, kde, language_choice, plasma_keyboard, swipe, tray, word_files};
 use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
@@ -269,9 +273,8 @@ enum Drag {
     SplitMoveAbsolute { grab: (f64, f64), start: Place },
     /// Moves the bottom-right corner, where the grip is. The top-left corner
     /// stays put, so surface-local positions stay valid. Keeps square keys
-    /// unless `free`. On the floating split sideways scales the clusters
-    /// (`start_w`, the config width) and vertical moves the top edge.
-    Resize { start_local: (f64, f64), start_size: (u32, u32), start_w: f32, free: bool },
+    /// unless `free`.
+    Resize { start_local: (f64, f64), start_size: (u32, u32), free: bool },
     /// Scrolls the emoji pane's grid; `last_y` is the pointer's previous
     /// position, deltas moving the window's offset row by row.
     Emoji { last_y: f64 },
@@ -280,9 +283,9 @@ enum Drag {
     /// Scrolls the category rail; the same direct-follow model as the
     /// main grid's drag, on the rail's own offset.
     Rail { last_y: f64 },
-    /// The docked grip: sideways sizes the key area (the split's
-    /// clusters), up/down the dock's height.
-    Dock { start_local: (f64, f64), start_size: (u32, u32), split: bool },
+    /// The grip of the dock and of the floating split: sideways sizes the key
+    /// area (the split's clusters), up/down the height. Applied at the end.
+    WideResize { start_local: (f64, f64), start: Size },
     /// The docked move grip: sideways slides the centred key area along
     /// the dock, to a remembered `dock_x`.
     DockMove { start_local: (f64, f64), start_x: i32 },
@@ -496,6 +499,8 @@ pub struct App {
     /// `pressed` types a character and began while typing was hidden.
     press_hidden: bool,
     drag: Option<Drag>,
+    /// What a drag of a keyboard as wide as the screen shows.
+    wide: WideDrag,
     /// The output changed during a drag: fit the panel to it afterwards.
     fit_pending: bool,
     /// The held key's repeat timer, and the key's code.
@@ -972,6 +977,7 @@ pub fn run(mode: Mode) -> End {
         eprintln!("pkboard: this compositor lacks layer-shell (zwlr_layer_shell_v1); KWin 6 has it.");
         return End::Failed;
     };
+    let wl_compositor = compositor.wl_compositor().clone();
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
     let cursor_shapes = CursorShapeManager::bind(&globals, &qh).ok();
     let input_method = if keyboard { globals.bind::<ZwpInputMethodV1, App, ImData>(&qh, 1..=1, ImData).ok() } else { None };
@@ -1124,6 +1130,7 @@ pub fn run(mode: Mode) -> End {
         pressed: None,
         press_hidden: false,
         drag: None,
+        wide: WideDrag::new(SubcompositorState::bind(wl_compositor, &globals, &qh).ok()),
         fit_pending: false,
         repeat: None,
         hold: None,
@@ -1276,7 +1283,11 @@ pub fn run(mode: Mode) -> End {
             app.config.save();
             app.config_dirty = false;
         }
-        if app.dirty && !app.frame_pending {
+        if app.frame_pending {
+            // One frame at a time, with the newest of what happened.
+        } else if app.wide.moved() {
+            app.show_drag();
+        } else if app.dirty && !app.wide.carrying() {
             app.draw();
         }
         let _ = app.conn.flush();
@@ -1582,7 +1593,7 @@ impl App {
             Msg::TrayMenuOpened => {
                 if let Some(layer) = &self.layer {
                     layer.set_layer(Layer::Top);
-                    layer.commit();
+                    self.commit_layer();
                     self.below_menu = true;
                 }
             }
@@ -1748,9 +1759,13 @@ impl App {
     /// How far the floating split's halves can move on `output`.
     fn split_room(&self, output: Option<(i32, i32)>) -> Room {
         let Some(output) = output else { return Room::UNKNOWN };
-        let unit = (self.config.width as f32 - 2.0 * layout::PAD) / layout::UNITS;
-        let overhang = layout::split_overhang(&self.alpha, self.config.function_row) * unit;
-        Room::new(output, (self.config.width, self.config.height), overhang)
+        Room::new(output, (self.config.width, self.config.height), self.split_overhang(self.config.width))
+    }
+
+    /// How far a split's keys reach past the middle of a board `width` wide.
+    fn split_overhang(&self, width: u32) -> f32 {
+        let unit = (width as f32 - 2.0 * layout::PAD) / layout::UNITS;
+        layout::split_overhang(&self.alpha, self.config.function_row) * unit
     }
 
     /// Where the floating split's halves are on `output`: the saved place,
@@ -1773,6 +1788,22 @@ impl App {
 
     /// Size and place the floating surface for the shape it has now.
     fn place_layer(&self, output: Option<(i32, i32)>) {
+        self.arrange_layer(output);
+        self.commit_layer();
+    }
+
+    /// Not while the end of a drag waits for its frame: that has to come with
+    /// the new size and place, and commits this as well.
+    fn commit_layer(&self) {
+        if let Some(layer) = &self.layer
+            && !self.wide.waits_for_frame()
+        {
+            layer.commit();
+        }
+    }
+
+    /// The same, but it waits for the surface's next commit.
+    fn arrange_layer(&self, output: Option<(i32, i32)>) {
         let Some(layer) = &self.layer else { return };
         let (w, h) = self.size();
         layer.set_size(w, h);
@@ -1787,7 +1818,6 @@ impl App {
             layer.set_anchor(Anchor::TOP | Anchor::LEFT);
             layer.set_margin(y, 0, 0, x);
         }
-        layer.commit();
     }
 
     /// The lock screen's password field sits a little below the middle, and
@@ -1866,6 +1896,7 @@ impl App {
         self.pressed = None;
         self.hover = None;
         self.drop_fractional();
+        self.wide.surface_gone();
         // input_panel_surface has no destructor; destroying the surface ends it.
         surface.destroy();
         self.panel_output = None;
@@ -1984,7 +2015,7 @@ impl App {
             && let Some(layer) = &self.layer
         {
             layer.set_layer(Layer::Overlay);
-            layer.commit();
+            self.commit_layer();
         }
     }
 
@@ -2044,6 +2075,7 @@ impl App {
         self.pressed = None;
         self.hover = None;
         self.drop_fractional();
+        self.wide.surface_gone();
         self.layer = None;
         // input_panel_surface has no destructor; destroying the surface ends it.
         if let Some((surface, _panel)) = self.dock.take() {
@@ -4074,6 +4106,7 @@ impl App {
             return;
         }
         surface.commit();
+        self.wide_drawn(buffer, (pw, ph), f, fractional);
         self.frame_pending = true;
         self.dirty = false;
     }
@@ -5366,22 +5399,13 @@ impl App {
                     self.pressed = None;
                     self.reset_size();
                 } else {
-                    self.drag = Some(if self.docked() && !self.locked() {
-                        Drag::Dock {
-                            start_local: self.pointer_pos,
-                            start_size: (self.config.dock_width, self.config.height),
-                            split: self.split_active(),
-                        }
+                    self.drag = Some(if (self.docked() && !self.locked()) || self.floating_split() {
+                        Drag::WideResize { start_local: self.pointer_pos, start: self.wide_size() }
                     } else {
                         // The drag measures from the drawn surface — on
                         // an adaptive pane that's the pane size, not the
                         // base config's.
-                        Drag::Resize {
-                            start_local: self.pointer_pos,
-                            start_size: self.size(),
-                            start_w: self.config.width as f32,
-                            free: button == BTN_RIGHT,
-                        }
+                        Drag::Resize { start_local: self.pointer_pos, start_size: self.size(), free: button == BTN_RIGHT }
                     });
                 }
             }
@@ -5903,6 +5927,7 @@ impl App {
         self.cursor_slide = None;
         self.backspace_slide = None;
         self.stop_repeat();
+        self.apply_wide_resize();
         self.end_drag();
         // The clipboard key's tap: the hold already opened Klipper — a
         // release still on the key fetches the recent-items picker.
@@ -5921,11 +5946,14 @@ impl App {
     /// is gone.
     fn end_drag(&mut self) {
         let Some(drag) = self.drag.take() else { return };
+        self.end_wide_drag();
         // Only position/size drags write the config back; an emoji scroll
         // changes nothing about where the surface sits. The split's moves
         // mark it as they go.
-        self.config_dirty |=
-            matches!(drag, Drag::Move { .. } | Drag::MoveAbsolute { .. } | Drag::Resize { .. } | Drag::Dock { .. } | Drag::DockMove { .. });
+        self.config_dirty |= matches!(
+            drag,
+            Drag::Move { .. } | Drag::MoveAbsolute { .. } | Drag::Resize { .. } | Drag::WideResize { .. } | Drag::DockMove { .. }
+        );
         if self.fit_pending {
             self.fit_to_output();
         }
@@ -6071,6 +6099,9 @@ impl App {
             }
         }
         if let Some(&Drag::DockMove { start_local, start_x }) = self.drag.as_ref() {
+            if self.wide.settling() {
+                return;
+            }
             // The offset counts from centre in both directions.
             let (w, _) = self.size();
             let kw = (self.config.dock_width as f32).clamp(MIN_W as f32, (w as f32 - 2.0 * layout::PAD).max(MIN_W as f32));
@@ -6078,40 +6109,26 @@ impl App {
             let x = start_x + (self.pointer_pos.0 - start_local.0) as i32;
             let x = x.clamp(-room, room);
             if x != self.config.dock_x {
+                let carried = self.carry();
                 self.config.dock_x = x;
-                self.layout_hits();
                 self.config_dirty = true;
-                self.dirty = true;
+                if !carried {
+                    self.layout_hits();
+                    self.dirty = true;
+                }
             }
             return;
         }
-        if let Some(&Drag::Dock { start_local, start_size, split }) = self.drag.as_ref() {
-            let dx = (self.pointer_pos.0 - start_local.0) as f32;
-            let dy = (self.pointer_pos.1 - start_local.1) as f32;
-            let (ow, oh) = self.output_size().unwrap_or((MAX_SIDE as i32, MAX_SIDE as i32));
-            if split {
-                // The grip is the right cluster's inner edge: toward the
-                // middle grows the clusters — `dock_width`, the key scale
-                // the whole dock shares. The middle gap is what's left.
-                self.config.dock_width =
-                    (start_size.0 as f32 - dx).round().clamp(MIN_W as f32, (ow as f32 - layout::KEY_GAP).max(MIN_W as f32)) as u32;
-            } else if self.config.dock_layout != "full" {
-                // Centred: a pixel sideways grows the key area on both sides.
-                self.config.dock_width =
-                    (start_size.0 as f32 + 2.0 * dx).round().clamp(MIN_W as f32, (ow as f32 - 2.0 * layout::PAD).max(MIN_W as f32)) as u32;
-            }
-            self.config.height = (start_size.1 as f32 - dy).round().clamp(MIN_H as f32, (oh as f32 * 0.75).max(MIN_H as f32)) as u32;
-            self.layout_hits();
-            self.config_dirty = true;
-            self.dirty = true;
+        if let Some(&Drag::WideResize { start_local, start }) = self.drag.as_ref() {
+            self.wide_resize(start, (self.pointer_pos.0 - start_local.0, self.pointer_pos.1 - start_local.1));
             return;
         }
-        if let Some(&Drag::Resize { start_local, start_size, start_w, free }) = self.drag.as_ref() {
+        if let Some(&Drag::Resize { start_local, start_size, free }) = self.drag.as_ref() {
             let target = (
                 start_size.0 as f32 + (self.pointer_pos.0 - start_local.0) as f32,
                 start_size.1 as f32 + (self.pointer_pos.1 - start_local.1) as f32,
             );
-            self.resize_to(target, free, start_size, start_w);
+            self.resize_to(target, free, start_size);
             return;
         }
         if let Some(&Drag::MoveAbsolute { grab }) = self.drag.as_ref() {
@@ -6131,7 +6148,7 @@ impl App {
             // As above, but counted from where the drag began: undo what
             // the surface itself has moved since.
             if !self.move_sync_pending {
-                let now = self.split_place(self.output_size());
+                let now = if self.wide.carrying() { start } else { self.split_place(self.output_size()) };
                 let (mut right, down) = (self.pointer_pos.0 - grab.0, self.pointer_pos.1 - grab.1);
                 if self.split_pane() {
                     right += f64::from(now.inset - start.inset);
@@ -6324,38 +6341,12 @@ impl App {
 
     /// During a resize drag: ask for the size that puts the bottom-right
     /// corner at `target` (width, height), kept on the output.
-    fn resize_to(&mut self, target: (f32, f32), free: bool, start_size: (u32, u32), start_w: f32) {
+    fn resize_to(&mut self, target: (f32, f32), free: bool, start_size: (u32, u32)) {
         let (ow, oh) = self.output_size().unwrap_or((MAX_SIDE as i32, MAX_SIDE as i32));
         let room = |output: i32, at: i32| (output - at).min(MAX_SIDE as i32) as f32;
         // On the split's pane the drag moves neither edge this starts from.
         let at = self.box_origin(start_size.1, self.output_size());
         let max = (room(ow, at.0), room(oh, at.1));
-        if self.floating_split() {
-            // The band is bottom-anchored and output-wide: the grip is
-            // the right cluster's inner edge — toward the middle grows
-            // the clusters (`config.width`, the scale the whole board
-            // shares), the gap is what's left; up/down moves the top
-            // edge, hard-capped at the screen's top.
-            let lift = self.split_place(self.output_size()).lift;
-            // A lift saved on a taller screen would come out of hiding as
-            // the height shrinks, and move the grip away from the finger.
-            self.config.split_lift = lift;
-            self.config.width = (start_w - (target.0 - start_size.0 as f32))
-                .clamp(MIN_W as f32, (ow as f32 - layout::KEY_GAP).max(MIN_W as f32))
-                .round() as u32;
-            // Pointer coords are surface-local and the band grows from the
-            // top edge: a realized growth shifts every local y down by the
-            // same amount. Compensating with the current height keeps the
-            // delta in output space — `2·start − target` would read the
-            // surface's own move as drag and oscillate.
-            self.config.height = (self.size().1 as f32 + start_size.1 as f32 - target.1)
-                .clamp(MIN_H as f32, ((oh - lift) as f32).max(MIN_H as f32))
-                .round() as u32;
-            self.place_layer(self.output_size());
-            self.layout_hits();
-            self.config_dirty = true;
-            return;
-        }
         // MIN_W/MIN_H are for the fifteen-unit board — on a narrow pane
         // they sit above its adaptive size, so scale the bounds into the
         // pane's surface space along the config axis each derives from.
@@ -6435,6 +6426,9 @@ impl App {
     /// Moves the floating split's halves to where a drag by `delta` from
     /// `start` takes them; returns whether the surface itself moved.
     fn move_split(&mut self, start: Place, (right, down): (f64, f64)) -> bool {
+        if self.wide.settling() {
+            return false;
+        }
         let output = self.output_size();
         let pane = self.split_pane();
         // A pane hangs off the left half's edge: there right is inwards.
@@ -6444,11 +6438,15 @@ impl App {
         if place == was {
             return false;
         }
+        let carried = !pane && self.carry();
         (self.config.split_inset, self.config.split_lift) = (place.inset, place.lift);
         self.config_dirty = true;
-        // Sideways the halves move inside the surface: only a new frame.
-        self.dirty = true;
         self.hover = None;
+        if carried {
+            return false;
+        }
+        // Sideways the halves move inside the surface: only a new frame.
+        self.dirty |= !pane;
         if place.lift == was.lift && !pane {
             return false;
         }
@@ -6465,8 +6463,8 @@ impl App {
 // ---------------------------------------------------------------- Wayland handlers
 
 impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, factor: i32) {
-        if factor != self.scale {
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, factor: i32) {
+        if factor != self.scale && self.surface().is_some_and(|s| s == *surface) {
             self.scale = factor;
             self.pool = None;
             self.dirty = true;
@@ -6482,8 +6480,8 @@ impl CompositorHandler for App {
             self.fit_to_output();
         }
     }
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, output: &wl_output::WlOutput) {
-        if self.panel_output.as_ref() == Some(output) {
+    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, output: &wl_output::WlOutput) {
+        if self.panel_output.as_ref() == Some(output) && self.surface().is_some_and(|s| s == *surface) {
             self.panel_output = None;
         }
     }
@@ -6511,6 +6509,10 @@ impl OutputHandler for App {
         // on an output that's left, like the lock panel does.
         if !self.locked() && self.dock.is_some() && self.panel_output.is_none() {
             self.pen_surface_gone();
+            if self.drag.is_some() {
+                self.drop_press();
+            }
+            self.wide.surface_gone();
             if let Some((surface, _)) = self.dock.take() {
                 surface.destroy();
             }
@@ -6536,6 +6538,7 @@ impl LayerShellHandler for App {
         self.touch_cancel();
         self.pen_surface_gone();
         self.drop_fractional();
+        self.wide.surface_gone();
         self.layer = None;
         self.panel_output = None;
         self.drag = None;
@@ -6680,7 +6683,7 @@ impl PointerHandler for App {
             // Only these two bring a position. With the others the toolkit
             // repeats the last one, which may be from before we moved.
             if matches!(event.kind, PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. }) {
-                self.mouse_pos = event.position;
+                self.mouse_pos = self.wide.settled(event.position);
             }
             if let PointerEventKind::Enter { serial } = event.kind {
                 self.pointer_serial = serial;
@@ -6774,6 +6777,7 @@ impl TouchHandler for App {
             self.ignore_finger(id);
             return;
         }
+        let position = self.wide.settled(position);
         let ours = self.surface().is_some_and(|s| s == surface);
         if !ours || self.drag.is_some() || (self.finger.is_none() && self.pressed.is_some()) {
             return;
@@ -6809,7 +6813,7 @@ impl TouchHandler for App {
 
     fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch, _: u32, id: i32, position: (f64, f64)) {
         if self.finger == Some(id) {
-            self.pointer_pos = position;
+            self.pointer_pos = self.wide.settled(position);
             self.on_motion();
         }
     }

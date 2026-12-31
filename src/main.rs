@@ -38,6 +38,7 @@ mod typing;
 mod uinput;
 mod upgrade;
 mod vocabulary;
+mod wide_drag;
 mod word_files;
 mod word_menu;
 

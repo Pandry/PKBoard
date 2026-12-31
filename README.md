@@ -184,7 +184,7 @@ When you type a word that none of your languages has, such as a name, the rightm
 | To do this | Do this |
 |---|---|
 | Move the keyboard | Drag the ✛ grip in the strip. On the floating split, up and down moves both halves, and sideways moves them towards each other or apart. **Hold** it for the mode menu: slide to floating, floating split, docked or docked split, and let go. |
-| Resize the keyboard | Drag the arrow grip in the bottom-right corner. The top-left corner stays in place, and keys may stretch from half to one-and-a-half times square. To resize freely, drag the grip with the right mouse button. |
+| Resize the keyboard | Drag the arrow grip in the bottom-right corner. The top-left corner stays in place, and keys may stretch from half to one-and-a-half times square. To resize freely, drag the grip with the right mouse button. Docked, and on the floating split, the grip is in the strip, and an outline shows the coming size until you let go. |
 | Hide the keyboard | Click `×` (top-right corner), use the tray icon, or run `pkboard --toggle`. |
 | Use another monitor | The keyboard opens on the monitor with the pointer, and can't be dragged to another one. Hide it, move the pointer to the other monitor, and show it again. |
 | Open it when a text field is touched | Turn on **Show the keyboard when a text field is touched** in the settings (General tab, on by default). The keyboard opens when a text field gets focus and closes when you leave it — unless you opened it yourself, in which case it stays open. This needs PKBoard to be KWin's virtual keyboard, and works in apps that support Wayland text input (most KDE, Qt and GTK apps, and Firefox), not in X11 apps. |
@@ -309,6 +309,8 @@ Your settings, themes and learned words are kept. To remove them too, delete `~/
 | `src/hunspell.rs` | Reads the words of an installed Hunspell dictionary |
 | `src/pen.rs` | What a pen does, worked out from what the compositor reports about it, and what it may press |
 | `src/app/pen_input.rs` | Asks Wayland for pens, and passes what they do to the handlers in `app.rs` |
+| `src/wide_drag.rs` | Dragging the docked keyboard and the floating split: the size a resize comes to, and where its outline or the moving keys go |
+| `src/app/wide_drag.rs` | Puts those on the screen, over the keyboard, so that it needn't be drawn at every step |
 | `src/app/writing.rs` | The writing area: feeds the pen or finger to `handwriting`, has the words read in the background, and types them |
 | `src/swipe.rs` | Swipe typing: finds the words a finger's path over the letters fits best |
 | `src/handwriting/` | Reading handwritten words: `ink.rs` collects the strokes, `press.rs` says what other keys do to them, `queue.rs` keeps what is typed in order while they are read, `gaps.rs` measures the gaps between them, `phrase.rs` decides which of those are spaces, `picture.rs` draws a word for the network that `network.rs` runs, and `decode.rs` finds the words that fit |
