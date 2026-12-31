@@ -138,14 +138,14 @@ impl App {
         }
     }
 
-    /// It is so loud now, 0 to 100.
-    pub(super) fn show_level(&mut self, level: u8) {
+    /// So much is heard now, from low pitches to high ones, 0 to 100 each.
+    pub(super) fn show_bands(&mut self, bands: &[u8]) {
         let rested = self.waves.is_resting();
         let Waves { motion: Some(motion), shown, .. } = &mut self.waves else { return };
         if rested && let Some(shown) = shown {
             shown.catch_up(motion);
         }
-        motion.hear(level);
+        motion.hear(bands);
         if rested && !self.waves.is_resting() {
             // The next frame would be a while away.
             if let Some(next) = self.waves.next.take() {
@@ -226,10 +226,12 @@ impl App {
         let Waves { motion: Some(motion), shown: Some(shown), .. } = &mut self.waves else { return false };
         shown.catch_up(motion);
         shown.look = Some((panel, colours));
+        // On a split keyboard the pitches go on from one half to the other.
+        let width = 1.0 / shown.parts.len().max(1) as f32;
         for (i, part) in shown.parts.iter().enumerate() {
             let (w, h) = ((part.tile.w / COARSE).max(1), (part.tile.h / COARSE).max(1));
             let Ok((buffer, canvas)) = shown.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return false };
-            waves::paint(canvas, w as usize, panel, colours.colours(), motion);
+            waves::paint(canvas, w as usize, panel, colours.colours(), motion, (i as f32 * width, width));
             let surface = &part.piece.surface;
             if buffer.attach_to(surface).is_err() {
                 return false;

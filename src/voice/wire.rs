@@ -1,5 +1,6 @@
 //! What the keyboard and its worker tell each other, one line each.
 
+use super::bands::BANDS;
 use super::trouble::Trouble;
 
 /// From the keyboard. The end of the lines means: stop at once, forget it all.
@@ -21,6 +22,9 @@ pub enum Said {
     Recorder(u32),
     /// How loud it is (see `levels`), many times a second.
     Level(u8),
+    /// How much of it is at which pitch, from low to high, 0 to 100 each (see
+    /// `balance`). As often as `Level`.
+    Bands([u8; BANDS]),
     /// The language it recognises now, by its code.
     Language(String),
     /// What is being said, so far. Replaces the last one.
@@ -62,11 +66,18 @@ fn one_line(text: &str) -> String {
     text.split(|c: char| c.is_control() || c.is_whitespace()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
+/// As many as there have to be, each no more than 100.
+fn bands(text: &str) -> Option<[u8; BANDS]> {
+    let all: Option<Vec<u8>> = text.split(',').take(BANDS + 1).map(|band| band.parse().ok().filter(|band| *band <= 100)).collect();
+    all?.try_into().ok()
+}
+
 impl Said {
     pub fn line(&self) -> String {
         match self {
             Said::Recorder(process) => format!("recorder {process}\n"),
             Said::Level(level) => format!("level {level}\n"),
+            Said::Bands(bands) => format!("bands {}\n", bands.map(|band| band.to_string()).join(",")),
             Said::Language(code) => format!("language {code}\n"),
             Said::Soon(text) => format!("soon {}\n", one_line(text)),
             Said::Final(text) => format!("final {}\n", one_line(text)),
@@ -82,6 +93,7 @@ impl Said {
         Some(match what {
             "recorder" => Said::Recorder(rest.parse().ok()?),
             "level" => Said::Level(rest.parse::<u8>().ok()?.min(100)),
+            "bands" => Said::Bands(bands(rest)?),
             "language" => Said::Language(rest.into()),
             "soon" => Said::Soon(one_line(rest)),
             "final" => Said::Final(one_line(rest)),
@@ -102,6 +114,7 @@ mod tests {
         for said in [
             Said::Recorder(1234),
             Said::Level(42),
+            Said::Bands(std::array::from_fn(|band| band as u8 * 9)),
             Said::Language("it".into()),
             Said::Soon(String::new()),
             Said::Final("Perché no?".into()),
@@ -126,6 +139,13 @@ mod tests {
     fn nonsense_is_nothing() {
         for line in ["", "level", "level x", "recorder", "recorder -1", "level 300", "failed because", "hello there"] {
             assert_eq!(Said::parse(line), None, "{line}");
+        }
+        let bands = |count: usize, last: &str| Said::parse(&format!("bands {}{last}", "7,".repeat(count - 1)));
+        assert_eq!(bands(BANDS, "100"), Some(Said::Bands(std::array::from_fn(|band| if band + 1 < BANDS { 7 } else { 100 }))));
+        for (count, last) in
+            [(BANDS - 1, "7"), (BANDS + 1, "7"), (99999, "7"), (BANDS, "101"), (BANDS, "-1"), (BANDS, ""), (BANDS, "x"), (1, "")]
+        {
+            assert_eq!(bands(count, last), None, "{count} {last}");
         }
         for line in ["", "start", "start tinyasr", "stop now", "quit"] {
             assert_eq!(Asked::parse(line), None, "{line}");

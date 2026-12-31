@@ -6,6 +6,8 @@ use std::io::{BufRead, Write};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use super::balance::Balance;
+use super::bands::Bands;
 use super::engine::{Heard, Recognizer, find};
 use super::levels::Meter;
 use super::microphone::Microphone;
@@ -37,9 +39,10 @@ pub fn run() {
     });
     // It listens while the models load, so that nobody has to wait for that.
     std::thread::spawn(move || {
-        let mut meter = Meter::default();
+        let (mut meter, mut bands, mut balance) = (Meter::default(), Bands::default(), Balance::default());
         let ended = microphone.record(&mut |process| say(&Said::Recorder(process)), &mut |sound| {
             meter.hear(&sound).into_iter().for_each(|level| say(&Said::Level(level)));
+            bands.hear(&sound).into_iter().for_each(|bands| say(&Said::Bands(balance.even(bands))));
             let _ = tx.send(Input::Sound(sound));
         });
         let _ = tx.send(Input::Ended(ended));

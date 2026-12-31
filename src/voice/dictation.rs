@@ -192,7 +192,7 @@ impl Dictation {
             }
         }
         match said {
-            Said::Level(_) | Said::Recorder(_) => Vec::new(),
+            Said::Level(_) | Said::Bands(_) | Said::Recorder(_) => Vec::new(),
             Said::Language(code) => {
                 self.language = Some(code);
                 Vec::new()

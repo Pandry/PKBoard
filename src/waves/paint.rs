@@ -14,12 +14,14 @@ const SOFT: f32 = 2.0;
 /// each from the one before. Colours far apart would mix to grey.
 const ACROSS: f32 = 0.75;
 const APART: f32 = 0.1;
-/// The highest wave, as a part of the room above and below the middle.
-const ROOM: f32 = 0.94;
+/// The highest wave, as a part of the room above and below the middle: about
+/// as far as the strip and the bottom row, which hide it.
+const ROOM: f32 = 0.74;
 
 /// Paint a picture `width` pixels wide into `canvas` (Argb8888, premultiplied):
-/// the panel's colour with the waves on it.
-pub fn paint(canvas: &mut [u8], width: usize, panel: Rgba, colours: &[Rgba], motion: &Motion) {
+/// the panel's colour with the waves on it. `part` says which part of them:
+/// where it starts and how wide it is, 1 being all.
+pub fn paint(canvas: &mut [u8], width: usize, panel: Rgba, colours: &[Rgba], motion: &Motion, part: (f32, f32)) {
     let pixels = canvas.as_chunks_mut::<4>().0;
     if width == 0 || pixels.len() < width {
         return;
@@ -28,10 +30,10 @@ pub fn paint(canvas: &mut [u8], width: usize, panel: Rgba, colours: &[Rgba], mot
     let middle = height as f32 / 2.0;
     let below = mix_ready(panel);
     for x in 0..width {
-        let across = (x as f32 + 0.5) / width as f32;
+        let across = part.0 + part.1 * (x as f32 + 0.5) / width as f32;
         let layers: [_; LAYERS] = std::array::from_fn(|layer| {
             let (up, down) = motion.reach(layer, across);
-            let place = across * ACROSS + layer as f32 * APART + motion.turned();
+            let place = across * ACROSS + layer as f32 * APART;
             (up * middle * ROOM, down * middle * ROOM, colour_at(colours, place))
         });
         for (y, pixel) in pixels.iter_mut().skip(x).step_by(width).take(height).enumerate() {
@@ -82,11 +84,11 @@ mod tests {
     fn picture(level: u8, panel: Rgba, colours: &[Rgba]) -> Vec<[u8; 4]> {
         let mut motion = Motion::new(false);
         for _ in 0..30 {
-            motion.hear(level);
+            motion.hear(&[level; 5]);
             motion.step(0.033);
         }
         let mut canvas = vec![7; 80 * 30 * 4];
-        paint(&mut canvas, 80, panel, colours, &motion);
+        paint(&mut canvas, 80, panel, colours, &motion, (0.0, 1.0));
         canvas.as_chunks().0.to_vec()
     }
 
@@ -121,8 +123,8 @@ mod tests {
     #[test]
     fn no_size_is_too_small() {
         let motion = Motion::new(false);
-        paint(&mut [], 0, PANEL, &[RED], &motion);
-        paint(&mut [0; 4], 1, PANEL, &[RED], &motion);
-        paint(&mut [0; 4], 9, PANEL, &[RED], &motion);
+        paint(&mut [], 0, PANEL, &[RED], &motion, (0.0, 1.0));
+        paint(&mut [0; 4], 1, PANEL, &[RED], &motion, (0.0, 1.0));
+        paint(&mut [0; 4], 9, PANEL, &[RED], &motion, (0.0, 1.0));
     }
 }

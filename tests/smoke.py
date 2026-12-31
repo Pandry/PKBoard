@@ -5913,7 +5913,7 @@ def run_checks(binary, data):
     aloud = "voice = true\nvoice_engine = scripted\nlanguages = en it\n"
     packed = bytes.fromhex("1f8b0800000000000203f3cb2f51282e484d4dced0e30200f565215f0c000000")
     recorder = f"""#!{sys.executable}
-import os, struct, sys, time
+import math, os, struct, sys, time
 from pathlib import Path
 if "--help" in sys.argv:
     print("--raw")
@@ -5928,6 +5928,8 @@ while how == "hangs":
     time.sleep(0.05)
 (home / "said").touch()
 (home / "loud").touch()
+(home / "pitch").touch()
+at = 0
 done = len((home / "said").read_text())
 while True:
     said = (home / "said").read_text()
@@ -5935,7 +5937,10 @@ while True:
     done = len(said)
     # Letters are positive: the recogniser skips the rest.
     loud = 0 if how == "muted" else int((home / "loud").read_text() or 6000)
-    sys.stdout.buffer.write(letters + struct.pack("<h", -loud) * 640)
+    turn = 2 * math.pi * int((home / "pitch").read_text() or 440) / 16000
+    tone = [-round(loud * (0.5 + 0.5 * math.sin(turn * (at + i)))) for i in range(640)]
+    at += 640
+    sys.stdout.buffer.write(letters + struct.pack("<640h", *tone))
     sys.stdout.buffer.flush()
     time.sleep(0.04)
 """
@@ -6356,6 +6361,31 @@ sys.exit(56 if net == "breaks" else 0)
         t.run(0.5)
         check("Waves that rest are back as soon as there is a sound", (len(waves(t)[0]) > 5 * flat, count(t)[0] - frames > 5), (True, True))
 
+    # Where they rise is the pitch, from left to right. On a split keyboard it
+    # goes on from one half to the other.
+    def risen(t):
+        """How far from the left the waves' pictures are most covered, 0 to 1, all of them side by side."""
+        columns = []
+        for piece, wave in sorted(zip(t.pieces.values(), waves(t)), key=lambda one: one[0]["at"]):
+            width = t.buffers[piece["buffer"]][4] // 4
+            columns += [sum(1 for i in wave if i % width == x) for x in range(width)]
+        heavy = [x for x, count in enumerate(columns) if count >= max(columns) * 0.9]
+        return sum(heavy) / len(heavy) / len(columns)
+
+    for name, config, kw in [("one keyboard", "", {}), ("a split one", "split = true\n", screen)]:
+        found = []
+        for pitch in (150, 1000, 5000):
+            with spoken(config, **kw) as t:
+                (t.home / "loud").write_text("0")
+                listen(t)
+                t.until(lambda: t.pieces)
+                (t.home / "pitch").write_text(str(pitch))
+                (t.home / "loud").write_text("6000")
+                t.run(0.8)
+                found.append(risen(t))
+        low, middle, high = found
+        check(f"Low and high sounds lift the waves in different places: {name}", (low < 0.25, 0.35 < middle < 0.65, high > 0.75), (True, True, True))
+
     def alphas(t, x, y, w, h):
         """How solid the keyboard's own picture is there, in parts of its size."""
         fw, fh, stride, image = t.image
@@ -6471,9 +6501,9 @@ sys.exit(56 if net == "breaks" else 0)
         t.until(lambda: t.pieces and min(count(t)) > 6)
         # The recorder makes the same noise all the time.
         t.run(1)
-        frames, shape = count(t), waves(t)
+        frames, place = count(t), risen(t)
         t.run(1)
-        check("Without KDE's animations they stand still, and only show how loud it is", (waves(t) == shape, 3 < count(t)[0] - frames[0] < 10), (True, True))
+        check("Without KDE's animations they stay in place, and only show how much is heard there", (abs(risen(t) - place) < 0.01, 3 < count(t)[0] - frames[0] < 10), (True, True))
 
     with spoken("mode = docked\n", **dock) as t:
         t.focus("oh ")

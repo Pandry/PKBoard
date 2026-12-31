@@ -184,6 +184,13 @@ impl App {
 
     /// Something from the worker, or from the download.
     pub(super) fn voice_news(&mut self, news: News) {
+        if let News::Said { id, said: voice::Said::Bands(bands) } = &news {
+            // That is for the waves alone.
+            if self.speech.link.as_ref().is_some_and(|link| link.id == *id) && self.voice_allowed() {
+                self.show_bands(bands);
+            }
+            return;
+        }
         let before = self.speech.dictation.strip(Instant::now());
         match news {
             News::Fetching { done, total } => self.speech.dictation.fetching(done, total),
@@ -199,9 +206,6 @@ impl App {
                 if !self.voice_allowed() {
                     self.drop_speech();
                     return;
-                }
-                if let voice::Said::Level(level) = said {
-                    self.show_level(voice::shown(level));
                 }
                 let orders = self.speech.dictation.said(said, Instant::now());
                 if !orders.is_empty() {
