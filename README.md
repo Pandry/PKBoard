@@ -1,21 +1,18 @@
-# PKboard
+# PKBoard
 
 A small, fast on-screen keyboard for **KDE Plasma on Wayland**, written in Rust.
 
 This was a fork to add features I wanted from NebulaKeys.  
-I started off NebulaKeys mainly because I wanted a keyboard like VBoard that could also work during lockscreen; then I got carried away with what I whished.
+I started off NebulaKeys mainly because I wanted a keyboard like VBoard that could also work during lockscreen; then I got carried away with what I wished.
 
-This is a bit of a shameful thing to me, but I did not look at the code for this repository (at the time of writing, I intend on doing that), and the main reason is that I used this as a mean to an end: I just wanted a functional keyboard with some features I whished for a while:
+This is a bit of a shameful thing to me, but I did not look at the code for this repository (at the time of writing, I intend on doing that), and the main reason is that I used this as a means to an end: I just wanted a functional keyboard with some features I wished for a while:
 
-- Floating keybaord that also works on lockscreen
+- Floating keyboard that also works on lockscreen
 - swipe
 - Handwriting recognition
 - Theme support
 
-
-# NebulaKeys readme
-
-It is built for **touch screens** — split the board and type with two thumbs — and works just as well with a **mouse** or a **pen**. Touch support is the newer of the two, so feedback from touch screen users is welcome: please [open an issue](../../issues).
+PKBoard is built for **touch screens** — split the board and type with two thumbs — and works just as well with a **mouse** or a **pen**. Touch support is the newer of the two, so feedback from touch screen users is welcome: please [open an issue](../../issues).
 
 It is a fork of [NebulaKeys](https://github.com/GraphicHealer/NebulaKeys) by GraphicHealer and dlnkd, which is itself a fork of [PointKeys](https://github.com/dlnkd/pointkeys) by dlnkd, with deeper Plasma integration and a Samsung-style touch layout. PointKeys was inspired by [vboard](https://github.com/archisman-panigrahi/vboard), but is a separate program.
 
